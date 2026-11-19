@@ -51,6 +51,9 @@ app.use(express.json({ limit: '1mb' }));
 
 app.use('/', healthRouter);
 app.use('/', proxyRouter);
+if (process.env.RECOVERY_PROXY_ONLY === 'true') {
+  app.use((_req, res) => res.status(503).json({ error: 'Service recovery in progress' }));
+}
 app.use('/wallet', walletRouter);
 app.use('/resources', resourcesRouter);
 app.use('/gasstation', gasStationRouter);
