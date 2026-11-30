@@ -118,8 +118,8 @@ router.post('/rental/quote', async (req, res) => {
 
     const packageConfig = await getEnergyResalePackage(purpose, {
       wallet,
-      requiredEnergy: req.body?.requiredEnergy || req.body?.energyShortfall,
-      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall
+      requiredEnergy: req.body?.requiredEnergy ?? req.body?.energyShortfall,
+      requiredBandwidth: req.body?.requiredBandwidth ?? req.body?.bandwidthShortfall
     });
 
     return res.json({
@@ -166,8 +166,8 @@ router.post('/rental/confirm', async (req, res) => {
         req.body?.orderId ||
         req.body?.tronixOrderId ||
         req.body?.metadata?.rentalOrderId,
-      requiredEnergy: req.body?.requiredEnergy || req.body?.energyShortfall,
-      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall
+      requiredEnergy: req.body?.requiredEnergy ?? req.body?.energyShortfall,
+      requiredBandwidth: req.body?.requiredBandwidth ?? req.body?.bandwidthShortfall
     });
 
     if (result?.pending) {
@@ -204,8 +204,8 @@ router.get('/rental/status', async (req, res) => {
       purpose: req.query?.purpose,
       wallet: req.query?.wallet,
       rentalOrderId: req.query?.rentalOrderId || req.query?.orderId || req.query?.tronixOrderId,
-      requiredEnergy: req.query?.requiredEnergy || req.query?.energyShortfall,
-      requiredBandwidth: req.query?.requiredBandwidth || req.query?.bandwidthShortfall
+      requiredEnergy: req.query?.requiredEnergy ?? req.query?.energyShortfall,
+      requiredBandwidth: req.query?.requiredBandwidth ?? req.query?.bandwidthShortfall
     });
 
     return res.json({

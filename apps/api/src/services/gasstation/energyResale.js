@@ -243,6 +243,19 @@ function getDefaultPurposeRequirements(purpose) {
   };
 }
 
+function resolveResourceRequirements(requirements, defaults) {
+  const choose = (primary, fallback, defaultValue) => {
+    const value = primary !== undefined && primary !== null ? primary : fallback;
+    return value !== undefined && value !== null
+      ? normalizeResourceRequirement(value)
+      : defaultValue;
+  };
+  return {
+    requiredEnergy: choose(requirements.requiredEnergy, requirements.energyShortfall, defaults.requiredEnergy),
+    requiredBandwidth: choose(requirements.requiredBandwidth, requirements.bandwidthShortfall, defaults.requiredBandwidth)
+  };
+}
+
 function getApiRentalPaymentAddress() {
   return normalizeWallet(env.OPERATOR_WALLET);
 }
@@ -378,12 +391,7 @@ async function getEnergyResalePackage(purposeInput, requirements = {}) {
   const purpose = normalizePurpose(purposeInput);
   const wallet = normalizeWallet(requirements.wallet || requirements.walletAddress);
   const defaults = getDefaultPurposeRequirements(purpose);
-  const requiredEnergy = normalizeResourceRequirement(
-    requirements.requiredEnergy || requirements.energyShortfall
-  ) || defaults.requiredEnergy;
-  const requiredBandwidth = normalizeResourceRequirement(
-    requirements.requiredBandwidth || requirements.bandwidthShortfall
-  ) || defaults.requiredBandwidth;
+  const { requiredEnergy, requiredBandwidth } = resolveResourceRequirements(requirements, defaults);
 
   const readApiQuote = async () => {
     const cacheKey = buildApiQuoteCacheKey({
@@ -1144,5 +1152,6 @@ module.exports = {
   getEnergyResalePackage,
   isValidTronAddress,
   normalizePurpose,
-  normalizeWallet
+  normalizeWallet,
+  resolveResourceRequirements
 };
