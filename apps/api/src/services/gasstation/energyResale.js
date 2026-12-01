@@ -265,7 +265,7 @@ function assertTronixPaymentAddress(paymentAddress, operatorWallet) {
   const expected = normalizeWallet(operatorWallet);
   if (!expected || actual !== expected) {
     const error = new Error('TronixRent returned an unexpected payment address');
-    error.status = 502;
+    error.status = 409;
     throw error;
   }
   return actual;

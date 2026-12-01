@@ -7,7 +7,8 @@ test('TronixRent payment must go to the configured operator wallet', () => {
   assert.equal(assertTronixPaymentAddress('TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT',
     'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT'), 'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT');
   assert.throws(() => assertTronixPaymentAddress('TSbK3B9cgkVEYtipqZzeE9trChd8QmZkqp',
-    'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT'), /unexpected payment address/i);
+    'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT'), error =>
+    /unexpected payment address/i.test(error.message) && error.status === 409);
   assert.throws(() => assertTronixPaymentAddress('',
     'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT'), /unexpected payment address/i);
 });
