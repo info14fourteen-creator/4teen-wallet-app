@@ -721,6 +721,11 @@ async function ensureTelegramWebhook() {
 }
 
 async function prepareTelegramSession(walletAddress) {
+  if (!getBotToken() || !getExpectedWebhookUrl()) {
+    const error = new Error('Telegram airdrop is not configured');
+    error.status = 503;
+    throw error;
+  }
   await ensureTelegramWebhook();
   const sessionToken = crypto.randomBytes(24).toString('base64url');
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
