@@ -1,5 +1,8 @@
 const env = require('../../config/env');
+const { pool } = require('../../db/pool');
+const { createHash } = require('node:crypto');
 const { tronWeb } = require('../tron/client');
+const { withPaidRentalIntent } = require('./paidRentalJournal');
 const {
   createEnergyQuote,
   createEnergyOrder,
@@ -94,8 +97,17 @@ function shouldUseFrontedOrder(context = {}) {
   return (
     context.fronted === true ||
     settlement === 'fronted' ||
-    purpose === 'liquidity_execute'
+    Boolean(frontedPurpose(purpose))
   );
+}
+
+function frontedPurpose(purpose) {
+  return ({
+    airdrop_send: 'wallet-airdrop',
+    transfer_pass: 'wallet-transfer-pass',
+    ambassador_allocation: 'wallet-ambassador',
+    liquidity_execute: 'wallet-liquidity'
+  })[normalizeValue(purpose).toLowerCase()] || null;
 }
 
 function allowsLiquidityPaidFallback() {
@@ -106,9 +118,7 @@ function shouldRequireFrontedOrder(context = {}) {
   const purpose = normalizeValue(context.purpose).toLowerCase();
   const settlement = normalizeValue(context.settlement || context.settlementType).toLowerCase();
 
-  if (purpose === 'liquidity_execute' && allowsLiquidityPaidFallback()) {
-    return false;
-  }
+  if (frontedPurpose(purpose)) return true;
 
   return (
     context.fronted === true ||
@@ -150,7 +160,9 @@ async function rentResourcesWithFrontedOrder({
     energyAmount,
     bandwidthAmount,
     durationSeconds: normalizeDurationSeconds(durationSeconds),
-    settlementType: normalizeValue(context.settlementType) || normalizeValue(context.purpose) || 'wallet-internal',
+    settlementType: frontedPurpose(context.purpose) || normalizeValue(context.settlementType) || 'wallet-send',
+    idempotencyKey: `${frontedPurpose(context.purpose) || 'wallet-send'}:${createHash('sha256')
+      .update(buildPaidOperationKey(requestPrefix, receiverAddress, context)).digest('hex')}`,
     metadata: {
       requestPrefix: normalizeValue(requestPrefix) || null,
       context
@@ -158,6 +170,12 @@ async function rentResourcesWithFrontedOrder({
   });
   const order = result?.order || result;
   const quote = result?.quote || {};
+  const fulfillmentStatus = normalizeValue(order?.fulfillmentStatus).toLowerCase();
+  if (!order?.orderId || fulfillmentStatus !== 'completed') {
+    throw new Error(fulfillmentStatus === 'failed'
+      ? 'TronixRent fronted rental fulfillment failed'
+      : 'TronixRent fronted rental fulfillment pending');
+  }
 
   return {
     mode: 'tronix_fronted',
@@ -185,7 +203,7 @@ async function rentResourcesWithFrontedOrder({
   };
 }
 
-async function sendTrxPayment({ funding, toAddress, amountSun }) {
+async function prepareTrxPayment({ funding, toAddress, amountSun }) {
   if (!funding?.wallet || !funding?.privateKey) {
     const error = new Error('TronixRent funding wallet is not configured');
     error.status = 503;
@@ -219,21 +237,40 @@ async function sendTrxPayment({ funding, toAddress, amountSun }) {
     funding.wallet
   );
   const signedTx = await tronWeb.trx.sign(unsignedTx, funding.privateKey);
+  const txId = normalizeValue(signedTx?.txID).toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(txId)) {
+    throw new Error('TronixRent payment signing returned no valid TXID');
+  }
+  return signedTx;
+}
+
+async function broadcastPreparedPayment(signedTx) {
+  const expiration = Number(signedTx?.raw_data?.expiration || 0);
+  if (expiration > 0 && expiration <= Date.now()) {
+    throw new Error('Signed rental payment expired; reconcile before retrying');
+  }
   const broadcast = await tronWeb.trx.sendRawTransaction(signedTx);
 
   if (!broadcast?.result) {
     const error = new Error('Failed to pay TronixRent order');
     error.status = 502;
     error.details = {
-      fundingWallet: funding.wallet,
-      paymentAddress: toAddress,
-      amountSun: amount.toString(),
+      paymentTxHash: signedTx.txID,
       broadcast
     };
     throw error;
   }
 
-  return normalizeValue(broadcast.txid || signedTx.txID).toLowerCase();
+  return normalizeValue(signedTx.txID).toLowerCase();
+}
+
+function buildPaidOperationKey(requestPrefix, receiverAddress, context) {
+  const purpose = normalizeValue(context.purpose || requestPrefix);
+  const stableId = context.claimId ?? context.sendId ?? context.txHash ?? context.purchaseTxHash;
+  const bucket = stableId == null || stableId === ''
+    ? new Date().toISOString().slice(0, 10)
+    : String(stableId);
+  return JSON.stringify([purpose, normalizeValue(requestPrefix), receiverAddress, bucket]);
 }
 
 async function pollOrderUntilSettled(orderId, {
@@ -319,65 +356,105 @@ async function rentResourcesWithTronixRent({
   }
 
   const funding = resolveFundingConfig(context);
-  const quote = await createEnergyQuote({
-    receiverAddress,
-    energyAmount,
-    bandwidthAmount,
-    durationSeconds: normalizeDurationSeconds(durationSeconds)
-  });
-  const order = await createEnergyOrder(quote.quoteId);
-  const paymentAddress = normalizeValue(order.paymentAddress);
-  const paymentAmountSun = normalizeSunAmount(order.paymentAmountSun || order.amountSun);
+  const operationKey = buildPaidOperationKey(requestPrefix, receiverAddress, context);
+  return withPaidRentalIntent(pool, operationKey, receiverAddress, async intent => {
+    let state = intent.state || {};
+    let { quote, order } = state;
+    if (!order) {
+      quote = await createEnergyQuote({
+        receiverAddress,
+        energyAmount,
+        bandwidthAmount,
+        durationSeconds: normalizeDurationSeconds(durationSeconds)
+      });
+      order = await createEnergyOrder(quote.quoteId);
+      state = await intent.save({ quote, order, fundingWallet: funding.wallet });
+    }
 
-  if (!paymentAddress || paymentAmountSun <= 0n) {
-    const error = new Error('TronixRent order returned invalid payment data');
-    error.status = 502;
-    error.details = { quote, order };
-    throw error;
-  }
+    const paymentAddress = normalizeValue(order.paymentAddress);
+    const paymentAmountSun = normalizeSunAmount(order.paymentAmountSun || order.amountSun);
+    if (!paymentAddress || paymentAmountSun <= 0n || !order.orderId) {
+      throw new Error('TronixRent order returned invalid payment data');
+    }
+    if (state.fundingWallet !== funding.wallet) {
+      throw new Error('Rental funding wallet changed; reconcile before retrying');
+    }
 
-  const paymentTxHash = await sendTrxPayment({
-    funding,
-    toAddress: paymentAddress,
-    amountSun: paymentAmountSun
-  });
-  const submitted = await submitEnergyOrderPayment({
-    orderId: order.orderId,
-    paymentTxHash
-  }).catch((error) => {
-    error.details = {
-      ...(error.details || {}),
+    let signedTx = state.signedTx;
+    if (!signedTx) {
+      const expiry = Date.parse(order.expiresAt || '');
+      if (Number.isFinite(expiry) && expiry <= Date.now()) {
+        throw new Error('Unpaid rental order expired; reconcile before retrying');
+      }
+      signedTx = await prepareTrxPayment({
+        funding, toAddress: paymentAddress, amountSun: paymentAmountSun
+      });
+      state = await intent.save({ signedTx, paymentTxHash: normalizeValue(signedTx.txID).toLowerCase() });
+    }
+    const paymentTxHash = normalizeValue(signedTx.txID).toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(paymentTxHash) || state.paymentTxHash !== paymentTxHash) {
+      throw new Error('Stored rental payment requires reconciliation');
+    }
+
+    let submitted = state.submitted || null;
+    let latest = state.latest || null;
+    if (state.journalStatus !== 'completed') {
+      if (!submitted) {
+        let broadcastError = null;
+        try {
+          await broadcastPreparedPayment(signedTx);
+        } catch (error) {
+          broadcastError = error;
+        }
+        submitted = await submitEnergyOrderPayment({ orderId: order.orderId, paymentTxHash }).catch(async error => {
+          if (Number(error?.status || 0) === 409) return getEnergyOrder(order.orderId);
+          if (broadcastError) {
+            error.details = {
+              ...(error.details || {}),
+              paymentTxHash,
+              broadcastError: String(broadcastError.message || broadcastError)
+            };
+          }
+          throw error;
+        });
+        state = await intent.save({ submitted });
+      }
+      latest = await pollOrderUntilSettled(order.orderId);
+      state = await intent.save({
+        latest,
+        journalStatus: normalizeValue(latest?.fulfillmentStatus).toLowerCase() === 'completed'
+          ? 'completed' : 'unresolved'
+      });
+    }
+
+    const fulfillmentStatus = normalizeValue(latest?.fulfillmentStatus).toLowerCase();
+    if (fulfillmentStatus !== 'completed') {
+      throw new Error(fulfillmentStatus === 'failed'
+        ? 'TronixRent rental fulfillment failed; paid order requires reconciliation'
+        : 'TronixRent rental fulfillment pending; paid order requires reconciliation');
+    }
+
+    return {
+      mode: 'tronix', provider: 'tronix_rent',
+      requestPrefix: normalizeValue(requestPrefix) || null,
+      receiveAddress: receiverAddress,
+      fundingWallet: funding.wallet,
+      fundingLabel: funding.label,
+      quoteId: quote?.quoteId || null,
       orderId: order.orderId,
-      paymentTxHash,
       paymentAddress,
-      paymentAmountSun: paymentAmountSun.toString()
+      paymentAmountSun: paymentAmountSun.toString(),
+      paymentAmountTrx: String(Number(paymentAmountSun) / Number(SUN)),
+      paymentTxHash,
+      paymentStatus: latest?.paymentStatus || submitted?.paymentStatus || order.paymentStatus || null,
+      fulfillmentStatus: latest?.fulfillmentStatus || submitted?.fulfillmentStatus || order.fulfillmentStatus || null,
+      energyAmount: latest?.energyAmount || order.energyAmount || quote?.energyAmount || energyAmount,
+      bandwidthAmount: latest?.bandwidthAmount || order.bandwidthAmount || quote?.bandwidthAmount || bandwidthAmount,
+      route: quote?.route || null,
+      latestOrder: latest,
+      context
     };
-    throw error;
   });
-  const latest = await pollOrderUntilSettled(order.orderId);
-
-  return {
-    mode: 'tronix',
-    provider: 'tronix_rent',
-    requestPrefix: normalizeValue(requestPrefix) || null,
-    receiveAddress: receiverAddress,
-    fundingWallet: funding.wallet,
-    fundingLabel: funding.label,
-    quoteId: quote.quoteId,
-    orderId: order.orderId,
-    paymentAddress,
-    paymentAmountSun: paymentAmountSun.toString(),
-    paymentAmountTrx: String(Number(paymentAmountSun) / Number(SUN)),
-    paymentTxHash,
-    paymentStatus: latest?.paymentStatus || submitted?.paymentStatus || order.paymentStatus || null,
-    fulfillmentStatus:
-      latest?.fulfillmentStatus || submitted?.fulfillmentStatus || order.fulfillmentStatus || null,
-    energyAmount: latest?.energyAmount || order.energyAmount || quote.energyAmount || energyAmount,
-    bandwidthAmount: latest?.bandwidthAmount || order.bandwidthAmount || quote.bandwidthAmount || bandwidthAmount,
-    route: quote.route || null,
-    latestOrder: latest,
-    context
-  };
 }
 
 module.exports = {

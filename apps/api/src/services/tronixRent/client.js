@@ -244,6 +244,7 @@ async function createFrontedEnergyOrder({
   bandwidthAmount,
   durationSeconds,
   settlementType,
+  idempotencyKey,
   metadata
 }) {
   return requestJson('/v1/internal/energy/fronted-orders', {
@@ -254,6 +255,7 @@ async function createFrontedEnergyOrder({
       bandwidthAmount,
       durationSeconds,
       settlementType,
+      idempotencyKey,
       metadata
     })
   });
