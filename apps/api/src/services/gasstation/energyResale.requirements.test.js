@@ -2,6 +2,16 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { resolveResourceRequirements } = require('./energyResale');
 
+test('TronixRent payment must go to the configured operator wallet', () => {
+  const { assertTronixPaymentAddress } = require('./energyResale');
+  assert.equal(assertTronixPaymentAddress('TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT',
+    'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT'), 'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT');
+  assert.throws(() => assertTronixPaymentAddress('TSbK3B9cgkVEYtipqZzeE9trChd8QmZkqp',
+    'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT'), /unexpected payment address/i);
+  assert.throws(() => assertTronixPaymentAddress('',
+    'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT'), /unexpected payment address/i);
+});
+
 test('explicit zero energy is not replaced by ambassador default', () => {
   const result = resolveResourceRequirements({ requiredEnergy: 0, requiredBandwidth: 450 },
     { requiredEnergy: 100000, requiredBandwidth: 0 });

@@ -260,6 +260,17 @@ function getApiRentalPaymentAddress() {
   return normalizeWallet(env.OPERATOR_WALLET);
 }
 
+function assertTronixPaymentAddress(paymentAddress, operatorWallet) {
+  const actual = normalizeWallet(paymentAddress);
+  const expected = normalizeWallet(operatorWallet);
+  if (!expected || actual !== expected) {
+    const error = new Error('TronixRent returned an unexpected payment address');
+    error.status = 502;
+    throw error;
+  }
+  return actual;
+}
+
 function getDefaultRentalDurationSeconds() {
   const parsed = Number(env.TRONIX_RENT_DEFAULT_DURATION_SECONDS || 3600);
 
@@ -301,7 +312,7 @@ function mapTronixOrderToPackage({ purpose, wallet, quote, order, requiredEnergy
     mode: 'tronix',
     provider: 'tronix_rent',
     wallet,
-    paymentAddress: String(order?.paymentAddress || '').trim(),
+    paymentAddress: assertTronixPaymentAddress(order?.paymentAddress, getApiRentalPaymentAddress()),
     amountSun,
     amountTrx: String(order?.paymentAmountTrx || quote?.amountTrx || formatSunAsTrx(amountSun)),
     energyQuantity,
@@ -1147,6 +1158,7 @@ async function getEnergyResaleStatus({ purpose, wallet, rentalOrderId, requiredE
 }
 
 module.exports = {
+  assertTronixPaymentAddress,
   confirmEnergyResalePayment,
   getEnergyResaleStatus,
   getEnergyResalePackage,
