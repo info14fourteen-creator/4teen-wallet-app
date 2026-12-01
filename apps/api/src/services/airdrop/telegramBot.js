@@ -15,6 +15,7 @@ const {
   upsertTelegramAccountLink
 } = require('./telegramClaims');
 const { rentResourcesWithTronixRent } = require('../tronixRent/autoRent');
+const { requireAirdropSigner } = require('./airdropSigner');
 
 const TronWeb = TronWebPackage.TronWeb || TronWebPackage.default || TronWebPackage;
 
@@ -111,6 +112,11 @@ function createAirdropTronWeb() {
     normalizeValue(env.AIRDROP_CONTROL_WALLET_PRIVATE_KEY) ||
     normalizeValue(env.OPERATOR_WALLET_PRIVATE_KEY) ||
     normalizeValue(env.TRON_PRIVATE_KEY);
+
+  requireAirdropSigner({
+    controlWallet: env.AIRDROP_CONTROL_WALLET,
+    privateKey
+  });
 
   if (!privateKey) {
     const error = new Error('Airdrop control private key is not configured');
@@ -726,6 +732,7 @@ async function prepareTelegramSession(walletAddress) {
     error.status = 503;
     throw error;
   }
+  createAirdropTronWeb();
   await ensureTelegramWebhook();
   const sessionToken = crypto.randomBytes(24).toString('base64url');
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
