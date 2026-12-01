@@ -6,6 +6,21 @@ function normalizeValue(value) {
   return String(value || '').trim();
 }
 
+function requireOperatorSigner() {
+  const privateKey = normalizeValue(env.TRON_PRIVATE_KEY).replace(/^0x/i, '');
+  let signerAddress = null;
+  if (/^[0-9a-fA-F]{64}$/.test(privateKey)) {
+    try {
+      signerAddress = tronWeb.address.fromPrivateKey(privateKey);
+    } catch (_) {}
+  }
+  if (!signerAddress || signerAddress !== normalizeValue(env.OPERATOR_WALLET)) {
+    const error = new Error('Ambassador allocation signer is not configured');
+    error.status = 503;
+    throw error;
+  }
+}
+
 async function getAmbassadorAllocationWalletResources() {
   const walletAddress = normalizeValue(env.OPERATOR_WALLET);
 
@@ -50,6 +65,7 @@ async function hasEnoughAmbassadorAllocationResources() {
 }
 
 async function ensureAmbassadorAllocationResources(context = {}) {
+  requireOperatorSigner();
   let resourceState = await hasEnoughAmbassadorAllocationResources();
   let rentalResult = null;
 
