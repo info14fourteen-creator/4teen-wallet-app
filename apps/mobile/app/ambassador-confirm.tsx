@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -36,10 +37,13 @@ import {
   type AmbassadorRegistrationReview,
 } from '../src/services/ambassador';
 import {
-  getEnergyResaleQuote,
+  getEnergyResaleQuoteResult,
   rentEnergyForPurpose,
+  completeEnergyRental,
   type EnergyResaleQuote,
 } from '../src/services/energy-resale';
+import { chooseWalletResourceRoute } from '../src/services/wallet/resource-policy';
+import { planRental } from '../src/services/wallet/rental-plan';
 import {
   formatTrxFromSunAmount,
   getAvailableResource,
@@ -90,6 +94,7 @@ export default function AmbassadorConfirmScreen() {
   const [biometricLabel, setBiometricLabel] = useState(t('Biometrics'));
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
+  const [rentalQuoteKind, setRentalQuoteKind] = useState<'ready' | 'outage' | 'blocked'>('blocked');
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
   const [energyRenting, setEnergyRenting] = useState(false);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
@@ -97,6 +102,7 @@ export default function AmbassadorConfirmScreen() {
   const [pendingApprovalMode, setPendingApprovalMode] =
     useState<RegistrationApprovalMode>('burn');
   const burnWarningShownRef = useRef(false);
+  const burnFallbackApprovedRef = useRef(false);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const preserveNoticeOnExitRef = useRef(false);
 
@@ -111,12 +117,12 @@ export default function AmbassadorConfirmScreen() {
       (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
   const canRentResources = Boolean(
-    review &&
-      (review.resources.estimatedEnergy > 0 || review.resources.estimatedBandwidth > 0)
+    review && (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
   const hasTrxForBurn = Boolean(review?.trxCoverage.canCoverBurn);
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
-  const isApproveDisabled = submitting || !review || !hasTrxForBurn;
+  const isApproveDisabled = submitting || !review || energyQuoteLoading ||
+    (!hasTrxForBurn && !(hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote));
 
   const load = useCallback(async () => {
     try {
@@ -186,7 +192,7 @@ export default function AmbassadorConfirmScreen() {
   useEffect(() => {
     if (!review) return;
 
-    if (!review.trxCoverage.canCoverBurn) {
+    if (!review.trxCoverage.canCoverBurn && !(hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote)) {
       if (burnWarningShownRef.current) return;
 
       burnWarningShownRef.current = true;
@@ -201,30 +207,38 @@ export default function AmbassadorConfirmScreen() {
 
     burnWarningShownRef.current = false;
     notice.hideNotice();
-  }, [notice, review, t]);
+  }, [energyQuote, hasResourceShortfall, notice, rentalQuoteKind, review, t]);
 
   useEffect(() => {
     let cancelled = false;
 
     if (!review || !canRentResources || review.wallet.kind === 'watch-only') {
       setEnergyQuote(null);
+      setRentalQuoteKind('blocked');
       setEnergyQuoteLoading(false);
       return;
     }
 
     setEnergyQuoteLoading(true);
-    getEnergyResaleQuote({
+    getEnergyResaleQuoteResult({
       purpose: 'ambassador_registration',
       wallet: review.wallet.address,
-      requiredEnergy: review.resources.energyShortfall || review.resources.estimatedEnergy,
-      requiredBandwidth:
-        review.resources.bandwidthShortfall || review.resources.estimatedBandwidth,
+      ...planRental({
+        estimatedEnergy: review.resources.estimatedEnergy,
+        estimatedBandwidth: review.resources.estimatedBandwidth,
+        availableEnergy: getAvailableResource(review.resources.available, 'energy'),
+        availableBandwidth: getAvailableResource(review.resources.available, 'bandwidth'),
+        paymentBandwidth: 400,
+      }),
       metadata: {
         slug: requestedSlug,
       },
     })
-      .then((quote) => {
-        if (!cancelled) setEnergyQuote(quote);
+      .then((result) => {
+        if (!cancelled) {
+          setEnergyQuote(result.quote);
+          setRentalQuoteKind(result.kind);
+        }
       })
       .finally(() => {
         if (!cancelled) setEnergyQuoteLoading(false);
@@ -320,6 +334,8 @@ export default function AmbassadorConfirmScreen() {
 
       const receipt = await registerAmbassadorWithOptions(requestedSlug, {
         feeLimitSun: review.resources.recommendedFeeLimitSun,
+        allowBurnFallback: burnFallbackApprovedRef.current,
+        maxNetworkBurnSun: burnFallbackApprovedRef.current ? review.resources.estimatedBurnSun : undefined,
       });
 
       setPasscodeOpen(false);
@@ -329,6 +345,7 @@ export default function AmbassadorConfirmScreen() {
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
       notice.showSuccessNotice(t('Ambassador registered: {{slug}}', { slug: receipt.slug }), 3000);
+      await completeEnergyRental('ambassador_registration', review.wallet.address);
       router.replace('/ambassador-program');
     } catch (error) {
       console.warn(error);
@@ -337,6 +354,7 @@ export default function AmbassadorConfirmScreen() {
         3400
       );
     } finally {
+      burnFallbackApprovedRef.current = false;
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
@@ -407,6 +425,7 @@ export default function AmbassadorConfirmScreen() {
   }, [energyRenting, submitting]);
 
   const closeApprovalAuth = useCallback(() => {
+    burnFallbackApprovedRef.current = false;
     setPasscodeOpen(false);
     setPasscodeEntryOpen(false);
     setPasscodeDigits('');
@@ -481,14 +500,39 @@ export default function AmbassadorConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
-    if (!review || submitting || !review.trxCoverage.canCoverBurn) return;
-
+    if (!review || submitting || energyQuoteLoading) return;
+    const route = chooseWalletResourceRoute({
+      energyShortfall: review.resources.energyShortfall,
+      bandwidthShortfall: review.resources.bandwidthShortfall,
+      quoteKind: rentalQuoteKind,
+      canCoverBurn: review.trxCoverage.canCoverBurn,
+    });
+    burnFallbackApprovedRef.current = false;
+    if (route === 'rent' && energyQuote) return openApprovalAuth('rent');
+    if (route === 'burn') {
+      Alert.alert(t('TronixRent is unavailable'),
+        t('Network burn may cost up to {{amount}} TRX. Continue without rental?', {
+          amount: formatTrxFromSunAmount(review.resources.estimatedBurnSun),
+        }), [
+          { text: t('Cancel'), style: 'cancel' },
+          { text: t('Continue'), onPress: () => {
+            burnFallbackApprovedRef.current = true;
+            openApprovalAuth('burn');
+          } },
+        ]);
+      return;
+    }
+    if (route === 'block') {
+      notice.showErrorNotice(t('Energy rental is unavailable. The transaction has not been sent.'), 3400);
+      return;
+    }
     openApprovalAuth('burn');
-  }, [openApprovalAuth, review, submitting]);
+  }, [energyQuote, energyQuoteLoading, notice, openApprovalAuth, rentalQuoteKind, review, submitting, t]);
 
   const handleRentEnergy = useCallback(async () => {
     if (!review || !energyQuote || submitting || energyRenting) return;
 
+    burnFallbackApprovedRef.current = false;
     openApprovalAuth('rent');
   }, [energyQuote, energyRenting, openApprovalAuth, review, submitting]);
 
@@ -569,7 +613,8 @@ export default function AmbassadorConfirmScreen() {
                     adjustsFontSizeToFit
                     minimumFontScale={0.78}
                   >
-                    {hasTrxForBurn ? t('APPROVE & REGISTER') : t('TOP UP TRX')}
+                    {hasTrxForBurn || (hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote)
+                      ? t('APPROVE & REGISTER') : t('TOP UP TRX')}
                   </Text>
                 )}
               </TouchableOpacity>

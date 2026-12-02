@@ -22,6 +22,12 @@
       "android": {
         "buildType": "app-bundle"
       }
+    },
+    "ios-swap-candidate": {
+      "extends": "production",
+      "env": {
+        "EXPO_PUBLIC_IOS_NATIVE_SWAP_QA": "1"
+      }
     }
   },
   "submit": {

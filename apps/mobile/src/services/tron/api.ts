@@ -3936,9 +3936,10 @@ export async function getAccountInfo(
 
 export async function getAccountResources(
   address: string,
-  options?: { force?: boolean }
+  options?: { force?: boolean; strict?: boolean }
 ): Promise<WalletAccountResources> {
   const cacheKey = buildAccountResourcesRuntimeCacheKey(address);
+  const inflightKey = options?.strict ? `${cacheKey}:strict` : cacheKey;
   const storageKey = buildAccountResourcesStorageKey(address);
   const staleRuntime = accountResourcesMemoryCache.get(cacheKey)?.data ?? null;
 
@@ -3965,7 +3966,7 @@ export async function getAccountResources(
     accountResourcesMemoryCache.delete(cacheKey);
   }
 
-  const inflight = accountResourcesInflight.get(cacheKey);
+  const inflight = accountResourcesInflight.get(inflightKey);
   if (inflight) {
     return inflight;
   }
@@ -3994,7 +3995,7 @@ export async function getAccountResources(
       void writeStoredRuntimeCache(storageKey, result);
       return result;
     } catch (error) {
-      if (isProviderRateLimitError(error as ProviderRequestError)) {
+      if (!options?.strict && isProviderRateLimitError(error as ProviderRequestError)) {
         if (staleRuntime) {
           return staleRuntime;
         }
@@ -4010,12 +4011,12 @@ export async function getAccountResources(
     }
   })();
 
-  accountResourcesInflight.set(cacheKey, request);
+  accountResourcesInflight.set(inflightKey, request);
 
   try {
     return await request;
   } finally {
-    accountResourcesInflight.delete(cacheKey);
+    accountResourcesInflight.delete(inflightKey);
   }
 }
 

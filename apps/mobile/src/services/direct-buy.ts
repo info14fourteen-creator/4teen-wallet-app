@@ -6,6 +6,7 @@ import {
 } from '../config/tron';
 import { FOURTEEN_CONTRACT, getAccountResources } from './tron/api';
 import { getWalletPortfolio } from './wallet/portfolio';
+import { assertLiveContractResources } from './wallet/contract-resource-guard';
 import {
   estimateContractCallResources,
   getAvailableResource,
@@ -789,6 +790,8 @@ export async function executeDirectBuy(input: {
   trxAmount: string | number;
   contractAddress?: string;
   feeLimitSun?: number;
+  allowBurnFallback?: boolean;
+  maxNetworkBurnSun?: number;
 }): Promise<DirectBuyReceipt> {
   const amountTrx =
     typeof input.trxAmount === 'number'
@@ -801,6 +804,10 @@ export async function executeDirectBuy(input: {
 
   const { wallet, privateKey } = await getSigningWalletContext();
   const contractAddress = String(input.contractAddress || DEFAULT_DIRECT_BUY_CONTRACT).trim();
+  await assertLiveContractResources(wallet.address, await buildDirectBuyReview({
+    trxAmount: amountTrx,
+    contractAddress,
+  }), getAccountResources, { allowBurnFallback: input.allowBurnFallback, maxNetworkBurnSun: input.maxNetworkBurnSun });
   const contractState = await readDirectBuyContractState(contractAddress, wallet.address).catch(() =>
     buildFallbackDirectBuyContractState()
   );
@@ -817,6 +824,10 @@ export async function executeDirectBuy(input: {
 
   const tronWeb = createTronWeb(privateKey);
   const contract = await getContract(contractAddress, tronWeb);
+  if (input.allowBurnFallback && (!Number.isSafeInteger(input.maxNetworkBurnSun) ||
+      (input.maxNetworkBurnSun ?? 0) < (input.feeLimitSun ?? DEFAULT_DIRECT_BUY_EXECUTION_FEE_LIMIT_SUN))) {
+    throw new Error('Network fee limit exceeds approval. Review the transaction again.');
+  }
   const result = await contract.buyTokens().send({
     callValue,
     feeLimit:

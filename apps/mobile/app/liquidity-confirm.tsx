@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -34,10 +35,13 @@ import {
   type LiquidityExecutionReview,
 } from '../src/services/liquidity-controller';
 import {
-  getEnergyResaleQuote,
+  getEnergyResaleQuoteResult,
   rentEnergyForPurpose,
+  completeEnergyRental,
   type EnergyResaleQuote,
 } from '../src/services/energy-resale';
+import { chooseWalletResourceRoute } from '../src/services/wallet/resource-policy';
+import { planRental } from '../src/services/wallet/rental-plan';
 import {
   formatTrxFromSunAmount,
   getAvailableResource,
@@ -75,6 +79,7 @@ export default function LiquidityConfirmScreen() {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
+  const [rentalQuoteKind, setRentalQuoteKind] = useState<'ready' | 'outage' | 'blocked'>('blocked');
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
   const [energyRenting, setEnergyRenting] = useState(false);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
@@ -83,6 +88,7 @@ export default function LiquidityConfirmScreen() {
   const preserveNoticeOnExitRef = useRef(false);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const burnWarningShownRef = useRef(false);
+  const burnFallbackApprovedRef = useRef(false);
 
   useChromeLoading(loading || refreshing);
 
@@ -95,31 +101,39 @@ export default function LiquidityConfirmScreen() {
       (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
   const canRentResources = Boolean(
-    review &&
-      (review.resources.estimatedEnergy > 0 || review.resources.estimatedBandwidth > 0)
+    review && (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
   const hasTrxForBurn = Boolean(review?.trxCoverage.canCoverBurn);
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
-  const isApproveDisabled = submitting || !review || !hasTrxForBurn;
+  const isApproveDisabled = submitting || !review || energyQuoteLoading ||
+    (!hasTrxForBurn && !(hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote));
 
   useEffect(() => {
     let cancelled = false;
 
     if (!review || !canRentResources || review.wallet.kind === 'watch-only') {
       setEnergyQuote(null);
+      setRentalQuoteKind('blocked');
       setEnergyQuoteLoading(false);
       return;
     }
 
     setEnergyQuoteLoading(true);
-    getEnergyResaleQuote({
+    getEnergyResaleQuoteResult({
       purpose: 'liquidity_execute',
       wallet: review.wallet.address,
-      requiredEnergy: review.resources.energyShortfall || review.resources.estimatedEnergy,
-      requiredBandwidth:
-        review.resources.bandwidthShortfall || review.resources.estimatedBandwidth,
-    }).then((quote) => {
-      if (!cancelled) setEnergyQuote(quote);
+      ...planRental({
+        estimatedEnergy: review.resources.estimatedEnergy,
+        estimatedBandwidth: review.resources.estimatedBandwidth,
+        availableEnergy: getAvailableResource(review.resources.available, 'energy'),
+        availableBandwidth: getAvailableResource(review.resources.available, 'bandwidth'),
+        paymentBandwidth: 400,
+      }),
+    }).then((result) => {
+      if (!cancelled) {
+        setEnergyQuote(result.quote);
+        setRentalQuoteKind(result.kind);
+      }
     }).finally(() => {
       if (!cancelled) setEnergyQuoteLoading(false);
     });
@@ -191,7 +205,7 @@ export default function LiquidityConfirmScreen() {
   useEffect(() => {
     if (!review) return;
 
-    if (!review.trxCoverage.canCoverBurn) {
+    if (!review.trxCoverage.canCoverBurn && !(hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote)) {
       if (burnWarningShownRef.current) return;
       burnWarningShownRef.current = true;
       notice.showErrorNotice(
@@ -205,7 +219,7 @@ export default function LiquidityConfirmScreen() {
 
     burnWarningShownRef.current = false;
     notice.hideNotice();
-  }, [notice, review, t]);
+  }, [energyQuote, hasResourceShortfall, notice, rentalQuoteKind, review, t]);
 
   useEffect(() => {
     return () => {
@@ -276,7 +290,10 @@ export default function LiquidityConfirmScreen() {
       setApprovalStatusMessage(t('Submitting liquidity execution to the network...'));
       const receipt = await executeLiquidityController({
         feeLimitSun: review.resources.recommendedFeeLimitSun,
+        allowBurnFallback: burnFallbackApprovedRef.current,
+        maxNetworkBurnSun: burnFallbackApprovedRef.current ? review.resources.estimatedBurnSun : undefined,
       });
+      await completeEnergyRental('liquidity_execute', review.wallet.address);
 
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
@@ -295,6 +312,7 @@ export default function LiquidityConfirmScreen() {
         3200
       );
     } finally {
+      burnFallbackApprovedRef.current = false;
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
@@ -368,6 +386,7 @@ export default function LiquidityConfirmScreen() {
   }, [submitting]);
 
   const closeApprovalAuth = useCallback(() => {
+    burnFallbackApprovedRef.current = false;
     setPasscodeOpen(false);
     setPasscodeEntryOpen(false);
     setPasscodeDigits('');
@@ -439,13 +458,39 @@ export default function LiquidityConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
-    if (!review || submitting || !review.trxCoverage.canCoverBurn) return;
+    if (!review || submitting || energyQuoteLoading) return;
+    const route = chooseWalletResourceRoute({
+      energyShortfall: review.resources.energyShortfall,
+      bandwidthShortfall: review.resources.bandwidthShortfall,
+      quoteKind: rentalQuoteKind,
+      canCoverBurn: review.trxCoverage.canCoverBurn,
+    });
+    burnFallbackApprovedRef.current = false;
+    if (route === 'rent' && energyQuote) return openApprovalAuth('rent');
+    if (route === 'burn') {
+      Alert.alert(t('TronixRent is unavailable'),
+        t('Network burn may cost up to {{amount}} TRX. Continue without rental?', {
+          amount: formatTrxFromSunAmount(review.resources.estimatedBurnSun),
+        }), [
+          { text: t('Cancel'), style: 'cancel' },
+          { text: t('Continue'), onPress: () => {
+            burnFallbackApprovedRef.current = true;
+            openApprovalAuth('execute');
+          } },
+        ]);
+      return;
+    }
+    if (route === 'block') {
+      notice.showErrorNotice(t('Energy rental is unavailable. The transaction has not been sent.'), 3400);
+      return;
+    }
     openApprovalAuth('execute');
-  }, [openApprovalAuth, review, submitting]);
+  }, [energyQuote, energyQuoteLoading, notice, openApprovalAuth, rentalQuoteKind, review, submitting, t]);
 
   const handleRentEnergy = useCallback(async () => {
     if (!review || !energyQuote || submitting || energyRenting) return;
 
+    burnFallbackApprovedRef.current = false;
     openApprovalAuth('rent');
   }, [energyQuote, energyRenting, openApprovalAuth, review, submitting]);
 
@@ -554,7 +599,8 @@ export default function LiquidityConfirmScreen() {
                     adjustsFontSizeToFit
                     minimumFontScale={0.78}
                   >
-                    {hasTrxForBurn ? t('APPROVE & EXECUTE') : t('TOP UP TRX')}
+                    {hasTrxForBurn || (hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote)
+                      ? t('APPROVE & EXECUTE') : t('TOP UP TRX')}
                   </Text>
                 )}
               </TouchableOpacity>

@@ -2,14 +2,12 @@
   "expo": {
     "name": "4TEEN",
     "slug": "stan-at",
-    "version": "1.0.6",
+    "version": "1.0.12",
     "description": "4TEEN self-custody TRON wallet for creating, importing, and managing wallets with secure local signing.",
     "orientation": "default",
     "icon": "./assets/images/play-store-icon.png",
     "userInterfaceStyle": "dark",
     "splash": {
-      "image": "./assets/images/splash-icon.png",
-      "resizeMode": "contain",
       "backgroundColor": "#09090B"
     },
     "plugins": [
@@ -52,7 +50,7 @@
     "ios": {
       "bundleIdentifier": "me.fourteen.wallet",
       "supportsTablet": true,
-      "buildNumber": "17",
+      "buildNumber": "33",
       "icon": "./assets/images/icon.png",
       "infoPlist": {
         "CFBundleDisplayName": "4TEEN",

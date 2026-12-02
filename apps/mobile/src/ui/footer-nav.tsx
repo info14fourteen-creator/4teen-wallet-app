@@ -149,7 +149,7 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
   const growthPrimaryAction = getWalletGrowthPrimaryAction();
   const walletOverviewAction = getWalletOverviewAction();
   const showGrowthMenu = walletGrowthAction.kind !== 'assets';
-  const showSwapIcon = coreUtilityAction.kind === 'swap';
+  const showSwapIcon = coreUtilityAction.kind === 'swap' || coreUtilityAction.kind === 'external-swap';
   const showBuyAction = growthPrimaryAction.kind === 'direct-buy';
 
   const [barWidth, setBarWidth] = useState(0);
@@ -224,7 +224,7 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
     pathname === '/multisig-transactions' ||
     pathname === '/connections';
   const isCoreUtilityActive =
-    coreUtilityAction.kind === 'swap'
+    showSwapIcon
       ? pathname === '/swap' || pathname === '/swap-confirm'
       : pathname === coreUtilityAction.route;
   const isEarnRoute =
@@ -684,7 +684,7 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
               pressAnimationFrames:
                 showSwapIcon ? [0, 119] : undefined,
               pressAnimationSpeed: showSwapIcon ? 2 : undefined,
-              onPress: showSwapIcon ? guardedGoSwap : goCoreUtility,
+              onPress: coreUtilityAction.kind === 'swap' ? guardedGoSwap : goCoreUtility,
             },
             {
               label: t(walletGrowthAction.labelKey),

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -46,10 +47,13 @@ import { clearWalletRuntimeCaches, FOURTEEN_LOGO, TRX_LOGO } from '../src/servic
 import { submitReferralAttribution } from '../src/services/referral';
 import { waitForBuyerAmbassadorBinding } from '../src/services/ambassador';
 import {
-  getEnergyResaleQuote,
+  getEnergyResaleQuoteResult,
   rentEnergyForPurpose,
+  completeEnergyRental,
   type EnergyResaleQuote,
 } from '../src/services/energy-resale';
+import { chooseWalletResourceRoute } from '../src/services/wallet/resource-policy';
+import { planRental } from '../src/services/wallet/rental-plan';
 import {
   formatTrxFromSunAmount,
   getAvailableResource,
@@ -157,6 +161,7 @@ export default function BuyConfirmScreen() {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
+  const [rentalQuoteKind, setRentalQuoteKind] = useState<'ready' | 'outage' | 'blocked'>('blocked');
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
   const [energyRenting, setEnergyRenting] = useState(false);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
@@ -164,6 +169,7 @@ export default function BuyConfirmScreen() {
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'buy' | 'rent'>('buy');
   const preserveNoticeOnExitRef = useRef(false);
   const burnWarningShownRef = useRef(false);
+  const burnFallbackApprovedRef = useRef(false);
   useChromeLoading(loading || refreshing);
 
   const energyAvailable = review ? getAvailableResource(review.resources.available, 'energy') : 0;
@@ -173,8 +179,7 @@ export default function BuyConfirmScreen() {
   const lockReleaseParts = review ? formatLockReleaseParts(review.lockReleaseAt) : null;
   const hasTrxForBurn = Boolean(review?.trxCoverage.canCoverBurn);
   const canRentResources = Boolean(
-    review &&
-      (review.resources.estimatedEnergy > 0 || review.resources.estimatedBandwidth > 0)
+    review && (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
   const hasResourceShortfall = Boolean(
     review &&
@@ -274,7 +279,7 @@ export default function BuyConfirmScreen() {
   useEffect(() => {
     if (!review) return;
 
-    if (!review.trxCoverage.canCoverBurn) {
+    if (!review.trxCoverage.canCoverBurn && !(hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote)) {
       if (burnWarningShownRef.current) return;
 
       burnWarningShownRef.current = true;
@@ -289,7 +294,7 @@ export default function BuyConfirmScreen() {
 
     burnWarningShownRef.current = false;
     notice.hideNotice();
-  }, [notice, review, t]);
+  }, [energyQuote, hasResourceShortfall, notice, rentalQuoteKind, review, t]);
 
   const handleRefresh = useCallback(async () => {
     try {
@@ -305,19 +310,27 @@ export default function BuyConfirmScreen() {
 
     if (!review || !canRentResources || review.wallet.kind === 'watch-only') {
       setEnergyQuote(null);
+      setRentalQuoteKind('blocked');
       setEnergyQuoteLoading(false);
       return;
     }
 
     setEnergyQuoteLoading(true);
-    getEnergyResaleQuote({
+    getEnergyResaleQuoteResult({
       purpose: 'direct_buy',
       wallet: review.wallet.address,
-      requiredEnergy: review.resources.energyShortfall || review.resources.estimatedEnergy,
-      requiredBandwidth:
-        review.resources.bandwidthShortfall || review.resources.estimatedBandwidth,
-    }).then((quote) => {
-      if (!cancelled) setEnergyQuote(quote);
+      ...planRental({
+        estimatedEnergy: review.resources.estimatedEnergy,
+        estimatedBandwidth: review.resources.estimatedBandwidth,
+        availableEnergy: getAvailableResource(review.resources.available, 'energy'),
+        availableBandwidth: getAvailableResource(review.resources.available, 'bandwidth'),
+        paymentBandwidth: 400,
+      }),
+    }).then((result) => {
+      if (!cancelled) {
+        setEnergyQuote(result.quote);
+        setRentalQuoteKind(result.kind);
+      }
     }).finally(() => {
       if (!cancelled) setEnergyQuoteLoading(false);
     });
@@ -338,6 +351,9 @@ export default function BuyConfirmScreen() {
         purpose: 'direct_buy',
         wallet: review.wallet.address,
         quote: energyQuote,
+        reservedActionValueSun: String(
+          review.trxCoverage.requiredTrxSun - review.resources.estimatedBurnSun
+        ),
         onProgress: (progress) => {
           setApprovalStatusTitle(
             progress.step === 'energy-ready' ? t('Energy is ready') : t('Preparing direct buy')
@@ -381,6 +397,8 @@ export default function BuyConfirmScreen() {
         trxAmount: review.amountTrx,
         contractAddress: review.contractAddress,
         feeLimitSun: review.resources.recommendedFeeLimitSun,
+        allowBurnFallback: burnFallbackApprovedRef.current,
+        maxNetworkBurnSun: burnFallbackApprovedRef.current ? review.resources.estimatedBurnSun : undefined,
       });
 
       try {
@@ -426,6 +444,7 @@ export default function BuyConfirmScreen() {
       }
 
       await clearDirectBuyDraft();
+      await completeEnergyRental('direct_buy', review.wallet.address);
       await clearWalletRuntimeCaches(review.wallet.address);
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
@@ -438,6 +457,7 @@ export default function BuyConfirmScreen() {
       setErrorText(message);
       notice.showErrorNotice(message, 3400);
     } finally {
+      burnFallbackApprovedRef.current = false;
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
@@ -445,6 +465,7 @@ export default function BuyConfirmScreen() {
   }, [notice, review, submitting, t, triggerWalletDataRefresh]);
 
   const closeApprovalAuth = useCallback(() => {
+    burnFallbackApprovedRef.current = false;
     setPasscodeOpen(false);
     setPasscodeEntryOpen(false);
     setPasscodeDigits('');
@@ -516,6 +537,37 @@ export default function BuyConfirmScreen() {
 
   const handleApprove = useCallback(async () => {
     if (!review || submitting) return;
+    const route = chooseWalletResourceRoute({
+      energyShortfall: review.resources.energyShortfall,
+      bandwidthShortfall: review.resources.bandwidthShortfall,
+      quoteKind: energyQuoteLoading ? 'blocked' : rentalQuoteKind,
+      canCoverBurn: review.trxCoverage.canCoverBurn,
+    });
+    burnFallbackApprovedRef.current = false;
+    if (route === 'rent' && energyQuote) {
+      openApprovalAuth('rent');
+      return;
+    }
+    if (route === 'burn') {
+      Alert.alert(
+        t('TronixRent is unavailable'),
+        t('Network burn may cost up to {{amount}} TRX. Continue without rental?', {
+          amount: formatTrxFromSunAmount(review.resources.estimatedBurnSun),
+        }),
+        [
+          { text: t('Cancel'), style: 'cancel' },
+          { text: t('Continue'), onPress: () => {
+            burnFallbackApprovedRef.current = true;
+            openApprovalAuth('buy');
+          } },
+        ]
+      );
+      return;
+    }
+    if (route === 'block') {
+      notice.showErrorNotice(t('Energy rental is unavailable. The transaction has not been sent.'), 3400);
+      return;
+    }
     if (!review.trxCoverage.canCoverBurn) {
       const message = t(
         'Top up at least {{amount}} TRX to cover buy value and network burn.',
@@ -529,11 +581,12 @@ export default function BuyConfirmScreen() {
     }
 
     openApprovalAuth('buy');
-  }, [notice, openApprovalAuth, review, submitting, t]);
+  }, [energyQuote, energyQuoteLoading, notice, openApprovalAuth, rentalQuoteKind, review, submitting, t]);
 
   const handleRentEnergy = useCallback(async () => {
     if (!review || !energyQuote || submitting || energyRenting) return;
 
+    burnFallbackApprovedRef.current = false;
     openApprovalAuth('rent');
   }, [energyQuote, energyRenting, openApprovalAuth, review, submitting]);
 
@@ -771,7 +824,8 @@ export default function BuyConfirmScreen() {
                       adjustsFontSizeToFit
                       minimumFontScale={0.78}
                     >
-                      {hasTrxForBurn ? t('BUY 4TEEN') : t('TOP UP TRX')}
+                      {hasTrxForBurn || (hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote)
+                        ? t('BUY 4TEEN') : t('TOP UP TRX')}
                     </Text>
                   )}
                 </TouchableOpacity>

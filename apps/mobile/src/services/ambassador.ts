@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { buildTrongridHeaders, FOURTEEN_API_BASE_URL, TRONGRID_BASE_URL } from '../config/tron';
 import { translateNow } from '../i18n';
 import { getAccountResources, getTokenDetails, TRX_TOKEN_ID } from './tron/api';
+import { assertLiveContractResources } from './wallet/contract-resource-guard';
 import {
   estimateContractCallResources,
   getAvailableResource,
@@ -1128,7 +1129,7 @@ export async function registerAmbassador(slug: string): Promise<AmbassadorRegist
 
 export async function registerAmbassadorWithOptions(
   slug: string,
-  options?: { feeLimitSun?: number }
+  options?: { feeLimitSun?: number; allowBurnFallback?: boolean; maxNetworkBurnSun?: number }
 ): Promise<AmbassadorRegistrationReceipt> {
   const normalizedSlug = normalizeAmbassadorSlug(slug);
 
@@ -1137,6 +1138,8 @@ export async function registerAmbassadorWithOptions(
   }
 
   const { wallet, privateKey } = await getSigningWalletContext();
+  await assertLiveContractResources(wallet.address, await estimateAmbassadorRegistration(normalizedSlug), getAccountResources,
+    { allowBurnFallback: options?.allowBurnFallback, maxNetworkBurnSun: options?.maxNetworkBurnSun });
   const existing = await lookupAmbassadorOnChain(wallet.address, { force: true });
 
   if (existing) {
@@ -1155,6 +1158,10 @@ export async function registerAmbassadorWithOptions(
       Math.min(DEFAULT_REGISTER_FEE_LIMIT_SUN, Number(options?.feeLimitSun || DEFAULT_REGISTER_FEE_LIMIT_SUN))
     )
   );
+  if (options?.allowBurnFallback && (!Number.isSafeInteger(options.maxNetworkBurnSun) ||
+      (options.maxNetworkBurnSun ?? 0) < feeLimitSun)) {
+    throw new Error('Network fee limit exceeds approval. Review the transaction again.');
+  }
   const result = await contract.registerAsAmbassador(slugHash, ZERO_BYTES32).send({
     feeLimit: feeLimitSun,
     shouldPollResponse: false,
@@ -1420,8 +1427,14 @@ export async function confirmAmbassadorRegistrationEnergy(input: {
   return payload?.result || {};
 }
 
-export async function withdrawAmbassadorRewards(): Promise<AmbassadorWithdrawalReceipt> {
+export async function withdrawAmbassadorRewards(options?: { allowBurnFallback?: boolean; maxNetworkBurnSun?: number }): Promise<AmbassadorWithdrawalReceipt> {
   const { wallet, privateKey } = await getSigningWalletContext();
+  await assertLiveContractResources(wallet.address, await estimateAmbassadorWithdrawal(), getAccountResources,
+    { allowBurnFallback: options?.allowBurnFallback, maxNetworkBurnSun: options?.maxNetworkBurnSun });
+  if (options?.allowBurnFallback && (!Number.isSafeInteger(options.maxNetworkBurnSun) ||
+      (options.maxNetworkBurnSun ?? 0) < DEFAULT_WITHDRAW_EXECUTION_FEE_LIMIT_SUN)) {
+    throw new Error('Network fee limit exceeds approval. Review the transaction again.');
+  }
   const tronWeb = createTronWeb(privateKey, wallet.address);
   const contract = await getControllerContract(tronWeb);
   const result = await contract.withdrawRewards().send({

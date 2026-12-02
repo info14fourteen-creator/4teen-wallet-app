@@ -1,4 +1,12 @@
 .git
+.env*.local
+.idea
+*.key
+*.pem
+*.p8
+*.p12
+*.mobileprovision
+credentials.json
 node_modules
 .expo
 .turbo

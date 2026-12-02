@@ -28,6 +28,7 @@ import {
   type ContractCallResourceEstimate,
 } from '../wallet/resources';
 import { translateNow } from '../../i18n';
+import { assertLiveMultiActionResources } from '../wallet/contract-resource-guard';
 import { SUNIO_SMART_ROUTER_ADDRESS } from './disclosure';
 
 const TRX_CONTRACT = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
@@ -1186,6 +1187,20 @@ export async function executeSwap(input: {
   const tronWeb = createTronWeb(privateKey);
   prepareTronWebForSigning(tronWeb, owner);
 
+  const assertSwapReady = async (approvalRequired: boolean) => {
+    const fresh = await estimateSwapResources({
+      wallet, privateKey, owner, sourceToken, route: input.route,
+      amountIn: input.amountIn, slippage: input.slippage, approvalRequired,
+    });
+    const steps = [fresh.approval, fresh.swap].filter(
+      (step): step is ContractCallResourceEstimate => step != null
+    );
+    await assertLiveMultiActionResources(owner, wallet.address, steps.map(step => ({
+      estimatedEnergy: step.estimatedEnergy,
+      estimatedBandwidth: step.estimatedBandwidth,
+    })), getAccountResources);
+  };
+
   const report = (progress: SwapExecutionProgress) => {
     input.onProgress?.(progress);
   };
@@ -1200,6 +1215,10 @@ export async function executeSwap(input: {
       step: 'checking-allowance',
       message: 'Checking token approval...',
     });
+
+    const approvalRequired = !isNativeSwapToken(sourceToken) &&
+      !(await checkAllowance(tronWeb, owner, sourceToken, input.amountIn)).hasEnoughAllowance;
+    await assertSwapReady(approvalRequired);
 
     const approvalTxid = await ensureApproval(
       tronWeb,
@@ -1229,6 +1248,8 @@ export async function executeSwap(input: {
         txid: approvalTxid,
       });
     }
+
+    await assertSwapReady(false);
 
     const amountInRaw = decimalToRaw(input.amountIn, sourceToken.decimals);
     const slippageBps = BigInt(parseSlippageBps(input.slippage));

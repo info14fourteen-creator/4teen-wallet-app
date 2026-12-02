@@ -1,5 +1,5 @@
 export type CoreWalletUtilityAction = {
-  kind: 'swap' | 'assets' | 'browser';
+  kind: 'swap' | 'external-swap' | 'assets' | 'browser';
   route: '/swap' | '/manage-crypto' | '/browser';
   labelKey: 'SWAP' | 'ASSETS' | 'Browser';
 };
@@ -33,7 +33,7 @@ const IOS_UNAVAILABLE_EXCHANGE_ROUTE_IDS = new Set([
 ]);
 
 export function isNativeSwapEnabled(platform: string | undefined = process.env.EXPO_OS) {
-  return platform === 'android';
+  return platform === 'android' || (platform === 'ios' && process.env.EXPO_PUBLIC_IOS_NATIVE_SWAP_QA === '1');
 }
 
 export function isDirectBuyEnabled(platform: string | undefined = process.env.EXPO_OS) {
@@ -48,7 +48,7 @@ export function getCoreWalletUtilityAction(
   platform: string | undefined = process.env.EXPO_OS
 ): CoreWalletUtilityAction {
   if (platform === 'ios') {
-    return { kind: 'assets', route: '/manage-crypto', labelKey: 'ASSETS' };
+    return { kind: isNativeSwapEnabled(platform) ? 'swap' : 'external-swap', route: '/swap', labelKey: 'SWAP' };
   }
   if (isNativeSwapEnabled(platform)) {
     return {
@@ -123,7 +123,7 @@ export function filterNativeExchangeEntries<T extends { id: string }>(
   }
 
   if (platform === 'ios') {
-    return entries.filter((entry) => !['route-swap', 'route-buy-4teen', 'route-whitepaper'].includes(entry.id));
+    return entries.filter((entry) => !['route-buy-4teen', 'route-whitepaper'].includes(entry.id));
   }
 
   return entries.filter((entry) => !IOS_UNAVAILABLE_EXCHANGE_ROUTE_IDS.has(entry.id));

@@ -1,6 +1,9 @@
 import type { AppLanguageCode } from './index';
 import { SWAP_DISCLOSURE_SLICES } from './swap-disclosure-slices';
 import { PROTOCOL_READONLY_SLICES } from './protocol-readonly-slices';
+import { TRANSACTION_NOTES_SLICES } from './transaction-notes-slices';
+import { TRANSFER_STATUS_SLICES } from './transfer-status-slices';
+import { TRANSACTION_SUCCESS_SLICES } from './transaction-success-slices';
 import {
   PROTOCOL_SLICE_AR,
   PROTOCOL_SLICE_DE,
@@ -1800,6 +1803,12 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Energy is live. Sending ambassador registration...': 'Энергия пришла. Регистрируем амбассадора...',
     'Energy is live. Sending buy transaction...': 'Энергия пришла. Отправляем покупку...',
     'Energy is live. Sending transfer...': 'Энергия пришла. Отправляем перевод...',
+    'Transaction fee': 'Комиссия за транзакцию',
+    'Calculating...': 'Расчёт...',
+    'Preparing transfer...': 'Подготовка перевода...',
+    'Sending transfer...': 'Отправка перевода...',
+    'Unable to calculate transaction fee. Please try again.': 'Не удалось рассчитать комиссию. Попробуйте ещё раз.',
+    'Not enough TRX. Top up at least {{amount}} TRX first.': 'Недостаточно TRX. Пополните кошелёк минимум на {{amount}} TRX.',
     'Energy is live. Sending withdrawal...': 'Энергия пришла. Отправляем вывод...',
     'Energy is live. Starting swap...': 'Энергия пришла. Запускаем обмен...',
     'Energy is live. Triggering liquidity...': 'Энергия пришла. Запускаем ликвидность...',
@@ -2239,6 +2248,8 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
       'Средства из прямых покупок приходят в это хранилище как распределенный TRX, а не только как видимые переводы 4TEEN.',
     '—': '—',
     '{{token}} sent. It will appear in history shortly.': '{{token}} отправлен. Скоро он появится в истории.',
+    'Transfer submitted. Confirmation is pending; check history before sending again.':
+      'Перевод отправлен. Подтверждение ожидается; проверьте историю перед повторной отправкой.',
     'transfer': 'перевод',
     'swap': 'обмен',
     '24h': '24ч',
@@ -5005,5 +5016,17 @@ for (const [language, disclosure] of Object.entries(SWAP_DISCLOSURE_SLICES)) {
 }
 
 for (const [language, copy] of Object.entries(PROTOCOL_READONLY_SLICES)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+for (const [language, copy] of Object.entries(TRANSACTION_NOTES_SLICES)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+for (const [language, copy] of Object.entries(TRANSFER_STATUS_SLICES)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+for (const [language, copy] of Object.entries(TRANSACTION_SUCCESS_SLICES)) {
   Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
 }

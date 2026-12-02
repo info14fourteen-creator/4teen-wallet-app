@@ -85,11 +85,11 @@ function harness(platform, pathname = '/wallet', kind = 'full-access') {
   };
 }
 
-test('iOS main footer preserves five working destinations with no exchange placeholder', async () => {
+test('iOS main footer opens external swap handoff even for watch-only wallets', async () => {
   const h = harness('ios');
-  assert.deepEqual(h.labels(), ['HOME', 'SEND', 'WALLET', 'ASSETS', 'History']);
-  await h.press('ASSETS');
-  assert.deepEqual(h.calls, ['/manage-crypto']);
+  assert.deepEqual(h.labels(), ['HOME', 'SEND', 'WALLET', 'SWAP', 'History']);
+  await h.press('SWAP');
+  assert.deepEqual(h.calls, ['/swap']);
   assert.equal(h.signingChecks, 0);
   assert.deepEqual(h.notices, []);
 });

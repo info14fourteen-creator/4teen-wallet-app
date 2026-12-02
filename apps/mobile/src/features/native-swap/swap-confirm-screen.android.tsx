@@ -48,10 +48,13 @@ import {
 } from '../../security/local-auth';
 import { useWalletSession } from '../../wallet/wallet-session';
 import {
-  getEnergyResaleQuote,
+  getEnergyResaleQuoteResult,
   rentEnergyForPurpose,
+  completeEnergyRental,
   type EnergyResaleQuote,
 } from '../../services/energy-resale';
+import { chooseWalletResourceRoute } from '../../services/wallet/resource-policy';
+import { planRental } from '../../services/wallet/rental-plan';
 import {
   formatTrxFromSunAmount,
   getAvailableResource,
@@ -134,6 +137,7 @@ export default function SwapConfirmScreen() {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
+  const [rentalQuoteKind, setRentalQuoteKind] = useState<'ready' | 'outage' | 'blocked'>('blocked');
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
   const [energyRenting, setEnergyRenting] = useState(false);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
@@ -172,7 +176,7 @@ export default function SwapConfirmScreen() {
     normalizeResourceAmount(review?.resources.approval?.bandwidthShortfall) +
     normalizeResourceAmount(review?.resources.swap?.bandwidthShortfall);
   const hasResourceShortfall = resourceEnergyShortfall > 0 || resourceBandwidthShortfall > 0;
-  const canRentResources = estimatedEnergy > 0 || estimatedBandwidth > 0;
+  const canRentResources = hasResourceShortfall;
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
 
   const load = useCallback(async () => {
@@ -268,18 +272,27 @@ export default function SwapConfirmScreen() {
 
     if (!review || !canRentResources || review.wallet.kind === 'watch-only') {
       setEnergyQuote(null);
+      setRentalQuoteKind('blocked');
       setEnergyQuoteLoading(false);
       return;
     }
 
     setEnergyQuoteLoading(true);
-    getEnergyResaleQuote({
+    getEnergyResaleQuoteResult({
       purpose: 'swap',
       wallet: review.wallet.address,
-      requiredEnergy: resourceEnergyShortfall || estimatedEnergy,
-      requiredBandwidth: resourceBandwidthShortfall || estimatedBandwidth,
-    }).then((quote) => {
-      if (!cancelled) setEnergyQuote(quote);
+      ...planRental({
+        estimatedEnergy,
+        estimatedBandwidth,
+        availableEnergy: totalAvailableEnergy,
+        availableBandwidth: totalAvailableBandwidth,
+        paymentBandwidth: 400,
+      }),
+    }).then((result) => {
+      if (!cancelled) {
+        setEnergyQuote(result.quote);
+        setRentalQuoteKind(result.kind);
+      }
     }).finally(() => {
       if (!cancelled) setEnergyQuoteLoading(false);
     });
@@ -294,6 +307,8 @@ export default function SwapConfirmScreen() {
     resourceBandwidthShortfall,
     resourceEnergyShortfall,
     review,
+    totalAvailableBandwidth,
+    totalAvailableEnergy,
   ]);
 
   const performRentEnergy = useCallback(async () => {
@@ -308,6 +323,8 @@ export default function SwapConfirmScreen() {
         purpose: 'swap',
         wallet: review.wallet.address,
         quote: energyQuote,
+        reservedActionValueSun: review.inputToken.isNative
+          ? decimalToRaw(review.amountIn, review.inputToken.decimals) : '0',
         onProgress: (progress) => {
           setApprovalStatusTitle(
             progress.step === 'energy-ready' ? t('Energy is ready') : t('Preparing swap')
@@ -366,6 +383,7 @@ export default function SwapConfirmScreen() {
         },
       });
 
+      await completeEnergyRental('swap', review.wallet.address);
       const timestamp = Date.now();
       const explorerUrl = buildTronscanTxUrl(result.txid);
       const sourceAmountRaw = decimalToRaw(review.amountIn, review.inputToken.decimals);
@@ -594,9 +612,18 @@ export default function SwapConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
-    if (!review || submitting) return;
-    openApprovalAuth('swap');
-  }, [openApprovalAuth, review, submitting]);
+    if (!review || submitting || energyQuoteLoading) return;
+    const route = chooseWalletResourceRoute({
+      energyShortfall: resourceEnergyShortfall,
+      bandwidthShortfall: resourceBandwidthShortfall,
+      quoteKind: rentalQuoteKind,
+      canCoverBurn: false,
+    });
+    if (route === 'rent' && energyQuote) return openApprovalAuth('rent');
+    if (route === 'own') return openApprovalAuth('swap');
+    notice.showErrorNotice(t('Energy rental is unavailable. The transaction has not been sent.'), 3400);
+  }, [energyQuote, energyQuoteLoading, notice, openApprovalAuth, rentalQuoteKind,
+    resourceBandwidthShortfall, resourceEnergyShortfall, review, submitting, t]);
 
   const handleRentEnergy = useCallback(async () => {
     if (!review || !energyQuote || submitting || energyRenting) return;

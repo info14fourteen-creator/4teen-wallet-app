@@ -24,13 +24,28 @@ const SEARCH_FIXTURE = [
   { id: 'route-whitepaper', route: '/whitepaper' },
 ];
 
-test('replaces unavailable iOS swap with working asset management', () => {
+test('iOS swap entry opens an external SUN.io handoff without native exchange', () => {
   assert.equal(isNativeSwapEnabled('ios'), false);
   assert.deepEqual(getCoreWalletUtilityAction('ios'), {
-    kind: 'assets',
-    route: '/manage-crypto',
-    labelKey: 'ASSETS',
+    kind: 'external-swap',
+    route: '/swap',
+    labelKey: 'SWAP',
   });
+});
+
+test('a local iOS QA build can show native swap without enabling direct buy', () => {
+  const previous = process.env.EXPO_PUBLIC_IOS_NATIVE_SWAP_QA;
+  process.env.EXPO_PUBLIC_IOS_NATIVE_SWAP_QA = '1';
+  try {
+    assert.equal(isNativeSwapEnabled('ios'), true);
+    assert.deepEqual(getCoreWalletUtilityAction('ios'), {
+      kind: 'swap', route: '/swap', labelKey: 'SWAP',
+    });
+    assert.equal(isDirectBuyEnabled('ios'), false);
+  } finally {
+    if (previous === undefined) delete process.env.EXPO_PUBLIC_IOS_NATIVE_SWAP_QA;
+    else process.env.EXPO_PUBLIC_IOS_NATIVE_SWAP_QA = previous;
+  }
 });
 
 test('keeps the existing native swap footer action on Android', () => {
@@ -42,10 +57,10 @@ test('keeps the existing native swap footer action on Android', () => {
   });
 });
 
-test('removes exchange and token-purchase routes from the iOS search surface', () => {
+test('iOS search finds the external swap handoff but not native token purchase', () => {
   const iosRoutes = filterNativeExchangeEntries(SEARCH_FIXTURE, 'ios');
 
-  assert.equal(iosRoutes.some((item) => item.route === '/swap'), false);
+  assert.equal(iosRoutes.some((item) => item.route === '/swap'), true);
   assert.equal(iosRoutes.some((item) => item.route === '/buy'), false);
   assert.equal(iosRoutes.some((item) => item.route === '/whitepaper'), false);
   assert.equal(iosRoutes.some((item) => item.route === '/earn'), true);
@@ -86,11 +101,11 @@ test('Android retains its working BUY action', () => {
   });
 });
 
-test('every iOS footer entry targets a supported functional screen', () => {
+test('every iOS footer entry targets a supported screen without native exchange', () => {
   for (const action of [getCoreWalletUtilityAction('ios'), getWalletGrowthAction('ios'),
     getWalletGrowthPrimaryAction('ios'), getWalletOverviewAction('ios')]) {
-    assert.ok(!['/swap', '/buy', '/buy-confirm', '/swap-confirm'].includes(action.route));
-    assert.ok(!['SWAP', 'BUY', 'EARN'].includes(action.labelKey));
+    assert.ok(!['/buy', '/buy-confirm', '/swap-confirm'].includes(action.route));
+    assert.ok(!['BUY', 'EARN'].includes(action.labelKey));
   }
 });
 

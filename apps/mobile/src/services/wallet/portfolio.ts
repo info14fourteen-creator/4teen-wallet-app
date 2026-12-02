@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { mapWalletsWithLimit } from './portfolio-loading';
 
 import { listWallets, type WalletMeta } from './storage';
 import { getDisplayCurrency, type DisplayCurrencyCode } from '../../settings/display-currency';
@@ -454,29 +455,27 @@ export async function getAllWalletPortfolios(
 ): Promise<WalletPortfolioAggregate> {
   const currency = await getDisplayCurrency();
   const wallets = await listWallets();
-  const items: WalletPortfolioListItem[] = [];
-
-  for (const wallet of wallets) {
+  const items: WalletPortfolioListItem[] = await mapWalletsWithLimit(wallets, async wallet => {
     const includedInTotal = wallet.kind !== 'watch-only';
 
     try {
       const portfolio = await getWalletPortfolio(wallet.address, options);
 
-      items.push({
+      return {
         wallet,
         portfolio,
         includedInTotal,
-      });
+      };
     } catch (error) {
       console.error('Failed to load wallet portfolio:', wallet.address, error);
 
-      items.push({
+      return {
         wallet,
         portfolio: null,
         includedInTotal,
-      });
+      };
     }
-  }
+  }, 2);
 
   const totalBalanceUsd = items.reduce((sum, item) => {
     if (!item.includedInTotal || !item.portfolio) return sum;

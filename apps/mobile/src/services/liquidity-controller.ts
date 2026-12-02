@@ -10,6 +10,7 @@ import {
   type WalletMeta,
 } from './wallet/storage';
 import { getAccountResources, getTokenDetails, TRX_TOKEN_ID, trongridFetch } from './tron/api';
+import { assertLiveContractResources } from './wallet/contract-resource-guard';
 import {
   estimateContractCallResources,
   getAvailableResource,
@@ -506,8 +507,19 @@ async function getSigningWalletContext() {
 
 export async function executeLiquidityController(options?: {
   feeLimitSun?: number;
+  allowBurnFallback?: boolean;
+  maxNetworkBurnSun?: number;
 }): Promise<LiquidityExecutionReceipt> {
   const { wallet, privateKey } = await getSigningWalletContext();
+  await assertLiveContractResources(wallet.address, await estimateLiquidityControllerExecution(), getAccountResources,
+    { allowBurnFallback: options?.allowBurnFallback, maxNetworkBurnSun: options?.maxNetworkBurnSun });
+  const executionFeeLimitSun = typeof options?.feeLimitSun === 'number' && Number.isFinite(options.feeLimitSun)
+    ? Math.max(1_000_000, Math.floor(Math.max(options.feeLimitSun, DEFAULT_EXECUTION_FEE_LIMIT_FLOOR_SUN)))
+    : DEFAULT_EXECUTION_FEE_LIMIT_FLOOR_SUN;
+  if (options?.allowBurnFallback && (!Number.isSafeInteger(options.maxNetworkBurnSun) ||
+      (options.maxNetworkBurnSun ?? 0) < executionFeeLimitSun)) {
+    throw new Error('Network fee limit exceeds approval. Review the transaction again.');
+  }
   const tronWeb = createTronWeb(privateKey, wallet.address);
   const contract = (await tronWeb.contract(
     buildExecutorAbi(),
@@ -515,10 +527,7 @@ export async function executeLiquidityController(options?: {
   )) as unknown as LiquidityContract;
 
   const result = await contract.bootstrapAndExecute().send({
-    feeLimit:
-      typeof options?.feeLimitSun === 'number' && Number.isFinite(options.feeLimitSun)
-        ? Math.max(1_000_000, Math.floor(Math.max(options.feeLimitSun, DEFAULT_EXECUTION_FEE_LIMIT_FLOOR_SUN)))
-        : DEFAULT_EXECUTION_FEE_LIMIT_FLOOR_SUN,
+    feeLimit: executionFeeLimitSun,
     shouldPollResponse: false,
   });
   const txId = extractTxId(result);

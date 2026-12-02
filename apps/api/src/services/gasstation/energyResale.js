@@ -243,8 +243,32 @@ function getDefaultPurposeRequirements(purpose) {
   };
 }
 
+function resolveResourceRequirements(requirements, defaults) {
+  const choose = (primary, fallback, defaultValue) => {
+    const value = primary !== undefined && primary !== null ? primary : fallback;
+    return value !== undefined && value !== null
+      ? normalizeResourceRequirement(value)
+      : defaultValue;
+  };
+  return {
+    requiredEnergy: choose(requirements.requiredEnergy, requirements.energyShortfall, defaults.requiredEnergy),
+    requiredBandwidth: choose(requirements.requiredBandwidth, requirements.bandwidthShortfall, defaults.requiredBandwidth)
+  };
+}
+
 function getApiRentalPaymentAddress() {
   return normalizeWallet(env.OPERATOR_WALLET);
+}
+
+function assertTronixPaymentAddress(paymentAddress, operatorWallet) {
+  const actual = normalizeWallet(paymentAddress);
+  const expected = normalizeWallet(operatorWallet);
+  if (!expected || actual !== expected) {
+    const error = new Error('TronixRent returned an unexpected payment address');
+    error.status = 409;
+    throw error;
+  }
+  return actual;
 }
 
 function getDefaultRentalDurationSeconds() {
@@ -288,7 +312,7 @@ function mapTronixOrderToPackage({ purpose, wallet, quote, order, requiredEnergy
     mode: 'tronix',
     provider: 'tronix_rent',
     wallet,
-    paymentAddress: String(order?.paymentAddress || '').trim(),
+    paymentAddress: assertTronixPaymentAddress(order?.paymentAddress, getApiRentalPaymentAddress()),
     amountSun,
     amountTrx: String(order?.paymentAmountTrx || quote?.amountTrx || formatSunAsTrx(amountSun)),
     energyQuantity,
@@ -378,12 +402,7 @@ async function getEnergyResalePackage(purposeInput, requirements = {}) {
   const purpose = normalizePurpose(purposeInput);
   const wallet = normalizeWallet(requirements.wallet || requirements.walletAddress);
   const defaults = getDefaultPurposeRequirements(purpose);
-  const requiredEnergy = normalizeResourceRequirement(
-    requirements.requiredEnergy || requirements.energyShortfall
-  ) || defaults.requiredEnergy;
-  const requiredBandwidth = normalizeResourceRequirement(
-    requirements.requiredBandwidth || requirements.bandwidthShortfall
-  ) || defaults.requiredBandwidth;
+  const { requiredEnergy, requiredBandwidth } = resolveResourceRequirements(requirements, defaults);
 
   const readApiQuote = async () => {
     const cacheKey = buildApiQuoteCacheKey({
@@ -1139,10 +1158,12 @@ async function getEnergyResaleStatus({ purpose, wallet, rentalOrderId, requiredE
 }
 
 module.exports = {
+  assertTronixPaymentAddress,
   confirmEnergyResalePayment,
   getEnergyResaleStatus,
   getEnergyResalePackage,
   isValidTronAddress,
   normalizePurpose,
-  normalizeWallet
+  normalizeWallet,
+  resolveResourceRequirements
 };

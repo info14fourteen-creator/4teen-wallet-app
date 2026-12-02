@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -36,10 +37,13 @@ import {
 import { colors, layout, radius } from '../src/theme/tokens';
 import { useWalletSession } from '../src/wallet/wallet-session';
 import {
-  getEnergyResaleQuote,
+  getEnergyResaleQuoteResult,
   rentEnergyForPurpose,
+  completeEnergyRental,
   type EnergyResaleQuote,
 } from '../src/services/energy-resale';
+import { chooseWalletResourceRoute } from '../src/services/wallet/resource-policy';
+import { planRental } from '../src/services/wallet/rental-plan';
 import {
   formatTrxFromSunAmount,
   getAvailableResource,
@@ -72,6 +76,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
+  const [rentalQuoteKind, setRentalQuoteKind] = useState<'ready' | 'outage' | 'blocked'>('blocked');
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
   const [energyRenting, setEnergyRenting] = useState(false);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
@@ -79,6 +84,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'withdraw' | 'rent'>('withdraw');
   const preserveNoticeOnExitRef = useRef(false);
   const burnWarningShownRef = useRef(false);
+  const burnFallbackApprovedRef = useRef(false);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
 
   useChromeLoading(loading || refreshing);
@@ -92,12 +98,12 @@ export default function AmbassadorWithdrawConfirmScreen() {
       (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
   const canRentResources = Boolean(
-    review &&
-      (review.resources.estimatedEnergy > 0 || review.resources.estimatedBandwidth > 0)
+    review && (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
   const hasTrxForBurn = Boolean(review?.trxCoverage.canCoverBurn);
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
-  const isApproveDisabled = submitting || !review || !hasTrxForBurn;
+  const isApproveDisabled = submitting || !review || energyQuoteLoading ||
+    (!hasTrxForBurn && !(hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote));
 
   const load = useCallback(async () => {
     try {
@@ -158,7 +164,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
   useEffect(() => {
     if (!review) return;
 
-    if (!review.trxCoverage.canCoverBurn) {
+    if (!review.trxCoverage.canCoverBurn && !(hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote)) {
       if (burnWarningShownRef.current) return;
       burnWarningShownRef.current = true;
       notice.showErrorNotice(
@@ -172,7 +178,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
 
     burnWarningShownRef.current = false;
     notice.hideNotice();
-  }, [notice, review, t]);
+  }, [energyQuote, hasResourceShortfall, notice, rentalQuoteKind, review, t]);
 
   useEffect(() => {
     return () => {
@@ -195,19 +201,27 @@ export default function AmbassadorWithdrawConfirmScreen() {
 
     if (!review || !canRentResources || review.wallet.kind === 'watch-only') {
       setEnergyQuote(null);
+      setRentalQuoteKind('blocked');
       setEnergyQuoteLoading(false);
       return;
     }
 
     setEnergyQuoteLoading(true);
-    getEnergyResaleQuote({
+    getEnergyResaleQuoteResult({
       purpose: 'ambassador_withdraw',
       wallet: review.wallet.address,
-      requiredEnergy: review.resources.energyShortfall || review.resources.estimatedEnergy,
-      requiredBandwidth:
-        review.resources.bandwidthShortfall || review.resources.estimatedBandwidth,
-    }).then((quote) => {
-      if (!cancelled) setEnergyQuote(quote);
+      ...planRental({
+        estimatedEnergy: review.resources.estimatedEnergy,
+        estimatedBandwidth: review.resources.estimatedBandwidth,
+        availableEnergy: getAvailableResource(review.resources.available, 'energy'),
+        availableBandwidth: getAvailableResource(review.resources.available, 'bandwidth'),
+        paymentBandwidth: 400,
+      }),
+    }).then((result) => {
+      if (!cancelled) {
+        setEnergyQuote(result.quote);
+        setRentalQuoteKind(result.kind);
+      }
     }).finally(() => {
       if (!cancelled) setEnergyQuoteLoading(false);
     });
@@ -268,7 +282,11 @@ export default function AmbassadorWithdrawConfirmScreen() {
       setSubmitting(true);
       setApprovalStatusTitle(t('Sending withdrawal'));
       setApprovalStatusMessage(t('Submitting withdrawal to the network...'));
-      const receipt = await withdrawAmbassadorRewards();
+      const receipt = await withdrawAmbassadorRewards({
+        allowBurnFallback: burnFallbackApprovedRef.current,
+        maxNetworkBurnSun: burnFallbackApprovedRef.current ? review.resources.estimatedBurnSun : undefined,
+      });
+      await completeEnergyRental('ambassador_withdraw', review.wallet.address);
 
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
@@ -287,6 +305,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
         3400
       );
     } finally {
+      burnFallbackApprovedRef.current = false;
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
@@ -352,6 +371,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
   }, [submitting]);
 
   const closeApprovalAuth = useCallback(() => {
+    burnFallbackApprovedRef.current = false;
     setPasscodeOpen(false);
     setPasscodeEntryOpen(false);
     setPasscodeDigits('');
@@ -426,13 +446,39 @@ export default function AmbassadorWithdrawConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
-    if (!review || submitting || !review.trxCoverage.canCoverBurn) return;
+    if (!review || submitting || energyQuoteLoading) return;
+    const route = chooseWalletResourceRoute({
+      energyShortfall: review.resources.energyShortfall,
+      bandwidthShortfall: review.resources.bandwidthShortfall,
+      quoteKind: rentalQuoteKind,
+      canCoverBurn: review.trxCoverage.canCoverBurn,
+    });
+    burnFallbackApprovedRef.current = false;
+    if (route === 'rent' && energyQuote) return openApprovalAuth('rent');
+    if (route === 'burn') {
+      Alert.alert(t('TronixRent is unavailable'),
+        t('Network burn may cost up to {{amount}} TRX. Continue without rental?', {
+          amount: formatTrxFromSunAmount(review.resources.estimatedBurnSun),
+        }), [
+          { text: t('Cancel'), style: 'cancel' },
+          { text: t('Continue'), onPress: () => {
+            burnFallbackApprovedRef.current = true;
+            openApprovalAuth('withdraw');
+          } },
+        ]);
+      return;
+    }
+    if (route === 'block') {
+      notice.showErrorNotice(t('Energy rental is unavailable. The transaction has not been sent.'), 3400);
+      return;
+    }
     openApprovalAuth('withdraw');
-  }, [openApprovalAuth, review, submitting]);
+  }, [energyQuote, energyQuoteLoading, notice, openApprovalAuth, rentalQuoteKind, review, submitting, t]);
 
   const handleRentEnergy = useCallback(async () => {
     if (!review || !energyQuote || submitting || energyRenting) return;
 
+    burnFallbackApprovedRef.current = false;
     openApprovalAuth('rent');
   }, [energyQuote, energyRenting, openApprovalAuth, review, submitting]);
 
@@ -523,7 +569,8 @@ export default function AmbassadorWithdrawConfirmScreen() {
                     adjustsFontSizeToFit
                     minimumFontScale={0.78}
                   >
-                    {hasTrxForBurn ? t('APPROVE & WITHDRAW') : t('TOP UP TRX')}
+                    {hasTrxForBurn || (hasResourceShortfall && rentalQuoteKind === 'ready' && energyQuote)
+                      ? t('APPROVE & WITHDRAW') : t('TOP UP TRX')}
                   </Text>
                 )}
               </TouchableOpacity>
