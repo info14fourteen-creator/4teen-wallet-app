@@ -20,7 +20,7 @@ import { Image } from 'expo-image';
 import ScreenBrow from '../../ui/screen-brow';
 import ScreenLoadingOverlay from '../../ui/screen-loading-overlay';
 import ScreenLoadingState from '../../ui/screen-loading-state';
-import SunioDisclosureCard from '../../ui/sunio-disclosure-card';
+import SunioDisclosureModal, { useSunioDisclosure } from '../../ui/sunio-disclosure-modal';
 import KeyboardView from '../../ui/KeyboardView';
 import InfoToggleIcon from '../../ui/info-toggle-icon';
 import NumericKeypad from '../../ui/numeric-keypad';
@@ -69,10 +69,6 @@ import {
   type WalletMeta,
 } from '../../services/wallet/storage';
 import { useWalletSession } from '../../wallet/wallet-session';
-
-const SWAP_INFO_TITLE = 'How swap works';
-const SWAP_INFO_TEXT =
-  'Choose the active signing wallet, select the input asset, enter the amount, and review the available routes. This screen builds quotes and routing options only.\n\nSlippage protects the minimum amount you receive. A route can be visible here and still be marked as not executable until the current quote and route checks pass.\n\nThe real resource check, protected minimum, and final signature happen on the confirmation step before any swap is sent.';
 
 function resolveParam(value: string | string[] | undefined) {
   if (typeof value === 'string') return value;
@@ -270,6 +266,7 @@ export default function SwapScreen() {
   const [amountKeyboardVisible, setAmountKeyboardVisible] = useState(false);
   const contentBottomInset = useBottomInset(amountKeyboardVisible ? 312 : 0);
   const notice = useNotice();
+  const swapDisclosure = useSunioDisclosure();
   const { setPendingWalletSelectionId } = useWalletSession();
   const scrollRef = useRef<any>(null);
 
@@ -278,7 +275,6 @@ export default function SwapScreen() {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [infoExpanded, setInfoExpanded] = useState(false);
   const [walletChoices, setWalletChoices] = useState<WalletSwitcherItem[]>([]);
   const [tokenChoices, setTokenChoices] = useState<SwapAssetChoice[]>([]);
   const [walletOptionsOpen, setWalletOptionsOpen] = useState(false);
@@ -676,6 +672,10 @@ export default function SwapScreen() {
   const handleOpenReview = useCallback(
     async (route: SunioRoute) => {
       if (openingRouteId) return;
+      if (!swapDisclosure.accepted) {
+        swapDisclosure.open();
+        return;
+      }
 
       if (activeWallet?.kind === 'watch-only') {
         notice.showErrorNotice(
@@ -744,6 +744,7 @@ export default function SwapScreen() {
       selectedTargetToken,
       closeAmountKeyboard,
       t,
+      swapDisclosure,
     ]
   );
 
@@ -891,18 +892,9 @@ export default function SwapScreen() {
           <ScreenBrow
               label={t('Swap via SUN.io')}
               variant="backLink"
-              onLabelPress={() => setInfoExpanded((prev) => !prev)}
-              labelAccessory={<InfoToggleIcon expanded={infoExpanded} />}
+              onLabelPress={swapDisclosure.open}
+              labelAccessory={<InfoToggleIcon expanded={false} />}
             />
-
-            {infoExpanded ? (
-              <View style={styles.infoPanel}>
-                <Text style={styles.infoTitle}>{t(SWAP_INFO_TITLE)}</Text>
-                <Text style={styles.infoText}>{t(SWAP_INFO_TEXT)}</Text>
-              </View>
-            ) : null}
-
-            <SunioDisclosureCard />
 
             <View style={styles.swapSelectionBlock}>
               <SelectedWalletSwitcher
@@ -1370,6 +1362,7 @@ export default function SwapScreen() {
           </>
         )}
       </View>
+      <SunioDisclosureModal visible={swapDisclosure.visible} onClose={swapDisclosure.close} onAccept={swapDisclosure.accept} />
     </SafeAreaView>
   );
 }

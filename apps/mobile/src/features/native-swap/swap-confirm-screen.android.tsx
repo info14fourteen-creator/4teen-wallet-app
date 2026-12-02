@@ -16,7 +16,6 @@ import { Image } from 'expo-image';
 import ScreenBrow from '../../ui/screen-brow';
 import ScreenLoadingOverlay from '../../ui/screen-loading-overlay';
 import ScreenLoadingState from '../../ui/screen-loading-state';
-import SunioDisclosureCard from '../../ui/sunio-disclosure-card';
 import ApprovalAuthModal from '../../ui/approval-auth-modal';
 import EnergyResaleCard from '../../ui/energy-resale-card';
 import ConfirmNetworkLoadCard from '../../ui/confirm-network-load-card';
@@ -671,8 +670,6 @@ export default function SwapConfirmScreen() {
             </View>
           ) : (
             <>
-              <SunioDisclosureCard />
-
               <View style={styles.heroCard}>
                 <Image
                   source={{ uri: review.outputToken.logo }}

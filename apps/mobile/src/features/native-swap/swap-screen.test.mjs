@@ -30,6 +30,9 @@ test('iOS swap opens SUN.io externally only after the user taps the handoff', as
     '../../services/swap/disclosure': { getSunioSwapDisclosure: () => ({
       providerRoleKey: 'third-party', custodyKey: 'no custody', signatureKey: 'own wallet',
     }) },
+    '../../ui/sunio-disclosure-modal': { default: 'SunioDisclosureModal', useSunioDisclosure: () => ({
+      accepted: true, visible: false, open() {}, close() {}, accept: async () => {},
+    }) },
     './swap-screen.android': { default: 'NativeSwapScreen' },
   };
   vm.runInNewContext(code, {
