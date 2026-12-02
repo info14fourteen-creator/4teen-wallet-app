@@ -126,7 +126,7 @@ function normalizeBody(req) {
   return JSON.stringify(req.body ?? {});
 }
 
-async function proxyRequest({ provider, path, query, method = 'GET', body }) {
+async function proxyRequestUpstream({ provider, path, query, method = 'GET', body }) {
   const poolName = getPoolName(provider);
   const keys = keyPools[poolName];
   const state = keyState[poolName];
@@ -193,6 +193,52 @@ async function proxyRequest({ provider, path, query, method = 'GET', body }) {
   }
 
   throw lastError || new Error(`${provider} proxy request failed`);
+}
+
+function isUnsupportedEnergyEstimate(text) {
+  const raw = String(text || '');
+  let message = raw;
+  try {
+    const payload = JSON.parse(raw);
+    message = String(payload.message || payload.result?.message || payload.error || payload.Error || raw);
+    if (/^[a-fA-F0-9]+$/.test(message) && message.length % 2 === 0) {
+      message += ` ${Buffer.from(message, 'hex').toString('utf8')}`;
+    } else if (/^[A-Za-z0-9+/]+={0,2}$/.test(message) && message.length % 4 === 0) {
+      message += ` ${Buffer.from(message, 'base64').toString('utf8')}`;
+    }
+  } catch {
+    // An upstream error can be plain text.
+  }
+  return /does not support estimate energy|estimate.?energy.*not supported/i.test(message);
+}
+
+async function proxyRequest(input) {
+  if (input.provider !== 'trongrid' || String(input.path || '').toLowerCase() !== '/wallet/estimateenergy' ||
+      String(input.method || 'GET').toUpperCase() !== 'POST') {
+    return proxyRequestUpstream(input);
+  }
+  let original;
+  try {
+    original = await proxyRequestUpstream(input);
+    if (!isUnsupportedEnergyEstimate(original.body)) return original;
+  } catch (error) {
+    if (!isUnsupportedEnergyEstimate(error.body || error.message)) throw error;
+  }
+  const constant = await proxyRequestUpstream({ ...input, path: '/wallet/triggerconstantcontract' });
+  let payload;
+  try {
+    payload = JSON.parse(constant.body);
+  } catch {
+    throw new Error('Unable to verify transaction Energy');
+  }
+  const used = Number(payload.energy_used);
+  const penalty = Number(payload.energy_penalty || 0);
+  const required = used + penalty;
+  if (payload.result?.result !== true || !Number.isSafeInteger(used) || used <= 0 ||
+      !Number.isSafeInteger(penalty) || penalty < 0 || !Number.isSafeInteger(required)) {
+    throw new Error('Unable to verify transaction Energy');
+  }
+  return { status: 200, contentType: 'application/json', body: JSON.stringify({ result: { result: true }, energy_required: required }) };
 }
 
 async function requestOnce({ provider, path, query, method, body, apiKey }) {
