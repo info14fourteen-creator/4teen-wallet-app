@@ -4,7 +4,7 @@
     "slug": "stan-at",
     "version": "1.0.12",
     "description": "4TEEN self-custody TRON wallet for creating, importing, and managing wallets with secure local signing.",
-    "orientation": "default",
+    "orientation": "portrait",
     "icon": "./assets/images/play-store-icon.png",
     "userInterfaceStyle": "dark",
     "splash": {
@@ -50,11 +50,16 @@
     "ios": {
       "bundleIdentifier": "me.fourteen.wallet",
       "supportsTablet": true,
-      "buildNumber": "33",
+      "requireFullScreen": true,
+      "buildNumber": "34",
       "icon": "./assets/images/icon.png",
       "infoPlist": {
         "CFBundleDisplayName": "4TEEN",
         "ITSAppUsesNonExemptEncryption": false,
+        "UISupportedInterfaceOrientations~ipad": [
+          "UIInterfaceOrientationPortrait",
+          "UIInterfaceOrientationPortraitUpsideDown"
+        ],
         "LSApplicationQueriesSchemes": [
           "tg"
         ]
