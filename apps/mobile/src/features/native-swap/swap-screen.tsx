@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { useRouter } from 'expo-router';
 import { Linking, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -9,6 +10,7 @@ import { useNotice } from '../../notice/notice-provider';
 import { useI18n } from '../../i18n';
 import { colors, layout, radius } from '../../theme/tokens';
 import SunioDisclosureModal, { useSunioDisclosure } from '../../ui/sunio-disclosure-modal';
+import { goBackOrReplace } from '../../ui/safe-back';
 import NativeSwapScreen from './swap-screen.android';
 
 const SUNIO_URL = 'https://sun.io/#/home';
@@ -23,6 +25,7 @@ export default function SwapScreen() {
 function ExternalSunioSwapScreen() {
   const { t } = useI18n();
   const notice = useNotice();
+  const router = useRouter();
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const bottomInset = useBottomInset();
   const swapDisclosure = useSunioDisclosure();
@@ -55,7 +58,11 @@ function ExternalSunioSwapScreen() {
         </TouchableOpacity>
         <Text style={styles.domain}>{SUNIO_URL}</Text>
       </ScrollView>
-      <SunioDisclosureModal visible={swapDisclosure.visible} onClose={swapDisclosure.close} onAccept={swapDisclosure.accept} />
+      <SunioDisclosureModal
+        visible={swapDisclosure.visible}
+        onClose={() => goBackOrReplace(router, { pathname: '/swap' })}
+        onAccept={swapDisclosure.accept}
+      />
     </SafeAreaView>
   );
 }

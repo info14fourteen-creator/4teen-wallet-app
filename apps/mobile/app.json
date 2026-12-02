@@ -51,7 +51,7 @@
       "bundleIdentifier": "me.fourteen.wallet",
       "supportsTablet": true,
       "requireFullScreen": true,
-      "buildNumber": "35",
+      "buildNumber": "36",
       "icon": "./assets/images/icon.png",
       "infoPlist": {
         "CFBundleDisplayName": "4TEEN",

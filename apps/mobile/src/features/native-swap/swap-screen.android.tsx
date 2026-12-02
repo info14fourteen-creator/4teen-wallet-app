@@ -21,6 +21,7 @@ import ScreenBrow from '../../ui/screen-brow';
 import ScreenLoadingOverlay from '../../ui/screen-loading-overlay';
 import ScreenLoadingState from '../../ui/screen-loading-state';
 import SunioDisclosureModal, { useSunioDisclosure } from '../../ui/sunio-disclosure-modal';
+import { goBackOrReplace } from '../../ui/safe-back';
 import KeyboardView from '../../ui/KeyboardView';
 import InfoToggleIcon from '../../ui/info-toggle-icon';
 import NumericKeypad from '../../ui/numeric-keypad';
@@ -859,9 +860,9 @@ export default function SwapScreen() {
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
       <View style={styles.screen}>
         <ScreenLoadingOverlay visible={refreshing || Boolean(switchingWalletId)} />
-        {loading ? (
+        {loading || !swapDisclosure.ready ? (
           <ScreenLoadingState label={t('Loading swap...')} />
-        ) : (
+        ) : !swapDisclosure.accepted ? null : (
           <>
           <KeyboardView
             innerRef={(ref: any) => {
@@ -1362,7 +1363,11 @@ export default function SwapScreen() {
           </>
         )}
       </View>
-      <SunioDisclosureModal visible={swapDisclosure.visible} onClose={swapDisclosure.close} onAccept={swapDisclosure.accept} />
+      <SunioDisclosureModal
+        visible={swapDisclosure.visible}
+        onClose={() => goBackOrReplace(router, { pathname: '/swap' })}
+        onAccept={swapDisclosure.accept}
+      />
     </SafeAreaView>
   );
 }

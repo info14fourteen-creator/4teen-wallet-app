@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { goBackOrReplace } from '../../ui/safe-back.ts';
 
 test('iOS swap opens SUN.io externally only after the user taps the handoff', async () => {
   const opened = [];
@@ -15,6 +16,7 @@ test('iOS swap opens SUN.io externally only after the user taps the handoff', as
   const dependencies = {
     react: { useCallback: fn => fn },
     'react/jsx-runtime': { jsx, jsxs: jsx },
+    'expo-router': { useRouter: () => ({ back() {}, replace() {}, canGoBack: () => true }) },
     'react-native': {
       Linking: { openURL: async url => { opened.push(url); } },
       ScrollView: 'ScrollView', StyleSheet: { create: x => x }, Text: 'Text',
@@ -22,6 +24,7 @@ test('iOS swap opens SUN.io externally only after the user taps the handoff', as
     },
     'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
     '../../ui/screen-brow': { default: 'ScreenBrow' },
+    '../../ui/safe-back': { goBackOrReplace },
     '../../ui/navigation': { useNavigationInsets: () => ({ top: 0 }) },
     '../../ui/use-bottom-inset': { useBottomInset: () => 0 },
     '../../notice/notice-provider': { useNotice: () => ({ showErrorNotice() {} }) },
@@ -76,4 +79,41 @@ test('iOS QA swap screen renders the native flow instead of the external handoff
     if (previous === undefined) delete process.env.EXPO_PUBLIC_IOS_NATIVE_SWAP_QA;
     else process.env.EXPO_PUBLIC_IOS_NATIVE_SWAP_QA = previous;
   }
+});
+
+test('closing the unaccepted iOS swap disclosure leaves swap and cannot open SUN.io', async () => {
+  const events = [];
+  const jsx = (type, props) => ({ type, props });
+  const module = { exports: {} };
+  const code = ts.transpileModule(readFileSync(new URL('./swap-screen.tsx', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const router = { back: () => events.push('back'), replace: path => events.push(path), canGoBack: () => true };
+  const dependencies = {
+    react: { useCallback: fn => fn },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    'expo-router': { useRouter: () => router },
+    '../../ui/safe-back': { goBackOrReplace },
+    'react-native': { Linking: { openURL: async () => events.push('open') }, ScrollView: 'ScrollView', StyleSheet: { create: x => x }, Text: 'Text', TouchableOpacity: 'Button', View: 'View' },
+    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    '../../ui/screen-brow': { default: 'ScreenBrow' },
+    '../../ui/navigation': { useNavigationInsets: () => ({ top: 0 }) },
+    '../../ui/use-bottom-inset': { useBottomInset: () => 0 },
+    '../../notice/notice-provider': { useNotice: () => ({ showErrorNotice() {} }) },
+    '../../i18n': { useI18n: () => ({ t: key => key }) },
+    '../../theme/tokens': { colors: {}, layout: { screenPaddingX: 20 }, radius: {} },
+    '../../ui/sunio-disclosure-modal': { default: 'SunioDisclosureModal', useSunioDisclosure: () => ({ accepted: false, visible: true, open: () => events.push('reopen'), close: () => events.push('close'), accept: async () => {} }) },
+    './swap-screen.android': { default: 'NativeSwapScreen' },
+  };
+  vm.runInNewContext(code, { process, module, exports: module.exports, require: name => {
+    assert.ok(name in dependencies, `unexpected import: ${name}`);
+    return dependencies[name];
+  } });
+  const tree = module.exports.default().type();
+  const walk = node => [node, ...(Array.isArray(node?.props?.children) ? node.props.children : [node?.props?.children]).filter(Boolean).flatMap(walk)];
+  const nodes = walk(tree);
+  await nodes.find(node => node.type === 'Button').props.onPress();
+  assert.deepEqual(events, ['reopen']);
+  nodes.find(node => node.type === 'SunioDisclosureModal').props.onClose();
+  assert.deepEqual(events, ['reopen', 'back']);
 });
