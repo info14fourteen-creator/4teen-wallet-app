@@ -339,10 +339,12 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
     throw error;
   }
 
+  const { normalizeTronixQuoteRequirements } = require('../tronixRent/quoteRequirements');
+  const quoteRequirements = normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth);
   const quote = await createTronixEnergyQuote({
     receiverAddress: wallet,
-    energyAmount: requiredEnergy,
-    bandwidthAmount: requiredBandwidth,
+    energyAmount: quoteRequirements.energyAmount,
+    bandwidthAmount: quoteRequirements.bandwidthAmount,
     durationSeconds: getDefaultRentalDurationSeconds()
   });
   const order = await createTronixEnergyOrder(quote.quoteId);
