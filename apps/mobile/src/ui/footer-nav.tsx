@@ -231,7 +231,9 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
     pathname === '/buy' ||
     pathname === '/buy-confirm' ||
     pathname === '/airdrop' ||
-    pathname === '/ambassador-program';
+    pathname === '/ambassador-program' ||
+    pathname === '/ambassador-confirm' ||
+    pathname === '/ambassador-withdraw-confirm';
   const footerModeFromPath: FooterMode = isEarnRoute ? 'earn' : isHomeRoute ? 'home' : 'core';
   const footerMode: FooterMode = footerModeFromPath;
   const footerModeMeta = useMemo(() => {
@@ -244,7 +246,7 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
 
     if (footerMode === 'earn') {
       return {
-        label: t(walletGrowthAction.kind === 'overview' ? 'History' : 'EARN GRID'),
+        label: t('EARN GRID'),
         color: colors.green,
       };
     }
@@ -253,7 +255,7 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
       label: t('MAIN GRID'),
       color: colors.white,
     };
-  }, [footerMode, t, walletGrowthAction.kind]);
+  }, [footerMode, t]);
   const footerActiveColor =
     footerMode === 'home' ? colors.red : footerMode === 'earn' ? colors.green : colors.accent;
 

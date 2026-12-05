@@ -137,6 +137,20 @@ for (const [path, label, destination] of [
   });
 }
 
+for (const platform of ['ios', 'android']) {
+  test(`${platform} EARN destination no longer renders the legacy HISTORY badge`, async () => {
+    const from = harness(platform, '/wallet');
+    await from.press('EARN');
+    const to = harness(platform, from.calls[0]);
+    const content = text(to.render());
+    assert.doesNotMatch(content, /history/i);
+    assert.match(content, /EARN GRID/);
+    assert.deepEqual(to.labels(), ['BUY', 'AIRDROP', 'WALLET', 'AMBASSADOR', 'MAIN']);
+    await to.press('MAIN');
+    assert.deepEqual(to.calls, ['/wallet']);
+  });
+}
+
 test('Android keeps SWAP, EARN and BUY', async () => {
   assert.deepEqual(harness('android').labels(), ['HOME', 'SEND', 'WALLET', 'SWAP', 'EARN']);
   const h = harness('android', '/ambassador-program');
