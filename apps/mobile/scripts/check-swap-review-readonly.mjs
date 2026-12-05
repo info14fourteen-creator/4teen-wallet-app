@@ -44,6 +44,7 @@ const price = key => Number(chain.find(p => p.key === key)?.value);
 let offered = [];
 let rentalRequirements = null;
 const swap = load('swap/sunio', {
+  './indicative-quote': load('swap/indicative-quote'),
   '../wallet/tron-fee': feeSimulation,
   'expo-crypto': { randomUUID: () => 'read-only-qa' },
   '../../config/tron': { TRONGRID_BASE_URL: origin, buildTrongridHeaders: () => ({}) },
@@ -75,6 +76,11 @@ for (const [a, b] of [[trx, usdt], [usdt, trx]]) {
   offered = [];
   rentalRequirements = null;
   try {
+    const previewStart = Date.now();
+    const preview = await swap.getIndicativeSwapQuote({ amountIn: '10', sourceToken: token(a), targetToken: token(b) });
+    assert.ok(preview && Number(preview) > 0);
+    console.log({ pair, preview, milliseconds: Date.now() - previewStart });
+    if (process.argv.includes('--preview-only')) continue;
     const r = await swap.buildSwapReview({ amountIn: '10', slippage: '0.5', sourceToken: token(a), targetToken: token(b) });
     console.log({ pair, selected: r.route.routeLabel, expectedOut: r.expectedOut, minOut: r.minReceived,
       feeTrx: r.feeApproval.feeSun / 1e6, breakdownSun: operationFeeBreakdown(r.feeApproval),

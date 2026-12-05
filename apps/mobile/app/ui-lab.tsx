@@ -9,7 +9,7 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   colors,
@@ -24,12 +24,14 @@ import ScreenBrow from '../src/ui/screen-brow';
 import { useBottomInset } from '../src/ui/use-bottom-inset';
 import { useWalletSession } from '../src/wallet/wallet-session';
 import LottieIcon from '../src/ui/lottie-icon';
-import { isDirectBuyEnabled } from '../src/features/native-swap-access';
+import { isDirectBuyEnabled, isNativeSwapEnabled, isProtocolOverviewEnabled } from '../src/features/native-swap-access';
+import { accessibleWalletSlides, nextWalletSlide, walletLoopPosition, type WalletSlideKind } from '../src/ui/wallet-access-slides';
 
 const AUTO_INTERVAL = 5200;
 const UI_LAB_LANGUAGE_GLOBE_SOURCE = require('../assets/icons/ui/ui_lab_language_globe.json');
 
 type Slide = {
+  id: WalletSlideKind;
   eyebrowKey: string;
   titleKey: string;
   bodyKey: string;
@@ -37,36 +39,42 @@ type Slide = {
 
 const ALL_SLIDES: Slide[] = [
   {
+    id: 'wallet',
     eyebrowKey: 'Wallet',
     titleKey: 'Reliable Wallet for TRON',
     bodyKey:
       'Built for <green>secure</green>, decentralized and self-custody use. Clear control, direct access and no bloated nonsense between you and your assets.',
   },
   {
+    id: 'protocol',
     eyebrowKey: 'Ambassador',
     titleKey: 'Ambassador Access Inside',
     bodyKey:
       'Stay connected to ambassador ecosystem flows and keep growth mechanics close to the wallet, not scattered across random tools.',
   },
   {
+    id: 'protocol',
     eyebrowKey: 'Airdrop',
     titleKey: 'Structured Airdrop Flow',
     bodyKey:
       'Follow campaign participation and distribution logic without turning everything into a chaotic <red>spam circus</red>.',
   },
   {
+    id: 'protocol',
     eyebrowKey: 'Unlock + Liquidity',
     titleKey: 'Watch Unlock and Growth',
     bodyKey:
       'Check unlock timeline and protocol liquidity growth in one clean place with <green>clear visibility</green>.',
   },
   {
+    id: 'buy',
     eyebrowKey: 'Direct Buy',
     titleKey: 'Buy 4TEEN Easily',
     bodyKey:
       'Enter the asset through a simpler wallet-native flow and avoid extra friction when you just want to <orange>buy directly</orange>.',
   },
   {
+    id: 'swap',
     eyebrowKey: 'Swap',
     titleKey: 'Fast Swap Access',
     bodyKey:
@@ -74,8 +82,14 @@ const ALL_SLIDES: Slide[] = [
   },
 ];
 
-const protocolSurfacesEnabled = isDirectBuyEnabled();
-const slides = protocolSurfacesEnabled ? ALL_SLIDES : ALL_SLIDES.slice(0, 1);
+const protocolSurfacesEnabled = isProtocolOverviewEnabled();
+const slides = accessibleWalletSlides(ALL_SLIDES, {
+  protocol: protocolSurfacesEnabled,
+  buy: isDirectBuyEnabled(),
+  swap: isNativeSwapEnabled(),
+});
+const loopSlides = slides.length > 1 ? [slides[slides.length - 1], ...slides, slides[0]] : slides;
+const loopPageOffset = slides.length > 1 ? 1 : 0;
 
 export default function UiLab() {
   const router = useRouter();
@@ -85,9 +99,13 @@ export default function UiLab() {
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const { width, height } = useWindowDimensions();
   const scrollRef = useRef<ScrollView>(null);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const activeIndexRef = useRef(0);
+  const touchRef = useRef(false);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [activeIndex, setActiveIndex] = useState(0);
-  const [, setCarouselIndex] = useState(1);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const [touching, setTouching] = useState(false);
+  const [focused, setFocused] = useState(false);
 
   const bottomInset = useBottomInset(14);
 
@@ -157,83 +175,81 @@ export default function UiLab() {
     };
   }, [width, screenTier]);
 
-  const pageSize = dynamic.slideWidth;
-
-  const virtualSlides = useMemo(() => {
-    if (slides.length === 0) return [];
-    return [slides[slides.length - 1], ...slides, slides[0]];
-  }, []);
-
-  const getRealIndex = useCallback((index: number) => {
-    if (index <= 0) return slides.length - 1;
-    if (index >= slides.length + 1) return 0;
-    return index - 1;
-  }, []);
-
-  const goToSlide = (index: number, animated = true) => {
-    const targetIndex = index + 1;
-    scrollRef.current?.scrollTo({
-      x: targetIndex * pageSize,
-      animated,
-    });
-    setCarouselIndex(targetIndex);
-    setActiveIndex(index);
-  };
-
-  const startAutoScroll = useCallback(() => {
-    if (timerRef.current) clearInterval(timerRef.current);
-
-    timerRef.current = setInterval(() => {
-      setCarouselIndex((prev) => {
-        const next = prev + 1;
-        scrollRef.current?.scrollTo({ x: next * pageSize, animated: true });
-        setActiveIndex(getRealIndex(next));
-        return next;
-      });
-    }, AUTO_INTERVAL);
-  }, [getRealIndex, pageSize]);
-
-  const stopAutoScroll = useCallback(() => {
-    if (timerRef.current) {
-      clearInterval(timerRef.current);
-      timerRef.current = null;
+  const pageSize = viewportWidth || dynamic.slideWidth;
+  const updateActiveSlide = useCallback((index: number) => {
+    if (index !== activeIndexRef.current) {
+      activeIndexRef.current = index;
+      setActiveIndex(index);
     }
   }, []);
 
-  useEffect(() => {
-    requestAnimationFrame(() => {
-      scrollRef.current?.scrollTo({ x: pageSize, animated: false });
-      setCarouselIndex(1);
-      setActiveIndex(0);
-    });
+  const goToPage = useCallback((page: number, animated = true) => {
+    scrollRef.current?.scrollTo({ x: page * pageSize, animated });
   }, [pageSize]);
 
+  const cancelSettle = useCallback(() => {
+    if (settleTimer.current) clearTimeout(settleTimer.current);
+    settleTimer.current = null;
+  }, []);
+
+  useFocusEffect(useCallback(() => {
+    setFocused(true);
+    return () => {
+      cancelSettle();
+      touchRef.current = false;
+      setFocused(false);
+      setTouching(false);
+    };
+  }, [cancelSettle]));
+
   useEffect(() => {
-    startAutoScroll();
-    return () => stopAutoScroll();
-  }, [startAutoScroll, stopAutoScroll]);
+    const frame = requestAnimationFrame(() => goToPage(activeIndexRef.current + loopPageOffset, false));
+    return () => {
+      cancelAnimationFrame(frame);
+      cancelSettle();
+    };
+  }, [goToPage, cancelSettle]);
 
-  const handleMomentumEnd = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    const x = event.nativeEvent.contentOffset.x;
-    const nextIndex = Math.round(x / pageSize);
+  useEffect(() => {
+    if (!focused || touching || !viewportWidth || slides.length < 2) return;
+    const timer = setTimeout(() => {
+      const next = nextWalletSlide(activeIndexRef.current, slides.length);
+      goToPage(next === 0 ? slides.length + 1 : next + loopPageOffset);
+    }, AUTO_INTERVAL);
+    return () => clearTimeout(timer);
+  }, [activeIndex, focused, goToPage, touching, viewportWidth]);
 
-    if (nextIndex <= 0) {
-      const resetIndex = slides.length;
-      scrollRef.current?.scrollTo({ x: resetIndex * pageSize, animated: false });
-      setCarouselIndex(resetIndex);
-      setActiveIndex(slides.length - 1);
-      return;
+  const updatePosition = (x: number, settled = false) => {
+    const { activeIndex: index, resetPage } = walletLoopPosition(x, pageSize, slides.length);
+    updateActiveSlide(index);
+    cancelSettle();
+    if (resetPage === null || touchRef.current) return;
+    if (settled) {
+      goToPage(resetPage, false);
+    } else {
+      // A programmatic scroll or a slow drag can finish without momentum.
+      settleTimer.current = setTimeout(() => goToPage(resetPage, false), 140);
     }
+  };
 
-    if (nextIndex >= slides.length + 1) {
-      scrollRef.current?.scrollTo({ x: pageSize, animated: false });
-      setCarouselIndex(1);
-      setActiveIndex(0);
-      return;
-    }
+  const handleScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    updatePosition(event.nativeEvent.contentOffset.x);
+  };
 
-    setCarouselIndex(nextIndex);
-    setActiveIndex(nextIndex - 1);
+  const startTouch = () => {
+    touchRef.current = true;
+    cancelSettle();
+    setTouching(true);
+  };
+
+  const finishTouch = () => {
+    touchRef.current = false;
+    setTouching(false);
+  };
+
+  const endDrag = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    finishTouch();
+    updatePosition(event.nativeEvent.contentOffset.x);
   };
 
   const renderRichText = (value: string) => {
@@ -302,7 +318,11 @@ export default function UiLab() {
 
   return (
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
-      <View style={[styles.screen, { paddingHorizontal: dynamic.horizontalPadding }]}>
+      <ScrollView
+        style={styles.screen}
+        contentContainerStyle={[styles.screenContent, { paddingHorizontal: dynamic.horizontalPadding }]}
+        showsVerticalScrollIndicator={false}
+      >
         <View style={[styles.top, { gap: 0, marginTop: navInsets.top }]}>
           <ScreenBrow
             label={t('WALLET ACCESS')}
@@ -331,22 +351,32 @@ export default function UiLab() {
         </View>
 
         <View style={[styles.middle, { gap: dynamic.middleGap }]}>
-          <View style={[styles.sliderViewport, { minHeight: dynamic.sliderMinHeight }]}>
+          <View onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}
+            style={[styles.sliderViewport, { minHeight: dynamic.sliderMinHeight }]}>
             <ScrollView
               ref={scrollRef}
               horizontal
+              contentOffset={{ x: loopPageOffset * pageSize, y: 0 }}
+              style={styles.sliderScroll}
+              scrollEnabled={slides.length > 1}
+              nestedScrollEnabled
               pagingEnabled
               showsHorizontalScrollIndicator={false}
               bounces={false}
               overScrollMode="never"
               scrollEventThrottle={16}
-              onMomentumScrollEnd={handleMomentumEnd}
-              onTouchStart={stopAutoScroll}
-              onTouchEnd={startAutoScroll}
+              onScroll={handleScroll}
+              onScrollEndDrag={endDrag}
+              onMomentumScrollEnd={event => updatePosition(event.nativeEvent.contentOffset.x, true)}
+              onTouchStart={startTouch}
+              onTouchEnd={finishTouch}
+              onTouchCancel={finishTouch}
               contentContainerStyle={styles.sliderContent}
             >
-              {virtualSlides.map((slide, index) => (
-                <View key={`${slide.titleKey}-${index}`} style={[styles.slidePage, { width: pageSize }]}>
+              {loopSlides.map((slide, page) => (
+                <View key={`${slide.titleKey}-${page}`} style={[styles.slidePage, { width: pageSize }]}
+                  accessibilityElementsHidden={page !== activeIndex + loopPageOffset}
+                  importantForAccessibility={page === activeIndex + loopPageOffset ? 'auto' : 'no-hide-descendants'}>
                   <View style={[styles.slideInner, { gap: dynamic.slideGap, paddingVertical: dynamic.slideVerticalPadding }]}>
                     <Text style={[ui.sectionEyebrow, locale.textStart]}>{t(slide.eyebrowKey)}</Text>
 
@@ -370,20 +400,21 @@ export default function UiLab() {
             </ScrollView>
           </View>
 
-          <View style={[styles.dots, { marginTop: 6, marginBottom: 6 }]}>
+          {slides.length > 1 && <View style={styles.dots}>
             {slides.map((slide, index) => (
               <TouchableOpacity
                 key={slide.titleKey}
                 activeOpacity={0.8}
-                onPress={() => {
-                  stopAutoScroll();
-                  goToSlide(index);
-                  startAutoScroll();
-                }}
-                style={[styles.dot, index === activeIndex && styles.dotActive]}
-              />
+                accessibilityRole="button"
+                accessibilityLabel={t(slide.titleKey)}
+                accessibilityState={{ selected: index === activeIndex }}
+                onPress={() => goToPage(index + loopPageOffset)}
+                style={styles.dotButton}
+              >
+                <View style={[styles.dot, index === activeIndex && styles.dotActive]} />
+              </TouchableOpacity>
             ))}
-          </View>
+          </View>}
         </View>
 
         <View
@@ -411,7 +442,7 @@ export default function UiLab() {
             <Text style={ui.buttonLabel}>{t('Import Wallet')}</Text>
           </TouchableOpacity>
         </View>
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
@@ -425,6 +456,10 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.bg,
+  },
+
+  screenContent: {
+    flexGrow: 1,
   },
 
   top: {
@@ -444,12 +479,18 @@ const styles = StyleSheet.create({
   },
 
   middle: {
-    flex: 1,
+    flexGrow: 1,
+    flexShrink: 0,
     justifyContent: 'center',
   },
 
   sliderViewport: {
     justifyContent: 'center',
+  },
+
+  sliderScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
   },
 
   sliderContent: {
@@ -503,7 +544,15 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    gap: 8,
+    flexShrink: 0,
+    gap: 2,
+  },
+
+  dotButton: {
+    width: 20,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 
   dot: {
@@ -520,6 +569,7 @@ const styles = StyleSheet.create({
   },
 
   bottom: {
+    flexShrink: 0,
     gap: layout.buttonGap,
   },
 

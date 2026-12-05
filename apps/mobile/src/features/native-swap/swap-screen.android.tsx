@@ -52,18 +52,20 @@ import {
   FOURTEEN_SWAP_INPUT,
   FOURTEEN_SWAP_TARGETS,
   getActiveSwapWallet,
+  getIndicativeSwapQuote,
   type SwapTokenMeta,
 } from '../../services/swap/sunio';
 import { saveFourteenSwapDraft } from '../../services/swap/draft';
 import { BackspaceIcon, CloseIcon } from '../../ui/ui-icons';
 import {
-  getAllWalletPortfolios,
   getWalletPortfolio,
+  getCachedWalletPortfolio,
   type PortfolioAsset,
 } from '../../services/wallet/portfolio';
 import { formatDisplayCurrency } from '../../ui/currency-format';
 import {
   getWalletById,
+  listWallets,
   setActiveWalletId,
   type WalletMeta,
 } from '../../services/wallet/storage';
@@ -203,9 +205,13 @@ export default function SwapScreen() {
   const [targetTokenOptionsOpen, setTargetTokenOptionsOpen] = useState(false);
   const [sourceTokenSearch, setSourceTokenSearch] = useState('');
   const [targetTokenSearch, setTargetTokenSearch] = useState('');
+  const [externalCatalog, setExternalCatalog] = useState<SwapAssetChoice[]>([]);
+  const [catalogReady, setCatalogReady] = useState(false);
   const [switchingWalletId, setSwitchingWalletId] = useState<string | null>(null);
   const [activeWallet, setActiveWallet] = useState<WalletMeta | null>(null);
   const [amount, setAmount] = useState('');
+  const [indicative, setIndicative] = useState<{ request: string; amountOut: string | null } | null>(null);
+  const [quoteRetry, setQuoteRetry] = useState(0);
   const amountBackspaceActsAsClose = amount === '';
   const [sourceTokenId, setSourceTokenId] = useState('');
   const [targetTokenId, setTargetTokenId] = useState('');
@@ -237,8 +243,8 @@ export default function SwapScreen() {
       setLoading(true);
       setErrorText('');
 
-      const [aggregate, currentWallet, explicitWallet] = await Promise.all([
-        getAllWalletPortfolios({ force: Boolean(refreshing) }),
+      const [allWallets, currentWallet, explicitWallet] = await Promise.all([
+        listWallets(),
         getActiveSwapWallet(),
         requestedWalletId ? getWalletById(requestedWalletId) : Promise.resolve(null),
       ]);
@@ -249,11 +255,11 @@ export default function SwapScreen() {
         throw new Error(t('No active wallet selected.'));
       }
 
-      const signingWalletItems = aggregate.items.filter((item) => item.wallet.kind !== 'watch-only');
+      const signingWallets = allWallets.filter((wallet) => wallet.kind !== 'watch-only');
       const resolvedWallet =
         baseWallet.kind !== 'watch-only'
           ? baseWallet
-          : signingWalletItems[0]?.wallet ?? null;
+          : signingWallets[0] ?? null;
 
       if (!resolvedWallet) {
         notice.showNeutralNotice(
@@ -274,20 +280,18 @@ export default function SwapScreen() {
         setPendingWalletSelectionId(resolvedWallet.id);
       }
 
-      const [portfolio, walletSnapshot, customCatalog, tronscanCatalog] = await Promise.all([
+      const [portfolio, walletSnapshot, customCatalog, nextWalletChoices] = await Promise.all([
         getWalletPortfolio(resolvedWallet.address, { force: Boolean(refreshing) }),
         getWalletSnapshot(resolvedWallet.address, { force: Boolean(refreshing) }),
         getCustomTokenCatalog(resolvedWallet.id).catch(() => []),
-        getTronscanTokenList().catch(() => []),
+        Promise.all(signingWallets.map(async wallet => ({
+          id: wallet.id,
+          name: wallet.name,
+          address: wallet.address,
+          kind: wallet.kind,
+          balanceDisplay: (await getCachedWalletPortfolio(wallet.address, { allowStale: true }))?.totalBalanceDisplay ?? '—',
+        }))),
       ]);
-
-      const nextWalletChoices = signingWalletItems.map((item) => ({
-        id: item.wallet.id,
-        name: item.wallet.name,
-        address: item.wallet.address,
-        kind: item.wallet.kind,
-        balanceDisplay: item.portfolio?.totalBalanceDisplay ?? formatDisplayCurrency(0),
-      }));
 
       const sendableAssets = buildSwapAssetChoices({
         assets: sortAssetsByValue(getNonZeroAssets(portfolio.assets)),
@@ -297,7 +301,6 @@ export default function SwapScreen() {
 
       const catalogTargets = dedupeSwapAssetChoices([
         ...buildCatalogSwapAssetChoices(customCatalog),
-        ...buildCatalogSwapAssetChoices(tronscanCatalog),
       ]);
 
       const defaultTargets = dedupeSwapAssetChoices([
@@ -422,7 +425,8 @@ export default function SwapScreen() {
       normalizeSearchTerm(asset.tokenId).includes(query)
     );
   });
-  const visibleTargetTokenChoices = tokenChoices.filter((asset) => {
+  const visibleTargetTokenChoices = (targetTokenOptionsOpen
+    ? dedupeSwapAssetChoices([...tokenChoices, ...externalCatalog]) : tokenChoices).filter((asset) => {
     if (asset.tokenId === sourceTokenId || asset.tokenId === targetTokenId) return false;
 
     const query = normalizeSearchTerm(targetTokenSearch);
@@ -445,6 +449,27 @@ export default function SwapScreen() {
     activeWallet?.kind !== 'watch-only' &&
     enteredAmount > 0 &&
     enteredAmount <= spendableInputBalance;
+  const quoteRequest = canContinue && swapDisclosure.accepted && selectedSourceToken && selectedTargetToken
+    ? JSON.stringify([amount, selectedSourceToken.address, selectedSourceToken.decimals,
+        selectedTargetToken.address, selectedTargetToken.decimals, quoteRetry])
+    : '';
+  const latestQuote = indicative?.request === quoteRequest ? indicative : null;
+
+  useEffect(() => {
+    if (!quoteRequest || !selectedSourceToken || !selectedTargetToken) return;
+    const controller = new AbortController();
+    const settle = (amountOut: string | null) => {
+      if (!controller.signal.aborted) setIndicative({ request: quoteRequest, amountOut });
+    };
+    const timer = setTimeout(() => {
+      void getIndicativeSwapQuote({ amountIn: amount, sourceToken: selectedSourceToken,
+        targetToken: selectedTargetToken, signal: controller.signal }).then(settle, () => settle(null));
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [amount, quoteRequest, selectedSourceToken, selectedTargetToken]);
 
   const normalizeSwapAmountInput = useCallback(
     (rawValue: string) => {
@@ -677,7 +702,13 @@ export default function SwapScreen() {
     setSourceTokenOptionsOpen(false);
     setSourceTokenSearch('');
     setTargetTokenOptionsOpen((prev) => !prev);
-  }, [closeAmountKeyboard, notice, t, visibleTargetTokenChoices.length]);
+    if (!catalogReady && !targetTokenOptionsOpen) {
+      void getTronscanTokenList().then(items => {
+        setExternalCatalog(buildCatalogSwapAssetChoices(items));
+        setCatalogReady(true);
+      }).catch(() => {});
+    }
+  }, [catalogReady, closeAmountKeyboard, notice, t, targetTokenOptionsOpen, visibleTargetTokenChoices.length]);
 
   const handleChooseTargetToken = useCallback(
     async (asset: SwapAssetChoice) => {
@@ -692,7 +723,7 @@ export default function SwapScreen() {
           const details = await getTokenDetails(activeWallet.address, asset.tokenId, false, activeWallet.id);
 
           setTokenChoices((current) =>
-            current.map((item) =>
+            dedupeSwapAssetChoices([...current, asset]).map((item) =>
               item.tokenId === asset.tokenId
                 ? {
                     ...item,
@@ -996,13 +1027,20 @@ export default function SwapScreen() {
                     adjustsFontSizeToFit
                     minimumFontScale={0.72}
                   >
-                    —
+                    {latestQuote?.amountOut ? `≈ ${latestQuote.amountOut}` : quoteRequest && !latestQuote ? '…' : '—'}
                   </Text>
                   <Text style={styles.swapAssetAction}>
                     {selectedTargetToken?.symbol || t('TOKEN')}
                   </Text>
                 </View>
               </TouchableOpacity>
+              {quoteRequest && latestQuote ? latestQuote.amountOut ? (
+                <Text style={styles.swapHint}>{t('Estimated Receive')} · SUN.io</Text>
+              ) : (
+                <TouchableOpacity onPress={() => setQuoteRetry(value => value + 1)}>
+                  <Text style={styles.swapHint}>{t('Failed to load swap routes.')} {t('Retry')}</Text>
+                </TouchableOpacity>
+              ) : null}
 
               {targetTokenOptionsOpen ? (
                 <View style={styles.swapPinnedSearchWrap}>

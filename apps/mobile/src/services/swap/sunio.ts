@@ -33,6 +33,7 @@ import { executeContractOperation } from '../wallet/contract-operation';
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
 import type { OperationFeeApproval } from '../wallet/operation-fee';
 import { readSimulatedEnergy, signedTransactionBandwidth } from '../wallet/tron-fee';
+import { firstUsableRoutes, highestIndicativeOutput } from './indicative-quote';
 
 const TRX_CONTRACT = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
 const USDT_LOGO = 'https://s2.coinmarketcap.com/static/img/coins/64x64/825.png';
@@ -523,22 +524,63 @@ function mapApiRouteToRoute(data: Record<string, unknown>, source: SwapTokenMeta
   };
 }
 
-async function fetchRouteFamily(params: URLSearchParams) {
-  for (const endpoint of [ROUTER_URL, ROUTER_MIRROR]) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3600);
-    try {
-      const response = await fetch(`${endpoint}?${params}`, { signal: controller.signal });
-      if (!response.ok) continue;
-      const payload = await response.json();
-      if (payload?.code === 0 && Array.isArray(payload.data)) return payload.data as Record<string, unknown>[];
-    } catch {
-      // The mirror serves the same SUN.io response format.
-    } finally {
-      clearTimeout(timeout);
-    }
+async function fetchRouteEndpoint(endpoint: string, params: URLSearchParams, signal?: AbortSignal) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  if (signal?.aborted) cancel();
+  signal?.addEventListener('abort', cancel);
+  const timeout = setTimeout(cancel, 3600);
+  try {
+    const response = await fetch(`${endpoint}?${params}`, { signal: controller.signal });
+    if (!response.ok) throw new Error(translateNow('Failed to load swap routes.'));
+    const payload = await response.json();
+    if (payload?.code === 0 && Array.isArray(payload.data)) return payload.data as Record<string, unknown>[];
+    throw new Error(translateNow('Failed to load swap routes.'));
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', cancel);
   }
-  throw new Error(translateNow('Failed to load swap routes.'));
+}
+
+async function fetchRouteFamily(params: URLSearchParams, signal?: AbortSignal) {
+  const remaining = new AbortController();
+  const cancel = () => remaining.abort();
+  if (signal?.aborted) cancel();
+  signal?.addEventListener('abort', cancel);
+  try {
+    return await firstUsableRoutes([ROUTER_URL, ROUTER_MIRROR].map(endpoint =>
+      () => fetchRouteEndpoint(endpoint, params, remaining.signal)));
+  } finally {
+    remaining.abort();
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
+function collectSwapRoutes(data: Record<string, unknown>[], source: SwapTokenMeta, target: SwapTokenMeta,
+  amountRaw: string, limit: number) {
+  return data.slice(0, limit).flatMap(candidate => {
+    try {
+      return [mapApiRouteToRoute(candidate, source, target, amountRaw)];
+    } catch {
+      return [];
+    }
+  });
+}
+
+export async function getIndicativeSwapQuote(input: {
+  amountIn: string; sourceToken: SwapTokenMeta; targetToken: SwapTokenMeta; signal?: AbortSignal;
+}) {
+  const source = normalizeSwapTokenMeta(input.sourceToken);
+  const target = normalizeSwapTokenMeta(input.targetToken);
+  const amountRaw = decimalToRaw(normalizeAmountInput(input.amountIn), source.decimals);
+  if (amountRaw === '0' || source.address === target.address ||
+      !TronWeb.isAddress(source.address) || !TronWeb.isAddress(target.address)) return null;
+  const data = await fetchRouteFamily(new URLSearchParams({
+    fromToken: source.address, toToken: target.address, amountIn: amountRaw,
+    typeList: '', maxCost: '3', includeUnverifiedV4Hook: 'false',
+  }), input.signal);
+  const best = highestIndicativeOutput(collectSwapRoutes(data, source, target, amountRaw, 8));
+  return best ? rawToDecimalString(best.expectedOutRaw, target.decimals) : null;
 }
 
 export async function getSwapQuotes(input: {
@@ -564,13 +606,8 @@ export async function getSwapQuotes(input: {
   const routes = new Map<string, SunioRoute>();
   for (const result of candidates) {
     if (result.status !== 'fulfilled') continue;
-    for (const data of result.value.slice(0, 3)) {
-      try {
-        const route = mapApiRouteToRoute(data, source, target, amountRaw);
-        if (!routes.has(route.id)) routes.set(route.id, route);
-      } catch {
-        // Reject malformed, unsupported, and unverified pools independently.
-      }
+    for (const route of collectSwapRoutes(result.value, source, target, amountRaw, 3)) {
+      if (!routes.has(route.id)) routes.set(route.id, route);
     }
   }
   return [...routes.values()].slice(0, input.routeCount ?? 12);
