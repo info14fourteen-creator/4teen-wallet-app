@@ -193,7 +193,7 @@ const styles = StyleSheet.create({
   input: { backgroundColor: colors.bg, borderWidth: 1, borderColor: colors.lineStrong, borderRadius: 12, color: colors.text, fontSize: 16, lineHeight: 24, minHeight: 104, padding: 14, maxHeight: 200 },
   primary: { minWidth: 48, minHeight: 48, borderRadius: 12, padding: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },
   secondary: { minWidth: 48, minHeight: 48, padding: 10, alignItems: 'center', justifyContent: 'center' },
-  buttonText: { color: colors.white, fontSize: 15, fontWeight: '600', textAlign: 'center' },
+  buttonText: { textTransform: 'uppercase', color: colors.white, fontSize: 15, fontWeight: '600', textAlign: 'center' },
   deleteText: { textTransform: 'uppercase', color: colors.textDim, fontSize: 14, textAlign: 'center' },
   disabled: { opacity: 0.4 },
   error: { color: colors.red, fontSize: 13, lineHeight: 20 },

@@ -3552,6 +3552,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 14,
     fontFamily: 'Sora_600SemiBold',
+    textTransform: 'uppercase',
     textAlign: 'center',
     marginTop: -2,
     marginBottom: 2,

@@ -353,7 +353,7 @@ const styles = StyleSheet.create({
   cabinetStatusValue: { color: colors.white, fontSize: 16, fontWeight: '700' },
   notice: { gap: 8, paddingHorizontal: 14, paddingVertical: 11, borderRadius: radius.md, backgroundColor: 'rgba(255,153,0,0.06)', borderWidth: 1, borderColor: 'rgba(255,153,0,0.18)' },
   noticeHeader: { alignItems: 'center', gap: 8 },
-  noticeLabel: { flex: 1, color: colors.textDim, fontSize: 12, fontWeight: '700' },
+  noticeLabel: { textTransform: 'uppercase', flex: 1, color: colors.textDim, fontSize: 12, fontWeight: '700' },
   heading: { color: colors.white, fontSize: 16, fontWeight: '700' },
   body: { color: colors.textDim, fontSize: 14, lineHeight: 21 },
   address: { color: colors.textDim, fontSize: 12, lineHeight: 20 },

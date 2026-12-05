@@ -658,14 +658,6 @@ export default function SwapConfirmScreen() {
                 </View>
               </View>
 
-              {review.provisional ? (
-                <View style={styles.noticeCard}>
-                  <Text style={styles.noticeCardText}>
-                    {t('The swap is simulated again before sending. The fee shown is an estimate.')}
-                  </Text>
-                </View>
-              ) : null}
-
               {review.wallet.kind === 'watch-only' ? (
                 <View style={styles.noticeCard}>
                   <Text style={styles.noticeCardText}>

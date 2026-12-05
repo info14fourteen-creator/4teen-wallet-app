@@ -833,7 +833,7 @@ export default function SwapScreen() {
                   />
 
                   <View style={styles.swapAssetMeta}>
-                    <Text style={styles.swapAssetName}>
+                    <Text style={[styles.swapAssetName, !selectedSourceToken && styles.swapAssetActionLabel]}>
                       {selectedSourceToken?.name || t('Select token')}
                     </Text>
                     <Text style={styles.swapAssetAmount}>{selectedSourceToken?.symbol || t('TOKEN')}</Text>
@@ -1013,7 +1013,7 @@ export default function SwapScreen() {
                   />
 
                   <View style={styles.swapAssetMeta}>
-                    <Text style={styles.swapAssetName}>
+                    <Text style={[styles.swapAssetName, !selectedTargetToken && styles.swapAssetActionLabel]}>
                       {selectedTargetToken?.name || t('Select token')}
                     </Text>
                     <Text style={styles.swapAssetAmount}>{selectedTargetToken?.symbol || t('TOKEN')}</Text>
@@ -1404,6 +1404,9 @@ const styles = StyleSheet.create({
     gap: 2,
   },
 
+  swapAssetActionLabel: {
+    textTransform: 'uppercase',
+  },
   swapAssetName: {
     color: colors.white,
     fontSize: 15,
