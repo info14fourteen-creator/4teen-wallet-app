@@ -32,3 +32,15 @@ test('a confirmed receipt reports success and a failed receipt reports failure',
     /REVERT/,
   );
 });
+
+test('a contract operation does not turn green on a receipt without a contract result', async () => {
+  let checks = 0;
+  const result = await pollTransactionReceipt({
+    txId, requireContractSuccess: true, maxWaitMs: 100, pollDelayMs: 1,
+    read: async () => ++checks === 1 ? { id: txId, blockNumber: 42 } : {
+      id: txId, blockNumber: 42, receipt: { result: 'SUCCESS' },
+    },
+  });
+  assert.equal(checks, 2);
+  assert.equal(result.receipt.result, 'SUCCESS');
+});

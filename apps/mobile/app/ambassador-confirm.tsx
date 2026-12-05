@@ -19,6 +19,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
+import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useOperationNotice } from '../src/ui/use-operation-notice';
+import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
+import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import { SendIcon } from '../src/ui/ui-icons';
 import useChromeLoading from '../src/ui/use-chrome-loading';
@@ -67,6 +71,7 @@ function shortenAddress(address: string) {
 export default function AmbassadorConfirmScreen() {
   const router = useRouter();
   const notice = useNotice();
+  const confirmedNotice = useOperationNotice();
   const { t } = useI18n();
   const { setChromeHidden, triggerWalletDataRefresh } = useWalletSession();
   const navInsets = useNavigationInsets({ topExtra: 14 });
@@ -121,6 +126,7 @@ export default function AmbassadorConfirmScreen() {
     review.trxCoverage.trxBalanceSun) : 0;
   const hasTrxForBurn = Boolean(operationFee.plan && !missingTrxSun);
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
+  const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
   const isApproveDisabled = !operationFee.plan || submitting || !review || !hasTrxForBurn;
 
   const load = useCallback(async () => {
@@ -334,11 +340,14 @@ export default function AmbassadorConfirmScreen() {
       setPasscodeError('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
-      notice.showSuccessNotice(t('Ambassador registered: {{slug}}', { slug: receipt.slug }), 3000);
-      await completeEnergyRental('ambassador_registration', review.wallet.address);
-      router.replace('/ambassador-program');
+      confirmedNotice(t('Ambassador registered: {{slug}}', { slug: receipt.slug }), '/ambassador-program');
+      await completeEnergyRental('ambassador_registration', review.wallet.address, receipt.txId).catch(console.warn);
     } catch (error) {
       console.warn(error);
+      if (error instanceof ConfirmationPendingError || error instanceof RentalDeliveryPendingError) {
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return;
+      }
       notice.showErrorNotice(
         error instanceof Error ? error.message : t('Ambassador registration failed.'),
         3400
@@ -348,7 +357,7 @@ export default function AmbassadorConfirmScreen() {
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
-  }, [operationFee.approved, notice, requestedSlug, review, router, submitting, t, triggerWalletDataRefresh]);
+  }, [operationFee.approved, confirmedNotice, notice, requestedSlug, review, submitting, t, triggerWalletDataRefresh]);
 
   const handlePasscodeSubmit = useCallback(async () => {
     if (submitting || energyRenting || passcodeDigits.length !== 6) return;
@@ -504,7 +513,7 @@ export default function AmbassadorConfirmScreen() {
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
       <View style={styles.screen}>
         <ScreenLoadingOverlay
-          visible={refreshing || approvalProcessing}
+          visible={refreshing || briefApprovalOverlay}
           title={
             refreshing
               ? t('Refreshing confirmation')
@@ -609,8 +618,10 @@ export default function AmbassadorConfirmScreen() {
               <TouchableOpacity
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
-                onPress={handleReject}
-                disabled={submitting || energyRenting}
+                onPress={() => {
+                  if (submitting || energyRenting) { preserveNoticeOnExitRef.current = true; router.replace('/ambassador-program'); }
+                  else void handleReject();
+                }}
               >
                 <Text
                   style={styles.secondaryButtonText}
@@ -618,7 +629,7 @@ export default function AmbassadorConfirmScreen() {
                   adjustsFontSizeToFit
                   minimumFontScale={0.8}
                 >
-                  {t('REJECT')}
+                  {submitting || energyRenting ? t('Continue in background').toUpperCase() : t('REJECT')}
                 </Text>
               </TouchableOpacity>
             </>

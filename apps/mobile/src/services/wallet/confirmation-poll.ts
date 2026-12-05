@@ -6,7 +6,15 @@ export class ConfirmationPendingError extends Error {
   }
 }
 
-type TransactionReceipt = { id?: string; blockNumber?: number; result?: string; receipt?: { result?: string } };
+export type TransactionReceipt = { id?: string; blockNumber?: number; fee?: number; result?: string; receipt?: { result?: string } };
+export class TransactionFailedError extends Error {}
+
+export function receiptOutcome(info: TransactionReceipt, txId: string, requireContractSuccess: boolean) {
+  if (info.id !== txId || !Number.isSafeInteger(info.blockNumber)) return 'pending';
+  const result = info.result === 'FAILED' ? 'FAILED' : info.receipt?.result || info.result;
+  if (result && result !== 'SUCCESS') return 'failed';
+  return !requireContractSuccess || info.receipt?.result === 'SUCCESS' ? 'confirmed' : 'pending';
+}
 
 export async function pollTransactionReceipt(input: {
   txId: string;
@@ -14,6 +22,7 @@ export async function pollTransactionReceipt(input: {
   maxWaitMs?: number;
   requestTimeoutMs?: number;
   pollDelayMs?: number;
+  requireContractSuccess?: boolean;
 }): Promise<TransactionReceipt> {
   const deadline = Date.now() + (input.maxWaitMs ?? 30_000);
   const requestTimeoutMs = input.requestTimeoutMs ?? 5_000;
@@ -29,13 +38,11 @@ export async function pollTransactionReceipt(input: {
             Math.min(remaining, requestTimeoutMs));
         }),
       ]);
-      if (info.id === input.txId && typeof info.blockNumber === 'number') {
-        const result = info.receipt?.result || info.result;
-        if (result && result !== 'SUCCESS') throw new Error(`Transaction failed: ${result} (${input.txId})`);
-        return info;
-      }
+      const outcome = receiptOutcome(info, input.txId, Boolean(input.requireContractSuccess));
+      if (outcome === 'failed') throw new TransactionFailedError(`Transaction failed: ${info.receipt?.result || info.result} (${input.txId})`);
+      if (outcome === 'confirmed') return info;
     } catch (error) {
-      if (error instanceof Error && error.message.startsWith('Transaction failed:')) throw error;
+      if (error instanceof TransactionFailedError) throw error;
       // RPC failures and timeouts do not prove that a signed transaction failed.
     } finally {
       if (timer) clearTimeout(timer);

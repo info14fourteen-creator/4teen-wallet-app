@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import * as feeSimulation from './tron-fee.ts';
+import * as confirmationPoll from './confirmation-poll.ts';
 
 function load(name, dependencies) {
   const module = { exports: {} };
@@ -39,8 +40,9 @@ function scenario() {
   };
   const deps = {
     '../energy-resale': { getPendingEnergyRentalQuote: async () => state.pending,
+      verifyDeliveredRental: async () => { if (!state.pending || state.deliveryFails) throw Error('Delivery pending'); },
       rentEnergyForPurpose: async () => { if (!state.pending) state.buys++; state.pending = quote; if(state.deliveryFails) throw Error('Delivery pending'); } },
-    './recorded-transfer': recorded, './operation-ledger': ledger, './operation-fee': fee,
+    './recorded-transfer': recorded, './operation-ledger': ledger, './operation-fee': fee, './confirmation-poll': confirmationPoll,
     '../swap/universal-route': { MAX_SWAP_BANDWIDTH: 4096,
       simulateSwapCall: async () => ({ result: { result: !state.constantFails }, energy_used: state.energy,
         transaction: { ret: [{}] } }) },
@@ -145,12 +147,45 @@ test('incomplete Bandwidth delivery stops the final transaction after one rental
   assert.equal(s.state.buys, 1);
   assert.equal(s.state.sends, 0);
 });
+
+test('an expired approval after delivery cannot sign a contract or pay the rental twice', async () => {
+  const s = scenario();
+  let checks = 0;
+  await assert.rejects(s.executeContractOperation({ ...s.input, beforeContractSign() {
+    if (++checks === 2) throw new Error('Quote expired');
+  } }), /Quote expired/);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 0);
+  await s.restart().executeContractOperation(s.input);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+});
 test('restart after a lost receipt confirms the same transaction without signing or spending again', async () => {
   const s=scenario(); s.state.confirmFails=true;
-  await assert.rejects(s.executeContractOperation(s.input),/Unknown/);
+  await assert.rejects(s.executeContractOperation(s.input),/confirmation is pending/);
   s.state.confirmFails=false;
   await s.restart().executeContractOperation(s.input);
   assert.equal(s.state.sends,1); assert.equal(s.state.signs,1); assert.equal(s.state.buys,1);
+});
+test('a superseded paid swap cannot broadcast again after the renewed swap is finished', async () => {
+  const s = scenario();
+  const quote = { ...s.input.approval.quote, purpose: 'swap' };
+  const initial = { ...s.input.approval, purpose: 'swap', quote, operationId: 'original-swap' };
+  const identity = JSON.stringify(['swap', 'wallet', 'usdt', '5', '3', { toTokenId: 'trx', id: 'old' }]);
+  s.state.pending = quote;
+  s.state.deliveredBandwidth = 4096;
+  s.state.deliveryFails = true;
+  const first = { ...s.input, approval: initial, identity, stage: 'swap' };
+  await assert.rejects(s.executeContractOperation(first), /pending/);
+  assert.equal(s.state.sends, 0);
+  s.state.deliveryFails = false;
+  const renewed = { ...first, identity: JSON.stringify(['swap', 'wallet', 'usdt', '5', '3', { toTokenId: 'trx', id: 'new' }]),
+    approval: { ...initial, operationId: 'renewed-swap', reuseRentalFromOperationId: 'original-swap' } };
+  const txId = await s.executeContractOperation(renewed);
+  await s.ledger.finishOperationLedger('wallet', 'swap', txId);
+  await assert.rejects(s.executeContractOperation(first), /quote was replaced/i);
+  assert.equal(await s.executeContractOperation(renewed), txId);
+  assert.equal(s.state.sends, 1);
 });
 test('unknown delivery never falls through to burn or repays the provider', async () => {
   const s=scenario(); s.state.deliveryFails=true;

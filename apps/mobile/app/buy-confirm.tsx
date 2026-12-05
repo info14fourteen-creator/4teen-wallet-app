@@ -18,6 +18,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
+import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useOperationNotice } from '../src/ui/use-operation-notice';
+import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import { useNavigationInsets } from '../src/ui/navigation';
@@ -25,7 +28,6 @@ import { useBottomInset } from '../src/ui/use-bottom-inset';
 import useChromeLoading from '../src/ui/use-chrome-loading';
 import { goBackOrReplace } from '../src/ui/safe-back';
 import { colors, layout, radius } from '../src/theme/tokens';
-import { ui } from '../src/theme/ui';
 import { useNotice } from '../src/notice/notice-provider';
 import { getCachedLanguage, getLanguageLocaleTag, translateNow, useI18n } from '../src/i18n';
 import {
@@ -34,15 +36,14 @@ import {
   formatDirectBuyDate,
   formatDirectBuyPrice,
   parseDirectBuyAmount,
-  type DirectBuyReceipt,
+  confirmRecordedDirectBuy,
   type DirectBuyReview,
 } from '../src/services/direct-buy';
-import {
-  clearDirectBuyDraft,
-  getDirectBuyDraft,
-} from '../src/services/direct-buy-draft';
+import { getDirectBuyDraft } from '../src/services/direct-buy-draft';
 import { getBiometricsEnabled, verifyPasscode } from '../src/security/local-auth';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { getActiveWallet } from '../src/services/wallet/storage';
+import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
 import { clearWalletRuntimeCaches, FOURTEEN_LOGO, TRX_LOGO } from '../src/services/tron/api';
 import { submitReferralAttribution } from '../src/services/referral';
 import { waitForBuyerAmbassadorBinding } from '../src/services/ambassador';
@@ -129,6 +130,7 @@ function AndroidBuyConfirmScreen() {
     contractAddress?: string | string[];
   }>();
   const notice = useNotice();
+  const confirmedNotice = useOperationNotice();
   const { t } = useI18n();
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const contentBottomInset = useBottomInset();
@@ -138,17 +140,8 @@ function AndroidBuyConfirmScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [review, setReview] = useState<DirectBuyReview | null>(null);
-  const [receipt, setReceipt] = useState<DirectBuyReceipt | null>(null);
-  const [attributionStatus, setAttributionStatus] = useState<{
-    state: 'submitted' | 'skipped-no-referral' | 'pending-error';
-    slug?: string | null;
-    message?: string;
-  } | null>(null);
-  const [controllerBindingStatus, setControllerBindingStatus] = useState<{
-    state: 'bound' | 'not-bound-yet' | 'pending-error';
-    ambassadorWallet?: string | null;
-    message?: string;
-  } | null>(null);
+  const [awaitingReceipt, setAwaitingReceipt] = useState(false);
+  const buyInFlight = useRef(false);
   const [errorText, setErrorText] = useState('');
   const [passcodeOpen, setPasscodeOpen] = useState(false);
   const [passcodeEntryOpen, setPasscodeEntryOpen] = useState(false);
@@ -183,12 +176,27 @@ function AndroidBuyConfirmScreen() {
   );
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
+  const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
+
+  const finishBuy = useCallback(async (txId: string, wallet: string) => {
+    try {
+      // Journal cleanup must not turn a confirmed on-chain purchase into a failure.
+      await completeEnergyRental('direct_buy', wallet, txId);
+    } catch (error) {
+      console.warn('[4TEEN] BUY cleanup pending', error);
+    }
+    clearWalletRuntimeCaches(wallet);
+    triggerWalletDataRefresh();
+    preserveNoticeOnExitRef.current = true;
+    confirmedNotice(t('BUY confirmed.'), '/wallet');
+    void submitReferralAttribution({ txHash: txId, buyerWallet: wallet }).catch(() => {});
+    void waitForBuyerAmbassadorBinding({ buyerWallet: wallet }).catch(() => {});
+  }, [confirmedNotice, t, triggerWalletDataRefresh]);
 
   const load = useCallback(async () => {
     try {
       setLoading(true);
       setErrorText('');
-
       const routeAmountTrx = resolveParam(params.amountTrx).trim();
       const routeContractAddress = resolveParam(params.contractAddress).trim();
       const storedDraft = await getDirectBuyDraft();
@@ -208,18 +216,32 @@ function AndroidBuyConfirmScreen() {
         throw new Error(t('Buy request is missing. Go back and build it again.'));
       }
 
+      const wallet = await getActiveWallet();
+      const txId = wallet && await confirmRecordedDirectBuy(wallet.address, draft);
+      if (wallet && txId) {
+        await finishBuy(txId, wallet.address);
+        return;
+      }
+      setAwaitingReceipt(false);
+
       const nextReview = await buildDirectBuyReview({
         trxAmount: draft.amountTrx,
         contractAddress: draft.contractAddress,
       });
       setReview(nextReview);
     } catch (error) {
+      if (error instanceof ConfirmationPendingError) {
+        setAwaitingReceipt(true);
+        notice.showNeutralNotice(t('BUY sent. Waiting for network confirmation.'), 4000);
+        return;
+      }
+      setAwaitingReceipt(false);
       setReview(null);
       setErrorText(error instanceof Error ? error.message : t('Failed to build buy confirmation.'));
     } finally {
       setLoading(false);
     }
-  }, [params.amountTrx, params.contractAddress, t]);
+  }, [finishBuy, notice, params.amountTrx, params.contractAddress, t]);
 
   const loadBiometricsState = useCallback(async () => {
     try {
@@ -271,6 +293,12 @@ function AndroidBuyConfirmScreen() {
       preserveNoticeOnExitRef.current = false;
     };
   }, [notice, setChromeHidden]);
+
+  useEffect(() => {
+    if (!awaitingReceipt || submitting || loading) return;
+    const timer = setTimeout(() => { void load(); }, 2500);
+    return () => clearTimeout(timer);
+  }, [awaitingReceipt, load, loading, submitting]);
 
   useEffect(() => {
     if (!review || !operationFee.plan) return;
@@ -371,7 +399,8 @@ function AndroidBuyConfirmScreen() {
   }, [energyQuote, energyRenting, load, notice, review, t]);
 
   const performBuy = useCallback(async () => {
-    if (!review || submitting) return;
+    if (!review || submitting || awaitingReceipt || buyInFlight.current) return;
+    buyInFlight.current = true;
 
     try {
       setSubmitting(true);
@@ -385,67 +414,30 @@ function AndroidBuyConfirmScreen() {
         feeLimitSun: review.resources.recommendedFeeLimitSun,
       });
 
-      try {
-        const attribution = await submitReferralAttribution({
-          txHash: nextReceipt.txId,
-          buyerWallet: nextReceipt.wallet.address,
-        });
-        setAttributionStatus({
-          state: attribution.status,
-          slug: attribution.referralSlug,
-        });
-      } catch (error) {
-        setAttributionStatus({
-          state: 'pending-error',
-          message: error instanceof Error ? error.message : t('Referral sync is pending.'),
-        });
-        notice.showNeutralNotice(
-          error instanceof Error
-            ? t('Buy sent, but referral sync is pending: {{message}}', {
-                message: error.message,
-              })
-            : t('Buy sent, but referral sync is pending.'),
-          3200
-        );
-      }
-
-      try {
-        const binding = await waitForBuyerAmbassadorBinding({
-          buyerWallet: nextReceipt.wallet.address,
-        });
-        setControllerBindingStatus({
-          state: binding.status,
-          ambassadorWallet: binding.ambassadorWallet,
-        });
-      } catch (error) {
-        setControllerBindingStatus({
-          state: 'pending-error',
-          message:
-            error instanceof Error
-              ? error.message
-              : t('Controller confirmation is still pending.'),
-        });
-      }
-
-      await clearDirectBuyDraft();
-      await completeEnergyRental('direct_buy', review.wallet.address);
-      await clearWalletRuntimeCaches(review.wallet.address);
-      triggerWalletDataRefresh();
-      preserveNoticeOnExitRef.current = true;
-      notice.showSuccessNotice(t('Direct buy transaction sent.'), 3200);
-      setReceipt(nextReceipt);
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
+      await finishBuy(nextReceipt.txId, nextReceipt.wallet.address);
     } catch (error) {
+      if (error instanceof RentalDeliveryPendingError) {
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return;
+      }
+      if (error instanceof ConfirmationPendingError) {
+        setAwaitingReceipt(true);
+        setErrorText('');
+        notice.showNeutralNotice(t('BUY sent. Waiting for network confirmation.'), 4500);
+        return;
+      }
       const message = error instanceof Error ? error.message : t('Direct buy failed.');
       setErrorText(message);
       notice.showErrorNotice(message, 3400);
     } finally {
+      buyInFlight.current = false;
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
-  }, [operationFee.approved, notice, review, submitting, t, triggerWalletDataRefresh]);
+  }, [operationFee.approved, awaitingReceipt, finishBuy, notice, review, submitting, t]);
 
   const closeApprovalAuth = useCallback(() => {
     setPasscodeOpen(false);
@@ -518,7 +510,7 @@ function AndroidBuyConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
-    if (!operationFee.plan) return;
+    if (!operationFee.plan || awaitingReceipt || buyInFlight.current) return;
     operationFee.approved.current = operationFee.plan;
     if (!review || submitting) return;
     if (missingTrxSun > 0) {
@@ -534,7 +526,7 @@ function AndroidBuyConfirmScreen() {
     }
 
     openApprovalAuth('buy');
-  }, [missingTrxSun, operationFee.plan, operationFee.approved, notice, openApprovalAuth, review, submitting, t]);
+  }, [awaitingReceipt, missingTrxSun, operationFee.plan, operationFee.approved, notice, openApprovalAuth, review, submitting, t]);
 
 
   const handlePasscodeDigit = useCallback((digit: string) => {
@@ -589,7 +581,7 @@ function AndroidBuyConfirmScreen() {
     };
   }, [energyRenting, passcodeDigits, pendingApprovalMode, performBuy, performRentEnergy, submitting, t]);
 
-  if (loading) {
+  if (loading && !awaitingReceipt) {
     return <ScreenLoadingState label={t('Loading buy confirmation...')} />;
   }
 
@@ -597,7 +589,7 @@ function AndroidBuyConfirmScreen() {
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
         <View style={styles.screen}>
         <ScreenLoadingOverlay
-          visible={refreshing || approvalProcessing}
+          visible={refreshing || briefApprovalOverlay}
           title={
             refreshing
               ? t('Refreshing confirmation')
@@ -628,54 +620,15 @@ function AndroidBuyConfirmScreen() {
         >
           <ScreenBrow label={t('BUY')} variant="back" />
 
-          {receipt ? (
-            <View style={styles.successBlock}>
-              <Text style={ui.sectionEyebrow}>{t('BUY SENT')}</Text>
-              <Text style={styles.successTitle}>
-                {t('{{amount}} 4TEEN started a new lock.', {
-                  amount: formatTokenAmount(receipt.estimatedTokens),
-                })}
-              </Text>
-              <Text style={styles.successBody}>
-                {t('Unlock target:')} {formatDirectBuyDate(receipt.lockReleaseAt)}.
-              </Text>
-              {attributionStatus ? (
-                <Text style={styles.successMeta}>
-                  {attributionStatus.state === 'submitted'
-                    ? t('Referral synced{{suffix}}', {
-                        suffix: attributionStatus.slug ? `: ${attributionStatus.slug}` : '.',
-                      })
-                    : attributionStatus.state === 'skipped-no-referral'
-                      ? t('No referral attached to this buy.')
-                      : attributionStatus.message || t('Referral sync is pending.')}
-                </Text>
-              ) : null}
-              {controllerBindingStatus ? (
-                <Text style={styles.successMeta}>
-                  {controllerBindingStatus.state === 'bound'
-                    ? t('Controller linked this buyer to ambassador {{wallet}}.', {
-                        wallet: controllerBindingStatus.ambassadorWallet || '—',
-                      })
-                    : controllerBindingStatus.state === 'not-bound-yet'
-                      ? t('Controller has not linked this buyer to an ambassador yet.')
-                      : controllerBindingStatus.message || t('Controller confirmation is pending.')}
-                </Text>
-              ) : null}
-
-              <TouchableOpacity
-                activeOpacity={0.9}
-                style={styles.primaryButton}
-                onPress={() => router.replace('/unlock-timeline')}
-              >
-                <Text style={styles.primaryButtonText}>{t('OPEN UNLOCK TIMELINE')}</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                activeOpacity={0.9}
-                style={styles.secondaryButton}
-                onPress={() => router.replace('/wallet')}
-              >
-                <Text style={styles.secondaryButtonText}>{t('Go back to wallet home')}</Text>
+          {awaitingReceipt ? (
+            <View style={styles.sectionBlock}>
+              <Text style={styles.sectionEyebrow}>{t('BUY sent. Waiting for network confirmation.')}</Text>
+              <ActivityIndicator color={colors.accent} />
+              <TouchableOpacity activeOpacity={0.9} style={styles.rejectButton} onPress={() => {
+                preserveNoticeOnExitRef.current = true;
+                router.replace('/wallet');
+              }}>
+                <Text style={styles.rejectButtonText}>{t('Continue in background').toUpperCase()}</Text>
               </TouchableOpacity>
             </View>
           ) : review ? (
@@ -825,8 +778,12 @@ function AndroidBuyConfirmScreen() {
               <TouchableOpacity
                 activeOpacity={0.9}
                 style={styles.rejectButton}
-                disabled={submitting}
-                onPress={() => goBackOrReplace(router, { fallback: '/buy' })}
+                onPress={() => {
+                  if (submitting || energyRenting || awaitingReceipt) {
+                    preserveNoticeOnExitRef.current = true;
+                    router.replace('/wallet');
+                  } else goBackOrReplace(router, { fallback: '/buy' });
+                }}
               >
                 <Text
                   style={styles.rejectButtonText}
@@ -834,7 +791,7 @@ function AndroidBuyConfirmScreen() {
                   adjustsFontSizeToFit
                   minimumFontScale={0.8}
                 >
-                  {t('REJECT')}
+                  {submitting || energyRenting || awaitingReceipt ? t('Continue in background').toUpperCase() : t('REJECT')}
                 </Text>
               </TouchableOpacity>
             </>
@@ -1285,51 +1242,6 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
 
-  secondaryButton: {
-    minHeight: 54,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-    backgroundColor: 'rgba(255,255,255,0.04)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 14,
-  },
-
-  secondaryButtonText: {
-    textTransform: 'uppercase',
-    color: colors.white,
-    fontSize: 13,
-    lineHeight: 18,
-    fontFamily: 'Sora_700Bold',
-    textAlign: 'center',
-    alignSelf: 'stretch',
-    flexShrink: 1,
-  },
-
-  successBlock: {
-    gap: 10,
-    paddingBottom: 12,
-  },
-
-  successTitle: {
-    color: colors.white,
-    fontSize: 24,
-    lineHeight: 30,
-    fontFamily: 'Sora_700Bold',
-  },
-
-  successBody: {
-    color: colors.textSoft,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  successMeta: {
-    color: colors.textDim,
-    fontSize: 12,
-    lineHeight: 17,
-    fontFamily: 'Sora_600SemiBold',
-  },
 
   errorCard: {
     borderRadius: radius.md,

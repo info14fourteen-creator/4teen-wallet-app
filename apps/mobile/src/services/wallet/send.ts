@@ -462,10 +462,14 @@ export async function sendAssetTransfer(
   };
 }
 
+export function readSolidTransferReceipt(txId: string) {
+  return createTronWeb().trx.getTransactionInfo(txId);
+}
+
 export async function waitForTransferConfirmation(
   txId: string,
   signedTransaction?: unknown,
-  pollOptions?: { maxWaitMs?: number; requestTimeoutMs?: number; pollDelayMs?: number },
+  pollOptions?: { maxWaitMs?: number; requestTimeoutMs?: number; pollDelayMs?: number; requireContractSuccess?: boolean },
 ): Promise<SendAssetTransferResult> {
   const tronWeb = createTronWeb();
   const storedTransaction = signedTransaction as any;

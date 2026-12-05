@@ -17,7 +17,10 @@ function harness() {
   }).outputText;
   vm.runInNewContext(code, { module, exports: module.exports, require: name => {
     if (name === '../../privacy/async-storage') return storage;
-    if (name === './recorded-transfer') return { acknowledgeRecordedTransfer: async () => {} };
+    if (name === './recorded-transfer') return {
+      acknowledgeRecordedTransfer: async () => {},
+      getRecordedTransfer: async key => JSON.parse(values.get(`recorded-transfer:v1:${key}`) ?? 'null'),
+    };
     throw new Error(name);
   } });
   const ledger = { identity: 'old', approval: { wallet: 'wallet', purpose: 'send_transfer', operationId: 'old-id' },
@@ -49,4 +52,84 @@ test('a reserved rental or confirmed stage cannot be discarded as empty', async 
   assert.equal(await h.api.clearUnstartedOperationLedger('wallet', 'send_transfer', false), false);
   h.values.set(h.key, JSON.stringify({ ...h.ledger, stages: { execute: { txId: 'a'.repeat(64), feeSun: 20 } } }));
   assert.equal(await h.api.clearUnstartedOperationLedger('wallet', 'send_transfer', false), false);
+});
+
+test('BUY reconciles the original contract hash without authorizing another transaction', async () => {
+  const h = harness();
+  const hash = 'a'.repeat(64);
+  const purpose = 'direct_buy';
+  h.values.set(`operation-fee:v1:wallet:${purpose}`, JSON.stringify({ ...h.ledger, approval: { ...h.ledger.approval, purpose } }));
+  h.values.set(`recorded-transfer:v1:operation:wallet:${purpose}:execute`, JSON.stringify({ txId: hash }));
+  await assert.rejects(h.api.reconcileRecordedContract('wallet', purpose, async () => ({ id: hash, blockNumber: 42 })), /pending/i);
+  const txId = await h.api.reconcileRecordedContract('wallet', purpose, async tx => {
+    assert.equal(tx, hash);
+    return { id: tx, blockNumber: 42, receipt: { result: 'SUCCESS' }, fee: 8 };
+  });
+  assert.equal(txId, hash);
+  const stage = (await h.api.readOperationLedger('wallet', purpose)).stages.execute;
+  assert.equal(stage.txId, hash);
+  assert.equal(stage.feeSun, 8);
+});
+
+test('a paid Swap is renewed with the same order only if no contract stage has been signed', async () => {
+  const h = harness();
+  const purpose = 'swap';
+  const quote = { wallet: 'wallet', purpose, orderId: 'paid-order', amountSun: '100' };
+  const approval = { ...h.ledger.approval, purpose, quote, maxFeeSun: 102, paymentSun: 2 };
+  const key = `operation-fee:v1:wallet:${purpose}`;
+  const previous = JSON.stringify(['swap', 'wallet', 'usdt', '5', '3', { toTokenId: 'trx', id: 'old' }]);
+  const fresh = JSON.stringify(['swap', 'wallet', 'usdt', '5', '3', { toTokenId: 'trx', id: 'new' }]);
+  h.values.set(key, JSON.stringify({ ...h.ledger, approval, rentalReservedSun: 102, identity: previous }));
+  const nextApproval = { ...approval, operationId: 'fresh-review', maxFeeSun: 150,
+    reuseRentalFromOperationId: 'old-id' };
+  h.values.set('recorded-transfer:v1:operation:wallet:swap:swap', JSON.stringify({ txId: 'b'.repeat(64) }));
+  await assert.rejects(h.api.renewPaidSwapApproval({ wallet: 'wallet', approval: nextApproval, identity: fresh }), /reconciliation/i);
+  h.values.delete('recorded-transfer:v1:operation:wallet:swap:swap');
+  await assert.rejects(h.api.renewPaidSwapApproval({ wallet: 'wallet', approval: nextApproval,
+    identity: JSON.stringify(['swap', 'wallet', 'usdt', '500', '3', { toTokenId: 'trx' }]),
+  }), /reconciliation/i);
+  const renewed = await h.api.renewPaidSwapApproval({ wallet: 'wallet', approval: nextApproval, identity: fresh });
+  assert.equal(renewed.rentalReservedSun, 102);
+  assert.equal(renewed.approval.quote.orderId, 'paid-order');
+  assert.equal(renewed.identity, fresh);
+  assert.equal(renewed.intentId, 'old-id');
+  assert.equal(await h.api.isSupersededOperation(approval), true);
+  assert.equal(await h.api.isSupersededOperation(nextApproval), false);
+});
+
+test('late receipt cannot replace the next operation', async () => {
+  const h = harness();
+  const txId = 'a'.repeat(64);
+  const ledger = { ...h.ledger, stages: { execute: { txId, feeSun: 5 } } };
+  await h.api.writeOperationLedger(ledger);
+  let unblock;
+  let started;
+  const waiting = new Promise(resolve => { started = resolve; });
+  const check = h.api.reconcileRecordedContract('wallet', 'send_transfer', async () => {
+    await new Promise(resolve => { unblock = resolve; started(); });
+    return { id: txId, blockNumber: 9, receipt: { result: 'SUCCESS' } };
+  });
+  await waiting;
+  await h.api.finishOperationLedger('wallet', 'send_transfer', txId);
+  await h.api.writeOperationLedger({ ...h.ledger, approval: { ...h.ledger.approval, operationId: 'new-id' } });
+  unblock();
+  assert.equal(await check, null);
+  assert.equal((await h.api.readOperationLedger('wallet', 'send_transfer')).approval.operationId, 'new-id');
+});
+
+test('a saved allowance is reconciled as an intermediate stage, not a completed Swap', async () => {
+  const h = harness();
+  const quote = { orderId: 'paid-order' };
+  const purpose = 'swap';
+  const txId = 'a'.repeat(64);
+  await h.api.writeOperationLedger({ ...h.ledger, rentalReservedSun: 100,
+    approval: { ...h.ledger.approval, purpose, quote } });
+  h.values.set('recorded-transfer:v1:operation:wallet:swap:approval', JSON.stringify({ txId }));
+  assert.equal(await h.api.readRenewablePaidSwap('wallet'), null);
+  assert.equal(await h.api.reconcileRecordedContract('wallet', purpose, async () => assert.fail()), null);
+  await h.api.reconcileRecordedContract('wallet', purpose, async () => ({
+    id: txId, blockNumber: 42, fee: 3, receipt: { result: 'SUCCESS' },
+  }), { stage: 'approval' });
+  assert.equal((await h.api.readRenewablePaidSwap('wallet')).stages.approval.feeSun, 3);
+  await assert.rejects(h.api.finishOperationLedger('wallet', purpose), /not confirmed/i);
 });

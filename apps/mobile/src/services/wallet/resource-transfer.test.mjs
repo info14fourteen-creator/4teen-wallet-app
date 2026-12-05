@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import * as confirmationPoll from './confirmation-poll.ts';
 
 function scenario({ shortage = true, quote = true, delivered = true, native = false, balance = '10000000', approvedFeeSun, allowBurnFallback = false, pending = null } = {}) {
   const events = [];
@@ -14,7 +15,8 @@ function scenario({ shortage = true, quote = true, delivered = true, native = fa
   });
   const deps = {
     './transfer-fee': { calculateTransferFeeSun: (_burn, quote, paymentBurn) => Number(quote.amountSun) + paymentBurn },
-    './recorded-transfer': { runRecordedTransfer: async input => {
+    './confirmation-poll': confirmationPoll,
+    './recorded-transfer': { getRecordedTransfer: async () => null, runRecordedTransfer: async input => {
       await input.send(async () => events.push('persist-final'));
       return input.confirm('final-hash');
     } },

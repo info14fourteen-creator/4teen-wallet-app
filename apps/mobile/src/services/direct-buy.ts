@@ -20,6 +20,9 @@ import { formatDisplayCurrency } from '../ui/currency-format';
 import { getCachedLanguage, getLanguageLocaleTag, translateNow } from '../i18n';
 import { executeContractOperation } from './wallet/contract-operation';
 import type { OperationFeeApproval } from './wallet/operation-fee';
+import { reconcileRecordedContract } from './wallet/operation-ledger';
+import { waitForTransferConfirmation } from './wallet/send';
+import type { TransactionReceipt } from './wallet/confirmation-poll';
 
 const SUN = 1_000_000;
 const DEFAULT_DECIMALS = 6;
@@ -692,6 +695,20 @@ export async function loadDirectBuyContext(
     airdropSharePercent: 3,
     lockDurationSeconds: DEFAULT_LOCK_DURATION,
   };
+}
+
+export function confirmRecordedDirectBuy(wallet: string, intent: { amountTrx: string | number; contractAddress?: string }) {
+  return reconcileRecordedContract(wallet, 'direct_buy', async txId => {
+    const { receipt } = await waitForTransferConfirmation(txId, undefined, {
+      maxWaitMs: 12_000,
+      requireContractSuccess: true,
+    });
+    return receipt as TransactionReceipt;
+  }, {
+    matchesIntent: identity => identity === JSON.stringify(['buy',
+      String(intent.contractAddress || DEFAULT_DIRECT_BUY_CONTRACT).trim(), toSun(parseDirectBuyAmount(String(intent.amountTrx))),
+    ]),
+  });
 }
 
 export async function executeDirectBuy(input: {

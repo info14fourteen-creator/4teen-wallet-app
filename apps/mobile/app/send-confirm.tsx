@@ -17,6 +17,9 @@ import { Image } from 'expo-image';
 
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
+import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useOperationNotice } from '../src/ui/use-operation-notice';
+import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import { useNavigationInsets } from '../src/ui/navigation';
@@ -69,6 +72,7 @@ function resolveParam(value: string | string[] | undefined) {
 export default function SendConfirmScreen() {
   const router = useRouter();
   const notice = useNotice();
+  const confirmedNotice = useOperationNotice();
   const { t } = useI18n();
   const { setChromeHidden, triggerWalletDataRefresh } = useWalletSession();
   const navInsets = useNavigationInsets({ topExtra: 14 });
@@ -235,6 +239,7 @@ export default function SendConfirmScreen() {
       ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
       : t('Calculating...');
   const approvalProcessing = !passcodeOpen && (sending || energyRenting);
+  const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
   useEffect(() => {
     let cancelled = false;
@@ -365,27 +370,27 @@ export default function SendConfirmScreen() {
       });
       clearWalletRuntimeCaches(estimate.wallet.address);
       triggerWalletDataRefresh();
-      await completeEnergyRental('send_transfer', estimate.wallet.address);
+      await completeEnergyRental('send_transfer', estimate.wallet.address, result.txId);
       await acknowledgeRecordedTransfer(`send:${estimate.wallet.address}`, result.txId);
       completed = true;
-      notice.showSuccessNotice(
+      preserveNoticeOnExitRef.current = true;
+      confirmedNotice(
         t('{{token}} sent. It will appear in history shortly.', {
           token: estimate.token.symbol,
         }),
-        2800
+        '/wallet'
       );
-      preserveNoticeOnExitRef.current = true;
-
-      router.replace('/wallet');
     } catch (error) {
       console.warn(error);
+      if (error instanceof RentalDeliveryPendingError) {
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return;
+      }
       if (error instanceof ConfirmationPendingError) {
         setPasscodeOpen(false);
-        notice.showNeutralNotice(
-          t('Transfer submitted. Confirmation is pending; check history before sending again.'),
-          6000
-        );
         preserveNoticeOnExitRef.current = true;
+        notice.showNoticeOnRoute('/wallet', { type: 'neutral',
+          message: t('Transfer submitted. Confirmation is pending; check history before sending again.'), duration: 5000 });
         router.replace('/wallet');
         return;
       }
@@ -399,7 +404,7 @@ export default function SendConfirmScreen() {
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
-  }, [operationFee.approved, contactName, energyQuote, estimate, notice, router, t, triggerWalletDataRefresh]);
+  }, [operationFee.approved, confirmedNotice, contactName, energyQuote, estimate, notice, router, t, triggerWalletDataRefresh]);
 
   const handlePasscodeSubmit = useCallback(async () => {
     if ((sending || energyRenting) || passcodeDigits.length !== 6) return;
@@ -539,7 +544,7 @@ export default function SendConfirmScreen() {
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
       <View style={styles.screen}>
         <ScreenLoadingOverlay
-          visible={refreshing || approvalProcessing}
+          visible={refreshing || briefApprovalOverlay}
           title={
             refreshing
               ? t('Refreshing confirmation')
@@ -673,8 +678,10 @@ export default function SendConfirmScreen() {
               <TouchableOpacity
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
-                onPress={handleReject}
-                disabled={sending}
+                onPress={() => {
+                  if (sending || energyRenting) { preserveNoticeOnExitRef.current = true; router.replace('/wallet'); }
+                  else void handleReject();
+                }}
               >
                 <Text
                   style={styles.secondaryButtonText}
@@ -682,7 +689,7 @@ export default function SendConfirmScreen() {
                   adjustsFontSizeToFit
                   minimumFontScale={0.8}
                 >
-                  {t('REJECT')}
+                  {sending || energyRenting ? t('Continue in background').toUpperCase() : t('REJECT')}
                 </Text>
               </TouchableOpacity>
             </>

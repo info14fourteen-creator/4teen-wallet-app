@@ -18,6 +18,10 @@ import { Image } from 'expo-image';
 
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
+import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useOperationNotice } from '../src/ui/use-operation-notice';
+import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
+import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import { useI18n } from '../src/i18n';
@@ -58,6 +62,7 @@ function shortAddress(address: string) {
 export default function LiquidityConfirmScreen() {
   const router = useRouter();
   const notice = useNotice();
+  const confirmedNotice = useOperationNotice();
   const { t } = useI18n();
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const contentBottomInset = useBottomInset();
@@ -105,6 +110,7 @@ export default function LiquidityConfirmScreen() {
     review.trxCoverage.trxBalanceSun) : 0;
   const hasTrxForBurn = Boolean(operationFee.plan && !missingTrxSun);
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
+  const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
   const isApproveDisabled = !operationFee.plan || submitting || !review || !hasTrxForBurn;
 
   useEffect(() => {
@@ -283,20 +289,20 @@ export default function LiquidityConfirmScreen() {
         feeApproval: operationFee.approved.current ?? undefined,
         feeLimitSun: review.resources.recommendedFeeLimitSun,
       });
-      await completeEnergyRental('liquidity_execute', review.wallet.address);
+      await completeEnergyRental('liquidity_execute', review.wallet.address, receipt.txId).catch(console.warn);
 
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
       setPasscodeDigits('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
-      notice.showSuccessNotice(
-        t('Liquidity trigger sent: {{tx}}', { tx: shortLiquidityTx(receipt.txId) }),
-        3000
-      );
-      router.replace('/liquidity-controller');
+      confirmedNotice(t('Liquidity trigger sent: {{tx}}', { tx: shortLiquidityTx(receipt.txId) }), '/liquidity-controller');
     } catch (error) {
       console.warn(error);
+      if (error instanceof ConfirmationPendingError || error instanceof RentalDeliveryPendingError) {
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return;
+      }
       notice.showErrorNotice(
         error instanceof Error ? error.message : t('Liquidity execution failed.'),
         3200
@@ -306,7 +312,7 @@ export default function LiquidityConfirmScreen() {
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
-  }, [operationFee.approved, notice, review, router, submitting, triggerWalletDataRefresh, t]);
+  }, [operationFee.approved, confirmedNotice, notice, review, submitting, triggerWalletDataRefresh, t]);
 
   const handlePasscodeSubmit = useCallback(async () => {
     if (submitting || energyRenting || passcodeDigits.length !== 6) return;
@@ -461,7 +467,7 @@ export default function LiquidityConfirmScreen() {
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
       <View style={styles.screen}>
         <ScreenLoadingOverlay
-          visible={refreshing || approvalProcessing}
+          visible={refreshing || briefApprovalOverlay}
           title={
             refreshing
               ? t('Refreshing confirmation')
@@ -606,8 +612,10 @@ export default function LiquidityConfirmScreen() {
               <TouchableOpacity
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
-                onPress={handleReject}
-                disabled={submitting}
+                onPress={() => {
+                  if (submitting || energyRenting) { preserveNoticeOnExitRef.current = true; router.replace('/liquidity-controller'); }
+                  else void handleReject();
+                }}
               >
                 <Text
                   style={styles.secondaryButtonText}
@@ -615,7 +623,7 @@ export default function LiquidityConfirmScreen() {
                   adjustsFontSizeToFit
                   minimumFontScale={0.8}
                 >
-                  {t('REJECT')}
+                  {submitting || energyRenting ? t('Continue in background').toUpperCase() : t('REJECT')}
                 </Text>
               </TouchableOpacity>
             </>

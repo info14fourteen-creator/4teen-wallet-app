@@ -60,6 +60,8 @@ type NoticeContextValue = {
   showSuccessNotice: (message: string, duration?: number) => void;
   showErrorNotice: (message: string, duration?: number) => void;
   showNeutralNotice: (message: string, duration?: number) => void;
+  showNoticeOnRoute: (pathname: string, options: NoticeOptions) => void;
+  onRouteChange: (pathname: string) => void;
   showUpdateNotice: (message: string, duration?: number) => void;
   showStickyNotice: (message: string, type?: NoticeType) => void;
   showAckNotice: (message: string, actions: NoticeAction[], type?: NoticeType) => void;
@@ -133,6 +135,8 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const animatedNoticeIdRef = useRef<number | null>(null);
   const recentNoticeKeysRef = useRef<Map<string, number>>(new Map());
+  const routeNotice = useRef<{ pathname: string; options: NoticeOptions } | null>(null);
+  const noticeRevision = useRef(0);
 
   const opacity = useRef(new Animated.Value(0)).current;
   const translateY = useRef(new Animated.Value(-10)).current;
@@ -193,10 +197,12 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   }, [opacity, translateY]);
 
   const hideNotice = useCallback(() => {
+    const revision = ++noticeRevision.current;
     clearHideTimer();
     stopBorderProgress();
 
     animateOut(() => {
+      if (revision !== noticeRevision.current) return;
       animatedNoticeIdRef.current = null;
       setNotice(null);
       setBoxSize({ width: 0, height: 0 });
@@ -219,6 +225,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     if (lastSeenAt && now - lastSeenAt < NOTICE_DEDUPE_WINDOW_MS) {
       return;
     }
+    noticeRevision.current += 1;
 
     clearHideTimer();
     stopBorderProgress();
@@ -273,6 +280,17 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
       return prepared;
     });
   }, [clearHideTimer, opacity, stopBorderProgress, translateY]);
+
+  const showNoticeOnRoute = useCallback((pathname: string, options: NoticeOptions) => {
+    routeNotice.current = { pathname, options };
+  }, []);
+
+  const onRouteChange = useCallback((pathname: string) => {
+    const queued = routeNotice.current;
+    routeNotice.current = null;
+    if (queued?.pathname === pathname) showNotice(queued.options);
+    else hideNotice();
+  }, [hideNotice, showNotice]);
 
   const borderPerimeter = useMemo(
     () => getRoundedRectPerimeter(boxSize.width, boxSize.height, NOTICE_RADIUS),
@@ -353,6 +371,8 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<NoticeContextValue>(() => ({
     showNotice,
     hideNotice,
+    showNoticeOnRoute,
+    onRouteChange,
     showSuccessNotice: (message, duration = 5000) =>
       showNotice({ type: 'success', message, duration, dismissMode: 'auto' }),
     showErrorNotice: (message, duration = 5000) =>
@@ -365,7 +385,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
       showNotice({ type, message, dismissMode: 'sticky' }),
     showAckNotice: (message, actions, type = 'neutral') =>
       showNotice({ type, message, dismissMode: 'ack', actions }),
-  }), [hideNotice, showNotice]);
+  }), [hideNotice, onRouteChange, showNotice, showNoticeOnRoute]);
 
   const borderGlowColor =
     notice?.type === 'success'

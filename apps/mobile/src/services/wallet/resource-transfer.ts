@@ -1,4 +1,5 @@
-import { runRecordedTransfer } from './recorded-transfer';
+import { getRecordedTransfer, runRecordedTransfer } from './recorded-transfer';
+import { ConfirmationPendingError, TransactionFailedError } from './confirmation-poll';
 import { calculateTransferFeeSun } from './transfer-fee';
 import { estimateAssetTransfer, sendAssetTransfer, waitForTransferConfirmation, type SendAssetTransferInput, type SendAssetTransferEstimate } from './send';
 import { clearWalletRuntimeCaches, TRX_TOKEN_ID } from '../tron/api';
@@ -12,9 +13,11 @@ export function sendWithResources(input: SendAssetTransferInput & {
   allowBurnFallback?: boolean;
   onProgress?: (progress: EnergyResaleProgress) => void;
 }) {
+  const key = `send:${input.wallet}`;
+  const identity = JSON.stringify([input.wallet, input.tokenId, input.toAddress, input.amount]);
   return runRecordedTransfer({
-    key: `send:${input.wallet}`,
-    identity: JSON.stringify([input.wallet, input.tokenId, input.toAddress, input.amount]),
+    key,
+    identity,
     context: input.review,
     send: async beforeBroadcast => {
       clearWalletRuntimeCaches(input.wallet);
@@ -79,6 +82,13 @@ export function sendWithResources(input: SendAssetTransferInput & {
       }
       return sendAssetTransfer({ ...input, expectedWalletAddress: input.wallet, requireResources: true, beforeBroadcast });
     },
-    confirm: waitForTransferConfirmation,
+    confirm: (hash, transaction) => waitForTransferConfirmation(hash, transaction, {
+      requireContractSuccess: input.tokenId !== TRX_TOKEN_ID,
+    }),
+  }).catch(async error => {
+    if (error instanceof TransactionFailedError || error instanceof ConfirmationPendingError) throw error;
+    const saved = await getRecordedTransfer(key);
+    if (saved?.identity === identity) throw new ConfirmationPendingError(saved.txId);
+    throw error;
   });
 }

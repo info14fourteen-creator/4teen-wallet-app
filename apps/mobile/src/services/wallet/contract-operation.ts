@@ -1,14 +1,13 @@
 import type { TronWeb } from 'tronweb';
-import { rentEnergyForPurpose, getPendingEnergyRentalQuote } from '../energy-resale';
-import { runRecordedTransfer } from './recorded-transfer';
+import { rentEnergyForPurpose, getPendingEnergyRentalQuote, verifyDeliveredRental } from '../energy-resale';
+import { getRecordedTransfer, runRecordedTransfer } from './recorded-transfer';
 import { waitForTransferConfirmation } from './send';
 import { getResourceUnitPricing, estimateSignedTransactionBandwidth } from './resources';
 import { remainingOperationFee, type OperationFeeApproval } from './operation-fee';
-import { clearUnstartedOperationLedger, readCompletedOperation, readOperationLedger, writeOperationLedger } from './operation-ledger';
+import { clearUnstartedOperationLedger, isExecutingContract, isSupersededOperation, readCompletedOperation, readOperationLedger, renewPaidSwapApproval, setExecutingContract, writeOperationLedger } from './operation-ledger';
 import { MAX_SWAP_BANDWIDTH, simulateSwapCall } from '../swap/universal-route';
 import { bandwidthCost, readSimulatedEnergy, simulateContractEnergy } from './tron-fee';
-
-const active = new Set<string>();
+import { ConfirmationPendingError, TransactionFailedError } from './confirmation-poll';
 
 export async function executeContractOperation(input: {
   tronWeb: TronWeb; privateKey: string; wallet: string;
@@ -16,17 +15,29 @@ export async function executeContractOperation(input: {
   contractAddress: string; functionSelector: string;
   parameters?: { type: string; value: unknown }[]; callValue?: number;
   beforeBroadcast?: (txId: string, signedTransaction?: unknown) => Promise<void>;
+  beforeRentalPayment?: () => void;
+  beforeContractSign?: () => void;
 }) {
   const approval = input.approval;
   if (!approval || approval.wallet !== input.wallet) throw new Error('Confirm the transaction fee before sending.');
-  if (active.has(input.wallet)) throw new Error('Another operation is still processing.');
-  active.add(input.wallet);
+  if (isExecutingContract(input.wallet)) throw new Error('Another operation is still processing.');
+  setExecutingContract(input.wallet, true);
   try {
+    if (await isSupersededOperation(approval)) throw new Error('This quote was replaced. Reopen the operation.');
     let ledger = await readCompletedOperation(approval) ?? await readOperationLedger(input.wallet, approval.purpose);
-    if (ledger && ledger.identity !== input.identity) throw new Error('Previous operation requires reconciliation.');
+    if (approval.reuseRentalFromOperationId && ledger?.approval.operationId !== approval.operationId) {
+      input.beforeContractSign?.();
+      if (!approval.quote) throw new Error('Previous rental requires reconciliation.');
+      await verifyDeliveredRental(approval.quote);
+      ledger = await renewPaidSwapApproval({ wallet: input.wallet, approval, identity: input.identity });
+    }
+    if (ledger && (ledger.identity !== input.identity ||
+        (approval.purpose === 'swap' && ledger.approval.operationId !== approval.operationId))) {
+      throw new Error('Previous operation requires reconciliation.');
+    }
     if (!ledger) {
       remainingOperationFee(approval.maxFeeSun, [approval.feeSun]);
-      ledger = { identity: input.identity, approval, rentalReservedSun: 0, stages: {} };
+      ledger = { identity: input.identity, intentId: approval.operationId, approval, rentalReservedSun: 0, stages: {} };
       await writeOperationLedger(ledger);
     }
     const saved = ledger;
@@ -35,13 +46,18 @@ export async function executeContractOperation(input: {
     const confirmed = saved.stages[stage];
     if (confirmed) {
       // Stage receipts outlive individual journals during interrupted cleanup.
-      await waitForTransferConfirmation(confirmed.txId);
+      await waitForTransferConfirmation(confirmed.txId, undefined, {
+        requireContractSuccess: true,
+      });
       await input.beforeBroadcast?.(confirmed.txId);
       return confirmed.txId;
     }
     const key = `operation:${input.wallet}:${plan.purpose}:${stage}`;
+    const stableIdentity = JSON.stringify([saved.intentId ?? input.identity, stage, input.contractAddress, input.functionSelector]);
+    const legacyIdentity = JSON.stringify([input.identity, stage, input.contractAddress, input.functionSelector]);
+    const recorded = await getRecordedTransfer(key);
     const result = await runRecordedTransfer({
-      key, identity: JSON.stringify([input.identity, stage, input.contractAddress, input.functionSelector]),
+      key, identity: recorded?.identity === legacyIdentity ? legacyIdentity : stableIdentity,
       context: plan,
       send: async beforeBroadcast => {
         const pricing = await getResourceUnitPricing(input.tronWeb);
@@ -54,12 +70,13 @@ export async function executeContractOperation(input: {
           ? Number(plan.quote.amountSun) + plan.paymentSun : 0);
         if (!Number.isSafeInteger(balance) || balance < required) throw new Error('Insufficient balance for the approved transaction budget.');
         const options = { callValue: input.callValue || 0, feeLimit: maximum };
-        const energy = plan.purpose === 'swap'
+        const simulateEnergy = async () => plan.purpose === 'swap'
           ? readSimulatedEnergy(await simulateSwapCall(input.tronWeb, input.wallet, {
             contractAddress: input.contractAddress, functionSelector: input.functionSelector,
             callValue: options.callValue, parameters,
           }))
-          : await simulateContractEnergy({ ...input, ownerAddress: input.wallet, parameters, callValue: options.callValue });
+          : simulateContractEnergy({ ...input, ownerAddress: input.wallet, parameters, callValue: options.callValue });
+        let energy = await simulateEnergy();
         // Reserve a full byte budget even if the account currently has free Bandwidth.
         const bandwidthBudget = plan.purpose === 'swap' ? MAX_SWAP_BANDWIDTH : 2000;
         const bandwidthReserveSun = Math.ceil(bandwidthBudget * pricing.bandwidthSun);
@@ -67,6 +84,7 @@ export async function executeContractOperation(input: {
         const pending = await getPendingEnergyRentalQuote(plan.purpose, input.wallet);
         if (pending && pending.orderId !== plan.quote?.orderId) throw new Error('Previous rental requires reconciliation.');
         if (!saved.rentalReservedSun && plan.quote && !Object.keys(saved.stages).length) {
+          (input.beforeRentalPayment ?? input.beforeContractSign)?.();
           const rentalCost = Number(plan.quote.amountSun) + plan.paymentSun;
           if (rentalCost + executionCapacitySun > maximum) {
             throw new Error('Approved rental exceeds the transaction budget. Refresh before sending.');
@@ -75,10 +93,13 @@ export async function executeContractOperation(input: {
           saved.rentalReservedSun = rentalCost;
           await writeOperationLedger(saved);
         }
-        if (saved.rentalReservedSun && plan.quote && !Object.keys(saved.stages).length) {
+        if (saved.rentalReservedSun && plan.quote && !Object.keys(saved.stages).length && !plan.reuseRentalFromOperationId) {
           // Unknown purchase/delivery outcomes stop here; never silently pay and burn.
           await rentEnergyForPurpose({ purpose: plan.purpose, wallet: input.wallet, quote: plan.quote,
             maxPaymentNetworkFeeSun: plan.paymentSun });
+          // A long delivery can change contract state, dynamic Energy or swap
+          // output. Re-simulate the same calldata and approved minimum before signing.
+          energy = await simulateEnergy();
         }
         const resources = await input.tronWeb.trx.getAccountResources(input.wallet);
         const availableEnergy = Math.max(0, Number(resources.EnergyLimit || 0) - Number(resources.EnergyUsed || 0));
@@ -111,6 +132,7 @@ export async function executeContractOperation(input: {
         const cash = saved.rentalReservedSun ? Number(await input.tronWeb.trx.getBalance(input.wallet)) : balance;
         if (!Number.isSafeInteger(cash) || cash < (input.callValue || 0) + expectedBurn)
           throw new Error('Insufficient balance for the estimated network cost.');
+        input.beforeContractSign?.();
         const signed = await input.tronWeb.trx.sign(built.transaction, input.privateKey);
         if (estimateSignedTransactionBandwidth(built.transaction, signed) !== expectedBandwidth)
           throw new Error('Signed transaction Bandwidth differs from the estimate.');
@@ -121,7 +143,17 @@ export async function executeContractOperation(input: {
         if (!receipt.result) throw new Error('Transaction broadcast requires reconciliation.');
         return { txId: signed.txID };
       },
-      confirm: waitForTransferConfirmation,
+      confirm: (txId, transaction) => waitForTransferConfirmation(txId, transaction, {
+        maxWaitMs: plan.purpose === 'direct_buy' ? 5000 : undefined,
+        requireContractSuccess: true,
+      }),
+    }).catch(async error => {
+      if (error instanceof TransactionFailedError || error instanceof ConfirmationPendingError) throw error;
+      const savedTransfer = await getRecordedTransfer(key);
+      if (savedTransfer?.identity === stableIdentity || savedTransfer?.identity === legacyIdentity) {
+        throw new ConfirmationPendingError(savedTransfer.txId);
+      }
+      throw error;
     });
     const feeSun = Number((result.receipt as { fee?: number })?.fee || 0);
     saved.stages[stage] = { txId: result.txId, feeSun };
@@ -131,12 +163,12 @@ export async function executeContractOperation(input: {
     await input.beforeBroadcast?.(result.txId);
     return result.txId;
   } finally {
+    setExecutingContract(input.wallet, false);
     try {
       const pending = await getPendingEnergyRentalQuote(approval.purpose, input.wallet);
       await clearUnstartedOperationLedger(input.wallet, approval.purpose, Boolean(pending));
     } catch {
       // If reconciliation state cannot be read, retain the journal and fail closed.
     }
-    active.delete(input.wallet);
   }
 }

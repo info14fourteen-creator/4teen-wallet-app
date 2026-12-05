@@ -1,8 +1,9 @@
 import storage from '../../privacy/async-storage';
-import { acknowledgeRecordedTransfer } from './recorded-transfer';
+import { acknowledgeRecordedTransfer, getRecordedTransfer } from './recorded-transfer';
 import type { OperationFeeApproval } from './operation-fee';
 
 export type OperationLedger = {
+  intentId?: string;
   identity: string;
   approval: OperationFeeApproval;
   rentalReservedSun: number;
@@ -10,6 +11,23 @@ export type OperationLedger = {
 };
 const key = (wallet: string, purpose: string) => `operation-fee:v1:${wallet}:${purpose}`;
 const completedKey = (approval: OperationFeeApproval) => `operation-completed:v1:${approval.wallet}:${approval.purpose}:${approval.operationId}`;
+const supersededKey = (approval: OperationFeeApproval) => `operation-superseded:v1:${approval.wallet}:${approval.purpose}:${approval.operationId}`;
+const writes = new Map<string, Promise<unknown>>();
+const executing = new Set<string>();
+export const isExecutingContract = (wallet: string) => executing.has(wallet);
+export function setExecutingContract(wallet: string, active: boolean) {
+  if (active) executing.add(wallet); else executing.delete(wallet);
+}
+function serialize<T>(wallet: string, purpose: string, action: () => Promise<T>): Promise<T> {
+  const id = key(wallet, purpose);
+  const promise = (writes.get(id) ?? Promise.resolve()).catch(() => {}).then(action);
+  writes.set(id, promise);
+  void promise.finally(() => { if (writes.get(id) === promise) writes.delete(id); }).catch(() => {});
+  return promise;
+}
+export async function isSupersededOperation(approval: OperationFeeApproval) {
+  return Boolean(approval.operationId && await storage.getItem(supersededKey(approval)) !== null);
+}
 export async function readCompletedOperation(approval: OperationFeeApproval): Promise<OperationLedger | null> {
   if (!approval.operationId) return null;
   const raw = await storage.getItem(completedKey(approval));
@@ -32,6 +50,8 @@ export async function readOperationLedger(wallet: string, purpose: string): Prom
 // A preflight can leave a journal before any rental payment or transaction is signed.
 // Only that empty state may be discarded; every other state needs reconciliation.
 export async function clearUnstartedOperationLedger(wallet: string, purpose: string, hasPendingRental: boolean): Promise<boolean> {
+  return serialize(wallet, purpose, async () => {
+  if (isExecutingContract(wallet)) return false;
   const ledger = await readOperationLedger(wallet, purpose);
   if (!ledger || hasPendingRental || ledger.rentalReservedSun !== 0 || Object.keys(ledger.stages).length) return false;
   if (ledger.approval.operationId && await storage.getItem(completedKey(ledger.approval)) !== null) return false;
@@ -40,17 +60,115 @@ export async function clearUnstartedOperationLedger(wallet: string, purpose: str
   }
   await storage.removeItem(key(wallet, purpose));
   return true;
+  });
 }
-export function writeOperationLedger(value: OperationLedger) {
+function write(value: OperationLedger) {
   return storage.setItem(key(value.approval.wallet, value.approval.purpose), JSON.stringify(value));
 }
-export async function finishOperationLedger(wallet: string, purpose: string) {
+export function writeOperationLedger(value: OperationLedger) {
+  return serialize(value.approval.wallet, value.approval.purpose, () => write(value));
+}
+
+type ContractReceipt = { id?: string; blockNumber?: number; fee?: number; result?: string; receipt?: { result?: string } };
+type ContractPurpose = OperationFeeApproval['purpose'];
+
+export async function reconcileRecordedContract(
+  wallet: string, purpose: ContractPurpose, readReceipt: (txId: string) => Promise<ContractReceipt>,
+  options?: { stage?: 'approval'; matchesIntent?: (identity: string) => boolean },
+) {
   const ledger = await readOperationLedger(wallet, purpose);
-  if (!ledger) return;
-  if (!Object.keys(ledger.stages).length) throw new Error('Operation is not confirmed');
-  if (ledger.approval.operationId) await storage.setItem(completedKey(ledger.approval), JSON.stringify(ledger));
-  for (const [stage, result] of Object.entries(ledger.stages)) {
-    await acknowledgeRecordedTransfer(`operation:${wallet}:${purpose}:${stage}`, result.txId);
+  if (!ledger || (options?.matchesIntent && !options.matchesIntent(ledger.identity))) return null;
+  const stage = options?.stage ?? (purpose === 'swap' ? 'swap' : 'execute');
+  const transferKey = `operation:${wallet}:${purpose}:${stage}`;
+  const saved = await getRecordedTransfer(transferKey);
+  const txId = ledger.stages[stage]?.txId ?? saved?.txId;
+  if (!txId) return null;
+  if (!/^[a-f0-9]{64}$/i.test(txId) || (saved && saved.txId !== txId)) throw new Error('Stored operation requires reconciliation');
+  const receipt = await readReceipt(txId);
+  if (receipt.id !== txId || !Number.isSafeInteger(receipt.blockNumber)) {
+    throw new Error('Transaction confirmation is pending.');
   }
-  await storage.removeItem(key(wallet, purpose));
+  const result = receipt.receipt?.result;
+  if (receipt.result === 'FAILED' || (result && result !== 'SUCCESS')) {
+    throw new Error(`Transaction failed: ${result || receipt.result}`);
+  }
+  if (result !== 'SUCCESS') throw new Error('Transaction confirmation is pending.');
+  const feeSun = Number(receipt.fee ?? 0);
+  if (!Number.isSafeInteger(feeSun) || feeSun < 0) throw new Error('Stored operation requires reconciliation');
+  return serialize(wallet, purpose, async () => {
+    const current = await readOperationLedger(wallet, purpose);
+    if (!current || isExecutingContract(wallet) || current.approval.operationId !== ledger.approval.operationId ||
+        current.identity !== ledger.identity ||
+        (current.stages[stage]?.txId ?? (await getRecordedTransfer(transferKey))?.txId) !== txId) return null;
+    await write({ ...current, stages: { ...current.stages, [stage]: { txId, feeSun } } });
+    return txId;
+  });
+}
+
+export async function readRenewablePaidSwap(wallet: string) {
+  const ledger = await readOperationLedger(wallet, 'swap');
+  if (!ledger?.approval.operationId || !ledger.approval.quote?.orderId ||
+      ledger.rentalReservedSun <= 0 || ledger.stages.swap ||
+      await readCompletedOperation(ledger.approval) ||
+      await getRecordedTransfer(`operation:${wallet}:swap:swap`)) return null;
+  const recordedApproval = await getRecordedTransfer(`operation:${wallet}:swap:approval`);
+  if (recordedApproval && ledger.stages.approval?.txId !== recordedApproval.txId) return null;
+  return ledger;
+}
+
+export function matchesPaidSwapIntent(identity: string, intent: {
+  wallet: string; source: string; targetTokenId: string; amount: string; slippage: string;
+}) {
+  try {
+    const value = JSON.parse(identity);
+    return Array.isArray(value) && value[0] === 'swap' && value[1] === intent.wallet &&
+      value[2] === intent.source && value[3] === intent.amount && value[4] === intent.slippage &&
+      value[5]?.toTokenId === intent.targetTokenId;
+  } catch { return false; }
+}
+
+export async function renewPaidSwapApproval(input: { wallet: string; approval: OperationFeeApproval; identity: string }) {
+  const { approval, wallet } = input;
+  return serialize(wallet, 'swap', async () => {
+  const previous = await readRenewablePaidSwap(wallet);
+  let replacement;
+  try { replacement = JSON.parse(input.identity); } catch { throw new Error('Previous operation requires reconciliation.'); }
+  if (!previous || approval.purpose !== 'swap' || approval.wallet !== wallet ||
+      !matchesPaidSwapIntent(previous.identity, {
+        wallet, source: replacement?.[2], amount: replacement?.[3], slippage: replacement?.[4],
+        targetTokenId: replacement?.[5]?.toTokenId,
+      }) ||
+      !approval.reuseRentalFromOperationId || !approval.operationId ||
+      approval.reuseRentalFromOperationId !== previous.approval.operationId ||
+      !approval.quote || !previous.approval.quote ||
+      approval.quote.orderId !== previous.approval.quote.orderId ||
+      approval.quote.amountSun !== previous.approval.quote.amountSun ||
+      approval.quote.paymentAddress !== previous.approval.quote.paymentAddress ||
+      approval.paymentSun !== previous.approval.paymentSun ||
+      approval.maxFeeSun < previous.rentalReservedSun) {
+    throw new Error('Previous operation requires reconciliation.');
+  }
+  const renewed = { ...previous, intentId: previous.intentId ?? previous.approval.operationId, approval, identity: input.identity };
+  // Tombstone first: interruption between these writes must not allow the superseded quote to execute.
+  await storage.setItem(supersededKey(previous.approval), renewed.intentId!);
+  await write(renewed);
+  return renewed;
+  });
+}
+export async function finishOperationLedger(wallet: string, purpose: string, expectedTxId?: string, onFinish?: () => Promise<void>) {
+  return serialize(wallet, purpose, async () => {
+    if (isExecutingContract(wallet)) return false;
+    const ledger = await readOperationLedger(wallet, purpose);
+    if (!ledger) return false;
+    const final = ledger.stages[purpose === 'swap' ? 'swap' : 'execute'];
+    if (!final) throw new Error('Operation is not confirmed');
+    if (expectedTxId && final.txId !== expectedTxId) return false;
+    if (ledger.approval.operationId) await storage.setItem(completedKey(ledger.approval), JSON.stringify(ledger));
+    for (const [stage, result] of Object.entries(ledger.stages)) {
+      await acknowledgeRecordedTransfer(`operation:${wallet}:${purpose}:${stage}`, result.txId);
+    }
+    await onFinish?.();
+    await storage.removeItem(key(wallet, purpose));
+    return true;
+  });
 }

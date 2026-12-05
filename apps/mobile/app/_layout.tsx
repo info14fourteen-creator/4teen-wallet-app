@@ -15,6 +15,7 @@ import { Buffer } from 'buffer';
 import process from 'process';
 
 import { NoticeProvider, useNotice } from '../src/notice/notice-provider';
+import { useOperationReceiptMonitor } from '../src/notice/use-operation-receipt-monitor';
 import { I18nProvider } from '../src/i18n';
 import { useWalletSession, WalletSessionProvider } from '../src/wallet/wallet-session';
 import { SearchProvider } from '../src/search/search-provider';
@@ -87,6 +88,7 @@ function LayoutContent() {
   const [resumeShieldVisible, setResumeShieldVisible] = useState(false);
   const [appRecoveryVisible, setAppRecoveryVisible] = useState(false);
   const [boundaryResetKey, setBoundaryResetKey] = useState(0);
+  useOperationReceiptMonitor(hasWallet && !resumeShieldVisible && !appRecoveryVisible, pathname);
   const showSharedNavigation = shouldRenderSharedNavigation(pathname, rootSegment, { hasWallet });
   const backgroundedAtRef = useRef<number | null>(null);
   const protectedAppRef = useRef(false);
@@ -154,7 +156,7 @@ function LayoutContent() {
 
   useEffect(() => {
     setMenuOpen(false);
-    notice.hideNotice();
+    notice.onRouteChange(pathname);
   }, [notice, pathname]);
 
   useEffect(() => {

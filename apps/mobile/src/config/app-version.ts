@@ -7,8 +7,8 @@ export const APP_VERSION = {
 };
 
 export const APP_BUILD = {
-  buildNumber: '202612060226',
-  generatedAtIso: '2026-12-05T21:26:52Z',
+  buildNumber: '202612060315',
+  generatedAtIso: '2026-12-05T22:15:12.301Z',
 };
 
 export function getVersionLabel() {

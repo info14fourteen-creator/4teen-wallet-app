@@ -1,6 +1,7 @@
 import AsyncStorage from '../../privacy/async-storage';
 
 const inflight = new Map<string, { identity: string; promise: Promise<unknown> }>();
+export const isRecordedTransferActive = (key: string) => inflight.has(key);
 
 export async function getRecordedTransfer(key: string): Promise<{ identity: string; txId: string; context?: unknown } | null> {
   const raw = await AsyncStorage.getItem(`recorded-transfer:v1:${key}`);
