@@ -3498,6 +3498,7 @@ const styles = StyleSheet.create({
   },
 
   primaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -3789,6 +3790,7 @@ const styles = StyleSheet.create({
   },
 
   optionRowDestructiveText: {
+    textTransform: 'uppercase',
     color: colors.red,
     fontSize: 16,
     lineHeight: 20,
@@ -4097,6 +4099,7 @@ const styles = StyleSheet.create({
   },
 
   manageCryptoText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 12,
     lineHeight: 16,
@@ -4163,6 +4166,7 @@ const styles = StyleSheet.create({
   },
 
   loadMoreButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 14,
     lineHeight: 18,

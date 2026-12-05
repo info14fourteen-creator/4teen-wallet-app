@@ -598,6 +598,7 @@ const styles = StyleSheet.create({
   },
 
   actionButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 14,
     lineHeight: 18,

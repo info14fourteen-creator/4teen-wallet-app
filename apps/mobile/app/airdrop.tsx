@@ -1024,6 +1024,7 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,48,73,0.2)',
   },
   socialActionLabel: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 12,
     lineHeight: 16,

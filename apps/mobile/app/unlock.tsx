@@ -453,6 +453,7 @@ const styles = StyleSheet.create({
   },
 
   unlockButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -476,6 +477,7 @@ const styles = StyleSheet.create({
   },
 
   passcodeButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -496,6 +498,7 @@ const styles = StyleSheet.create({
   },
 
   authCancelButtonText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 14,
     lineHeight: 18,

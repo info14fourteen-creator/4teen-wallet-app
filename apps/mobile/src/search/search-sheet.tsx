@@ -1249,6 +1249,7 @@ const styles = StyleSheet.create({
   },
 
   inlineActionPrimaryText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 12,
     lineHeight: 16,
@@ -1256,6 +1257,7 @@ const styles = StyleSheet.create({
   },
 
   inlineActionSecondaryText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 12,
     lineHeight: 16,

@@ -449,6 +449,7 @@ const styles = StyleSheet.create({
   },
 
   editCancelText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 12,
     lineHeight: 16,
@@ -456,6 +457,7 @@ const styles = StyleSheet.create({
   },
 
   editGoText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 12,
     lineHeight: 16,

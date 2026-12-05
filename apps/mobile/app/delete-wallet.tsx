@@ -138,6 +138,6 @@ const styles = StyleSheet.create({
   primary: { minHeight: 56, borderRadius: radius.md, backgroundColor: colors.accent, padding: 16, alignItems: 'center', justifyContent: 'center' },
   danger: { minHeight: 56, borderRadius: radius.md, backgroundColor: colors.red, padding: 16, alignItems: 'center', justifyContent: 'center' },
   secondary: { minHeight: 56, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineSoft, padding: 16, alignItems: 'center', justifyContent: 'center' },
-  button: { color: colors.white, fontSize: 15, lineHeight: 22, fontFamily: 'Sora_600SemiBold', textAlign: 'center' },
+  button: { textTransform: 'uppercase', color: colors.white, fontSize: 15, lineHeight: 22, fontFamily: 'Sora_600SemiBold', textAlign: 'center' },
   disabled: { opacity: 0.4 },
 });

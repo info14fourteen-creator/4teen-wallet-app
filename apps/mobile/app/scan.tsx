@@ -837,6 +837,7 @@ const styles = StyleSheet.create({
   },
 
   scanAgainButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 12,
     lineHeight: 16,
@@ -932,6 +933,7 @@ const styles = StyleSheet.create({
   },
 
   primaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 13,
     lineHeight: 16,
@@ -942,6 +944,7 @@ const styles = StyleSheet.create({
   },
 
   secondaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 13,
     lineHeight: 16,

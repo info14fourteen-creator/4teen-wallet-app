@@ -1580,6 +1580,7 @@ const styles = StyleSheet.create({
   },
 
   addressBookButtonText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 11,
     lineHeight: 14,
@@ -1787,6 +1788,7 @@ const styles = StyleSheet.create({
   },
 
   manageContactsButtonText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 11,
     lineHeight: 14,
@@ -1834,6 +1836,7 @@ const styles = StyleSheet.create({
   },
 
   inputMaxButtonText: {
+    textTransform: 'uppercase',
     color: 'rgba(255,105,0,0.78)',
     fontSize: 11,
     lineHeight: 14,
@@ -1873,6 +1876,7 @@ const styles = StyleSheet.create({
   },
 
   sendButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,

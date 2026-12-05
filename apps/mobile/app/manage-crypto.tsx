@@ -603,6 +603,7 @@ const styles = StyleSheet.create({
   },
 
   addCustomTokenText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 12,
     lineHeight: 16,

@@ -368,7 +368,7 @@ const styles = StyleSheet.create({
   airdropHeroText: { flex: 1, gap: 6 },
   airdropTitle: { color: colors.white, fontSize: 20, fontWeight: '800' },
   action: { minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  actionText: { flex: 1, color: colors.accent, fontSize: 14, fontWeight: '600' },
+  actionText: { textTransform: 'uppercase', flex: 1, color: colors.accent, fontSize: 14, fontWeight: '600' },
   record: { paddingVertical: 12, gap: 6, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)' },
   value: { color: colors.white, fontSize: 28, fontWeight: '700' },
   spinner: { marginVertical: 30 },

@@ -93,6 +93,7 @@ const styles = StyleSheet.create({
     fontFamily: 'Sora_600SemiBold',
   },
   link: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 12,
     lineHeight: 17,

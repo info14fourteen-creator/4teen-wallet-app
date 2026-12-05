@@ -173,7 +173,7 @@ const styles = StyleSheet.create({
   muted: { color: colors.textDim, fontSize: 12, lineHeight: 18 },
   empty: { color: colors.textDim, fontSize: 13, lineHeight: 19, paddingVertical: 10 },
   action: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderTopColor: colors.lineSoft, borderTopWidth: 1 },
-  actionText: { color: colors.accent, fontSize: 14, fontWeight: '600' },
+  actionText: { textTransform: 'uppercase', color: colors.accent, fontSize: 14, fontWeight: '600' },
   record: { paddingVertical: 12, gap: 4 },
   recordTitle: { color: colors.text, fontSize: 16, fontWeight: '700' },
   spinner: { marginVertical: 24 },

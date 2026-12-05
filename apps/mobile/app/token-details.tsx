@@ -1129,6 +1129,7 @@ const styles = StyleSheet.create({
   },
 
   statButtonText: {
+    textTransform: 'uppercase',
     flex: 1,
     gap: 6,
   },
@@ -1265,6 +1266,7 @@ const styles = StyleSheet.create({
   },
 
   tokenPrimaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -1284,6 +1286,7 @@ const styles = StyleSheet.create({
   },
 
   tokenSecondaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -1475,6 +1478,7 @@ const styles = StyleSheet.create({
   },
 
   loadMoreButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 14,
     lineHeight: 18,

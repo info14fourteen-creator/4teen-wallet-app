@@ -740,6 +740,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   secondaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 13,
     lineHeight: 18,
@@ -912,6 +913,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   authCancelButtonText: {
+    textTransform: 'uppercase',
     color: colors.textSoft,
     fontSize: 13,
     lineHeight: 16,

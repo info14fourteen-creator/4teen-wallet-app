@@ -65,8 +65,8 @@ export function TransactionCardContent({ transaction, onClose, onOpenExplorer }:
     if (busy.current || !alive.current) return;
     if (!dirty) { action(); return; }
     Alert.alert(t('Discard changes?'), t('Your unsaved note will be discarded.'), [
-      { text: t('Keep editing'), style: 'cancel' },
-      { text: t('Discard'), style: 'destructive', onPress: () => { if (alive.current && !busy.current) action(); } },
+      { text: t('Keep editing').toUpperCase(), style: 'cancel' },
+      { text: t('Discard').toUpperCase(), style: 'destructive', onPress: () => { if (alive.current && !busy.current) action(); } },
     ]);
   }
 
@@ -88,8 +88,8 @@ export function TransactionCardContent({ transaction, onClose, onOpenExplorer }:
   function remove() {
     if (!ready || busy.current) return;
     Alert.alert(t('Delete note?'), t('This only deletes your personal note, not the transaction.'), [
-      { text: t('Cancel'), style: 'cancel' },
-      { text: t('Delete note'), style: 'destructive', onPress: () => persist('') },
+      { text: t('Cancel').toUpperCase(), style: 'cancel' },
+      { text: t('Delete note').toUpperCase(), style: 'destructive', onPress: () => persist('') },
     ]);
   }
 
@@ -194,12 +194,12 @@ const styles = StyleSheet.create({
   primary: { minWidth: 48, minHeight: 48, borderRadius: 12, padding: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent },
   secondary: { minWidth: 48, minHeight: 48, padding: 10, alignItems: 'center', justifyContent: 'center' },
   buttonText: { color: colors.white, fontSize: 15, fontWeight: '600', textAlign: 'center' },
-  deleteText: { color: colors.textDim, fontSize: 14, textAlign: 'center' },
+  deleteText: { textTransform: 'uppercase', color: colors.textDim, fontSize: 14, textAlign: 'center' },
   disabled: { opacity: 0.4 },
   error: { color: colors.red, fontSize: 13, lineHeight: 20 },
   saved: { color: colors.green, fontSize: 13 },
   privacy: { color: colors.textDim, fontSize: 11, lineHeight: 17 },
   metadata: { gap: 8 },
   address: { color: colors.textSoft, fontSize: 12, lineHeight: 18 },
-  linkText: { color: colors.accent, fontSize: 14, textAlign: 'center' },
+  linkText: { textTransform: 'uppercase', color: colors.accent, fontSize: 14, textAlign: 'center' },
 });

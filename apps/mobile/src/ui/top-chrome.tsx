@@ -608,6 +608,7 @@ const styles = StyleSheet.create({
   },
 
   backText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 15,
     lineHeight: 18,
@@ -662,6 +663,7 @@ const styles = StyleSheet.create({
   },
 
   aboutActionText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 17,
     lineHeight: 22,
@@ -728,6 +730,7 @@ const styles = StyleSheet.create({
   },
 
   websiteButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 16,
     lineHeight: 20,
@@ -789,6 +792,7 @@ const styles = StyleSheet.create({
   },
 
   rateButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 18,
     lineHeight: 22,

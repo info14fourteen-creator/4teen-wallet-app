@@ -79,7 +79,7 @@ const styles = StyleSheet.create({
   lead: { color: colors.textSoft, fontSize: 14, lineHeight: 21 },
   error: { color: colors.accent, fontSize: 12 },
   accept: { minHeight: 52, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 14 },
-  acceptText: { color: colors.bg, fontFamily: 'Sora_700Bold', fontSize: 14, textAlign: 'center' },
+  acceptText: { textTransform: 'uppercase', color: colors.bg, fontFamily: 'Sora_700Bold', fontSize: 14, textAlign: 'center' },
   later: { minHeight: 42, alignItems: 'center', justifyContent: 'center' },
-  laterText: { color: colors.textSoft, fontSize: 13 },
+  laterText: { textTransform: 'uppercase', color: colors.textSoft, fontSize: 13 },
 });

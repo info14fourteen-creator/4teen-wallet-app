@@ -845,6 +845,7 @@ const styles = StyleSheet.create({
   },
 
   inputMaxButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 11,
     lineHeight: 14,
@@ -1013,6 +1014,7 @@ const styles = StyleSheet.create({
   },
 
   continueButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,

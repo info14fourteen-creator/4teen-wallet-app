@@ -314,6 +314,7 @@ const styles = StyleSheet.create({
   },
 
   inlineDangerButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,

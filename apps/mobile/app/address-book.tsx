@@ -676,6 +676,7 @@ const styles = StyleSheet.create({
   },
 
   copyAction: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 13,
     lineHeight: 16,
@@ -683,6 +684,7 @@ const styles = StyleSheet.create({
   },
 
   sendAction: {
+    textTransform: 'uppercase',
     color: colors.green,
     fontSize: 13,
     lineHeight: 16,

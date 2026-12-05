@@ -1286,6 +1286,7 @@ const styles = StyleSheet.create({
   },
 
   label: {
+    textTransform: 'uppercase',
     alignSelf: 'stretch',
     fontSize: 9,
     lineHeight: 11,
@@ -1344,6 +1345,7 @@ const styles = StyleSheet.create({
   },
 
   centerLabel: {
+    textTransform: 'uppercase',
     alignSelf: 'stretch',
     marginTop: 7,
     fontSize: 11,

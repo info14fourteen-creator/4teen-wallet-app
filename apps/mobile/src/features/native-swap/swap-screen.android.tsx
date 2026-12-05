@@ -1038,7 +1038,7 @@ export default function SwapScreen() {
                 <Text style={styles.swapHint}>{t('Estimated Receive')} · SUN.io</Text>
               ) : (
                 <TouchableOpacity onPress={() => setQuoteRetry(value => value + 1)}>
-                  <Text style={styles.swapHint}>{t('Failed to load swap routes.')} {t('Retry')}</Text>
+                  <Text style={[styles.swapHint, { textTransform: 'uppercase' }]}>{t('Retry')}</Text>
                 </TouchableOpacity>
               ) : null}
 
@@ -1539,6 +1539,7 @@ const styles = StyleSheet.create({
   },
 
   swapInputMaxButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 11,
     lineHeight: 14,
@@ -1858,6 +1859,7 @@ const styles = StyleSheet.create({
   },
 
   routeActionText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 15,
     lineHeight: 18,

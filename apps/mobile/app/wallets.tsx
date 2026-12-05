@@ -606,6 +606,7 @@ const styles = StyleSheet.create({
   },
 
   destructiveLabel: {
+    textTransform: 'uppercase',
     color: colors.red,
     fontSize: 16,
     lineHeight: 20,
