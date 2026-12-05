@@ -72,7 +72,9 @@ export default function AppIconScreen() {
               onPress={() => void choose(id)}
               style={({ pressed }) => [styles.option, selected && styles.selected, pressed && styles.pressed]}
             >
-              <Image source={image} style={styles.icon} resizeMode="cover" />
+              <View style={styles.previewFrame}>
+                <Image source={image} style={styles.icon} resizeMode="cover" />
+              </View>
               {selected || busy === id ? (
                 <View style={styles.badge}>
                   {busy === id ? <ActivityIndicator size="small" color={colors.white} /> :
@@ -98,7 +100,8 @@ const styles = StyleSheet.create({
   },
   selected: { borderColor: colors.accent },
   pressed: { opacity: 0.8 },
-  icon: { width: '74%', maxWidth: 88, aspectRatio: 1, borderRadius: radius.md },
+  previewFrame: { position: 'relative', overflow: 'hidden', width: '74%', maxWidth: 88, aspectRatio: 1, borderRadius: radius.md },
+  icon: { position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' },
   badge: {
     position: 'absolute', end: 7, top: 7, width: 23, height: 23, borderRadius: 12,
     alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent,
