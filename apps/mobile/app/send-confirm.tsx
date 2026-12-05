@@ -19,7 +19,9 @@ import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
-import { RentalDeliveryPendingError } from '../src/services/energy-resale';
+import { detachSettledTransferRental, RentalDeliveryPendingError } from '../src/services/energy-resale';
+import { archiveUnsentTransfer } from '../src/services/wallet/operation-ledger';
+import { practicalTransferRental } from '../src/services/wallet/transfer-fee';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import { useNavigationInsets } from '../src/ui/navigation';
@@ -34,7 +36,6 @@ import {
   clearWalletRuntimeCaches,
   prependTokenHistoryCacheItem,
   prependWalletHistoryCacheItem,
-  TRX_TOKEN_ID,
 } from '../src/services/tron/api';
 import {
   estimateAssetTransfer,
@@ -42,7 +43,6 @@ import {
 } from '../src/services/wallet/send';
 import { sendWithResources } from '../src/services/wallet/resource-transfer';
 import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
-import { calculateTransferFeeSun } from '../src/services/wallet/transfer-fee';
 import { acknowledgeRecordedTransfer, getRecordedTransfer } from '../src/services/wallet/recorded-transfer';
 import { getActiveWallet } from '../src/services/wallet/storage';
 import {
@@ -53,7 +53,6 @@ import {
 } from '../src/services/energy-resale';
 import {
   formatTrxFromSunAmount,
-  getAvailableResource,
 } from '../src/services/wallet/resources';
 import { rememberRecentRecipient } from '../src/services/recent-recipients';
 import {
@@ -104,6 +103,7 @@ export default function SendConfirmScreen() {
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
   const operationFee = useOperationFee({ wallet: estimate && !estimate.token.isNative ? estimate.wallet.address : undefined,
+    walletId: estimate?.wallet.id,
     purpose: 'send_transfer', burnSun: estimate?.resources.estimatedBurnSun, resources: estimate?.resources,
     quote: energyQuote, loading: energyQuoteLoading });
   const [transactionFeeSun, setTransactionFeeSun] = useState<number | null>(null);
@@ -227,10 +227,6 @@ export default function SendConfirmScreen() {
     setChromeHidden(passcodeOpen);
   }, [passcodeOpen, setChromeHidden]);
 
-  const canRentEnergyForSend = Boolean(
-    estimate && !estimate.token.isNative &&
-      (estimate.resources.energyShortfall > 0 || estimate.resources.bandwidthShortfall > 0)
-  );
   const isApproveDisabled = sending || !estimate || energyQuoteLoading || transactionFeeSun === null ||
     (!estimate.token.isNative && !operationFee.plan);
   const feeText = estimate?.token.isNative
@@ -259,22 +255,29 @@ export default function SendConfirmScreen() {
 
     setEnergyQuoteLoading(true);
     setTransactionFeeSun(null);
-    getPendingEnergyRentalQuote('send_transfer', estimate.wallet.address).then(pending => pending || (canRentEnergyForSend ? getEnergyResaleQuote({
-      purpose: 'send_transfer',
-      wallet: estimate.wallet.address,
-      requiredEnergy: estimate.resources.energyShortfall,
-      requiredBandwidth:
-        Math.max(estimate.resources.bandwidthShortfall, Math.ceil(
-          // Reserve bandwidth for the fee payment before the original transfer.
-          estimate.resources.estimatedBandwidth + 400 - getAvailableResource(estimate.resources.available, 'bandwidth')
-        )),
-    }) : null)).then(async (quote) => {
-      const payment = quote ? await estimateAssetTransfer({
-        tokenId: TRX_TOKEN_ID, toAddress: quote.paymentAddress, amount: quote.amountTrx,
-      }) : null;
-      if (payment && payment.wallet.address !== estimate.wallet.address) throw new Error('Active wallet changed.');
-      const fee = calculateTransferFeeSun(estimate.resources.estimatedBurnSun, quote, payment?.resources.estimatedBurnSun);
-      if (!cancelled) { setEnergyQuote(quote); setTransactionFeeSun(fee); }
+    const { wallet, resources } = estimate;
+    const needed = practicalTransferRental({
+      ...resources, bandwidthStakedAvailable: resources.available.bandwidthStakedAvailable ?? 0,
+    });
+    getPendingEnergyRentalQuote('send_transfer', wallet.address).then(async pending => {
+      if (pending) {
+        try {
+          const closed = await archiveUnsentTransfer(wallet.address,
+            quote => detachSettledTransferRental(wallet.address, quote.orderId!, quote));
+          if (!closed) return pending;
+        } catch (error) {
+          if (error instanceof RentalDeliveryPendingError) return pending;
+          throw error;
+        }
+      }
+      if (!needed.energy && !needed.bandwidth) return null;
+      const quote = await getEnergyResaleQuote({ purpose: 'send_transfer', wallet: wallet.address,
+        requiredEnergy: needed.energy, requiredBandwidth: needed.bandwidth });
+      return quote?.mode === 'tronix' && quote.energyQuantity >= needed.energy &&
+        Number(quote.bandwidthQuantity ?? 0) >= needed.bandwidth &&
+        (needed.energy > 0 || quote.energyQuantity === 0) ? quote : null;
+    }).then(quote => {
+      if (!cancelled) { setEnergyQuote(quote); setTransactionFeeSun(resources.estimatedBurnSun); }
     }).catch(() => {
       if (!cancelled) { setEnergyQuote(null); setErrorText(t('Unable to calculate transaction fee. Please try again.')); }
     }).finally(() => {
@@ -284,7 +287,7 @@ export default function SendConfirmScreen() {
     return () => {
       cancelled = true;
     };
-  }, [canRentEnergyForSend, estimate, t]);
+  }, [estimate, t]);
 
   const handleReject = useCallback(() => {
     if (sending) return;
@@ -522,8 +525,8 @@ export default function SendConfirmScreen() {
     if (isApproveDisabled) return;
     operationFee.approved.current = operationFee.plan;
     approvedFeeRef.current = estimate?.token.isNative ? transactionFeeSun : operationFee.plan?.maxFeeSun ?? null;
-    openApprovalAuth(canRentEnergyForSend || energyQuote ? 'rent' : 'send');
-  }, [canRentEnergyForSend, energyQuote, isApproveDisabled, openApprovalAuth, transactionFeeSun, operationFee.plan, operationFee.approved, estimate]);
+    openApprovalAuth(operationFee.plan?.quote ? 'rent' : 'send');
+  }, [isApproveDisabled, openApprovalAuth, transactionFeeSun, operationFee.plan, operationFee.approved, estimate]);
 
   const handleRefresh = useCallback(async () => {
     if (sending) return;

@@ -2,6 +2,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { AndroidConfig, withAndroidManifest, withDangerousMod, withXcodeProject } = require('expo/config-plugins');
 const icons = require('../assets/launcher-icons/catalog.json');
+const defaultIcon = 'black';
+const alternates = icons.filter(name => name !== defaultIcon);
 
 const launcher = [{
   action: [{ $: { 'android:name': 'android.intent.action.MAIN' } }],
@@ -20,15 +22,17 @@ function configureAndroidManifest(manifest) {
   // MainActivity stays exported and enabled for deep links. Only one launcher alias is visible.
   main['intent-filter'] = (main['intent-filter'] ?? []).filter(filter =>
     !filter.category?.some(entry => entry.$['android:name'] === 'android.intent.category.LAUNCHER'));
+  app.$['android:icon'] = '@mipmap/launcher_black';
+  app.$['android:roundIcon'] = '@mipmap/launcher_black';
   app['activity-alias'] = [
     ...(app['activity-alias'] ?? []).filter(entry => !entry.$['android:name'].startsWith('.LauncherIcon_')),
-    ...['classic', ...icons].map(name => ({
+    ...icons.map(name => ({
       $: {
-        'android:name': '.LauncherIcon_' + name,
-        'android:enabled': String(name === 'classic'),
+        'android:name': '.LauncherIcon_v2_' + name,
+        'android:enabled': String(name === defaultIcon),
         'android:exported': 'true',
         'android:targetActivity': '.MainActivity',
-        'android:icon': name === 'classic' ? '@mipmap/ic_launcher' : '@mipmap/launcher_' + name,
+        'android:icon': '@mipmap/launcher_' + name,
         'android:label': '@string/app_name',
       },
       'intent-filter': launcher,
@@ -59,7 +63,7 @@ async function writeAndroidResources(projectRoot, platformRoot) {
 
 async function writeAppleResources(projectRoot, platformRoot, projectName) {
   const catalog = path.join(platformRoot, projectName, 'Images.xcassets');
-  await Promise.all(icons.map(async name => {
+  await Promise.all(alternates.map(async name => {
     const set = path.join(catalog, alternateName(name) + '.appiconset');
     await fs.mkdir(set, { recursive: true });
     await Promise.all([
@@ -90,7 +94,7 @@ module.exports = function withLauncherIcons(config) {
     const list = project.pbxXCConfigurationList()[app.target.buildConfigurationList];
     for (const { value } of list.buildConfigurations) {
       project.pbxXCBuildConfigurationSection()[value].buildSettings.ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES =
-        '"' + icons.map(alternateName).join(' ') + '"';
+        '"' + alternates.map(alternateName).join(' ') + '"';
     }
     return mod;
   });

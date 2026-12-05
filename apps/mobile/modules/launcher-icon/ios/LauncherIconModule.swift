@@ -7,13 +7,13 @@ public final class LauncherIconModule: Module {
 
     AsyncFunction("getState") { () -> [String: Any] in
       let app = UIApplication.shared
-      return ["current": app.alternateIconName.map { String($0.dropFirst("AppIcon-".count)) } ?? "classic",
+      return ["current": app.alternateIconName.map { String($0.dropFirst("AppIcon-".count)) } ?? "black",
               "available": app.supportsAlternateIcons]
     }.runOnQueue(.main)
 
     AsyncFunction("setIcon") { (id: String, promise: Promise) in
       let app = UIApplication.shared
-      let name: String? = id == "classic" ? nil : "AppIcon-\(id)"
+      let name: String? = id == "black" ? nil : "AppIcon-\(id)"
       let icons = Bundle.main.object(forInfoDictionaryKey: "CFBundleIcons") as? [String: Any]
       let alternates = icons?["CFBundleAlternateIcons"] as? [String: Any]
       guard app.supportsAlternateIcons, name.map({ alternates?[$0] != nil }) ?? true else {

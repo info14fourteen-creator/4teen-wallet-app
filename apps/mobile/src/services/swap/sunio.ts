@@ -9,6 +9,7 @@ import {
   FOURTEEN_CONTRACT,
   FOURTEEN_LOGO,
   getTrxUsdPrice,
+  getTokenDetails,
   TRX_LOGO,
   TRX_TOKEN_ID,
   USDT_CONTRACT,
@@ -27,8 +28,9 @@ import { translateNow } from '../../i18n';
 import { SUNIO_UNIVERSAL_ROUTER_ADDRESS as ROUTER } from './disclosure';
 import { buildUniversalCall, chooseNetRoute, MAX_SWAP_BANDWIDTH, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, simulateSwapCall, simulationSucceeded, validateRoute } from './universal-route';
 import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
-import { getPendingEnergyRentalQuote, readRecordedRental, RentalDeliveryPendingError, reconcilePaidRental } from '../energy-resale';
-import { clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, reconcileRecordedContract } from '../wallet/operation-ledger';
+import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental } from '../energy-resale';
+import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
+import type { FourteenSwapDraft } from './draft';
 import { executeContractOperation } from '../wallet/contract-operation';
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
 import type { OperationFeeApproval } from '../wallet/operation-fee';
@@ -684,6 +686,12 @@ function estimateStage(result: Awaited<ReturnType<typeof simulateSwapCall>>, opt
   };
 }
 
+export class SavedSwapRentalError extends Error {
+  constructor(readonly walletId: string, readonly orderId: string, readonly operationId: string, readonly canResume: boolean) {
+    super('Previous swap has a paid rental.');
+  }
+}
+
 export async function buildSwapReview(input: {
   amountIn: string; slippage: string; sourceToken: SwapTokenMeta; targetToken: SwapTokenMeta;
   preferredRouteId?: string; walletId?: string;
@@ -710,7 +718,9 @@ export async function buildSwapReview(input: {
     const matchesIntent = (identity: string) => matchesPaidSwapIntent(identity, {
       wallet: owner, source: source.address, targetTokenId: target.tokenId, amount: amountIn, slippage: input.slippage,
     });
-    if (!matchesIntent(existing.identity)) throw new Error(translateNow('Use the original swap pair, amount, and price tolerance to resume the paid rental.'));
+    if (!matchesIntent(existing.identity) && existing.approval.operationId) {
+      throw new SavedSwapRentalError(wallet.id, existing.approval.quote.orderId!, existing.approval.operationId, true);
+    }
     await reconcilePaidRental(existing.approval.quote);
     if (!existing.stages.approval) {
       await reconcileRecordedContract(owner, 'swap', hash => readSwapReceipt(hash), { stage: 'approval', matchesIntent });
@@ -795,9 +805,12 @@ export async function buildSwapReview(input: {
     for (const result of batch) if (result.status === 'fulfilled') priced.push(result.value);
   }
   const best = chooseNetRoute(priced, trxUsd);
-  if (!best) throw new Error(translateNow(paidRental
-    ? 'The previous rental no longer covers this swap. No new payment was sent.'
-    : 'Unable to build swap review.'));
+  if (!best) {
+    if (paidRental?.approval.operationId && paidRental.approval.quote?.orderId) {
+      throw new SavedSwapRentalError(wallet.id, paidRental.approval.quote.orderId, paidRental.approval.operationId, false);
+    }
+    throw new Error(translateNow('Unable to build swap review.'));
+  }
   const now = Date.now();
   const quote = paidRental?.approval.quote ?? (best.rentalSun === null ? null :
     await lockSwapRental(owner, best.required.energy, best.required.bandwidth, best.rentalSun));
@@ -924,7 +937,7 @@ export async function executeSwap(input: {
       ]);
       if ((!input.feeApproval.reuseRentalFromOperationId && recorded) || !allowance.hasEnoughAllowance) {
         if (!input.approvalFeeLimitSun && !recorded) throw new Error('Token allowance changed. Review the swap again.');
-        approvalTxid = await executeContractOperation({ tronWeb, privateKey, wallet: owner,
+        approvalTxid = await executeContractOperation({ tronWeb, privateKey, wallet: owner, walletId: wallet.id,
           approval: input.feeApproval, identity: operationIdentity, stage: 'approval', beforeRentalPayment, beforeContractSign,
           ...approvalCall(sourceToken, amountInRaw) });
       }
@@ -964,7 +977,7 @@ export async function executeSwap(input: {
       message: 'Sending swap transaction...',
     });
 
-    const txid = await executeContractOperation({ tronWeb, privateKey, wallet: owner,
+    const txid = await executeContractOperation({ tronWeb, privateKey, wallet: owner, walletId: wallet.id,
       approval: input.feeApproval, identity: operationIdentity, stage: 'swap',
       contractAddress: ROUTER, beforeRentalPayment, beforeContractSign, ...call });
 
@@ -1008,6 +1021,42 @@ function readSwapReceipt(hash: string) {
     txId: hash, maxWaitMs: 12_000, requireContractSuccess: true,
     read: () => tron.trx.getTransactionInfo(hash),
   });
+}
+
+async function readSavedRental(input: SavedSwapRentalError) {
+  const wallet = await getWalletById(input.walletId);
+  const ledger = wallet && await readOperationLedger(wallet.address, 'swap');
+  const quote = ledger?.approval.quote;
+  if (!wallet || !ledger || ledger.approval.operationId !== input.operationId || !quote || quote.orderId !== input.orderId) {
+    throw new Error(translateNow('Previous operation requires reconciliation.'));
+  }
+  return { wallet, ledger, quote };
+}
+
+export async function restoreSavedSwapDraft(input: SavedSwapRentalError): Promise<FourteenSwapDraft> {
+  const { wallet, ledger } = await readSavedRental(input);
+  const intent = readSavedSwapIntent(ledger.identity);
+  if (!intent || intent.wallet !== wallet.address) throw new Error(translateNow('Previous operation requires reconciliation.'));
+  const read = async (tokenId: string): Promise<SwapTokenMeta> => {
+    const token = await getTokenDetails(wallet.address, tokenId, false, wallet.id);
+    return { ...token, isNative: tokenId === TRX_TOKEN_ID,
+      balance: Number(rawToDecimalString(token.balanceRaw, token.decimals)), valueInUsd: token.balanceValueUsd };
+  };
+  const [sourceToken, targetToken] = await Promise.all([read(intent.sourceTokenId), read(intent.targetTokenId)]);
+  if (normalizeSwapTokenMeta(sourceToken).address !== intent.source) throw new Error(translateNow('Previous operation requires reconciliation.'));
+  return { walletId: wallet.id, amountIn: intent.amount, slippage: intent.slippage, sourceToken, targetToken, preferredRouteId: '' };
+}
+
+export async function closeDeliveredSwapRental(input: SavedSwapRentalError) {
+  const { wallet, quote } = await readSavedRental(input);
+  if (isExecutingContract(wallet.address)) throw new Error(translateNow('Previous operation requires reconciliation.'));
+  // This is only a read-back of the already paid order; no sign, refund or payment.
+  await verifyDeliveredRental(quote);
+  await reconcileRecordedContract(wallet.address, 'swap', readSwapReceipt, { stage: 'approval' });
+  if (!await archiveUnsentSwap(wallet.address, input.operationId, input.orderId,
+      () => detachDeliveredSwapRental(wallet.address, input.orderId))) {
+    throw new Error(translateNow('Previous operation requires reconciliation.'));
+  }
 }
 
 export async function confirmRecordedSwap(input: {

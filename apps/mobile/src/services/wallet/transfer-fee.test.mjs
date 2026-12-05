@@ -29,3 +29,14 @@ test('missing payment estimate and invalid monetary values never produce a confi
   }
   assert.throws(() => calculateTransferFeeSun(0, { amountSun: '5' }, undefined));
 });
+
+test('one missing Energy unit never triggers the 64,000-unit package', () => {
+  const { practicalTransferRental } = load();
+  const input = { energyShortfall: 1, energyPriceSun: 100, estimatedBandwidth: 339,
+    bandwidthShortfall: 339, bandwidthStakedAvailable: 0 };
+  assert.equal(practicalTransferRental(input).energy, 0);
+  assert.equal(practicalTransferRental(input).uncoveredEnergySun, 100);
+  assert.equal(practicalTransferRental(input).bandwidth, 339);
+  assert.equal(practicalTransferRental({ ...input, energyShortfall: 20_000 }).energy, 20_000);
+  assert.equal(practicalTransferRental({ ...input, bandwidthShortfall: 0 }).bandwidth, 0);
+});

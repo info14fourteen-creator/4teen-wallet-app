@@ -46,7 +46,11 @@ function load() {
       getTokenDetails: async (_wallet, tokenId) => ({ tokenId, address: tokenId, decimals: 6, balanceRaw: '1000000000', symbol: tokenId }),
     },
     './portfolio': { getWalletPortfolio: async () => ({}) },
-    './storage': { getActiveWallet: async () => ({ address: SENDER, id: 'id', kind: 'private-key' }), getWalletSecret: async () => ({ privateKey: '1'.repeat(64) }) },
+    './storage': {
+      getActiveWallet: async () => ({ address: state.activeAddress ?? SENDER, id: 'id', kind: 'private-key' }),
+      getWalletById: async id => id === 'id' && !state.walletRemoved ? { address: SENDER, id, kind: 'private-key' } : null,
+      getWalletSecret: async () => ({ privateKey: '1'.repeat(64) }),
+    },
     './tron-fee': feeSimulation,
     '../../settings/display-currency': { getDisplayCurrency: async () => 'USD' },
     '../../ui/currency-format': { formatDisplayCurrency: String },
@@ -69,6 +73,18 @@ function load() {
     beforeBroadcast: async hash => { assert.equal(hash, txId); state.saved = true; },
   } };
 }
+
+test('an approved send stays bound to the original wallet after navigation selects a second wallet', async () => {
+  const h = load();
+  h.state.activeAddress = RECEIVER;
+  const bound = { ...h.input, expectedWalletId: 'id' };
+  assert.equal((await h.estimateAssetTransfer(bound)).wallet.address, SENDER);
+  assert.equal((await h.sendAssetTransfer(bound)).txId, h.txId);
+  assert.equal(h.state.broadcasts, 1);
+  h.state.walletRemoved = true;
+  await assert.rejects(h.sendAssetTransfer(bound), /no longer available/i);
+  assert.equal(h.state.broadcasts, 1);
+});
 
 test('preview uses exact simulated Energy and performs no signing', async () => {
   const s = load();

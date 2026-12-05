@@ -743,7 +743,7 @@ export async function executeDirectBuy(input: {
   }
 
   const tronWeb = createTronWeb(privateKey);
-  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address,
+  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
     approval: input.feeApproval, identity: JSON.stringify(['buy', contractAddress, callValue]),
     contractAddress, functionSelector: 'buyTokens()', callValue });
 

@@ -6,16 +6,19 @@ import { TRX_TOKEN_ID } from '../tron/api';
 import { calculateOperationFee, calculateRentalExecutionFloor, calculateRentalMaximumSun, type OperationFeeApproval } from './operation-fee';
 import { clearUnstartedOperationLedger, readOperationLedger } from './operation-ledger';
 import { getPendingEnergyRentalQuote } from '../energy-resale';
-import { calculateTransferFeeSun } from './transfer-fee';
+import { calculateTransferFeeSun, practicalTransferRental } from './transfer-fee';
 
-type ResourceCost = { estimatedEnergy?: number; energyPriceSun?: number; bandwidthPriceSun?: number };
+type ResourceCost = { estimatedEnergy?: number; energyPriceSun?: number; bandwidthPriceSun?: number;
+  energyShortfall?: number; bandwidthShortfall?: number; estimatedBandwidth?: number;
+  available?: { bandwidthStakedAvailable?: number };
+};
 
 export function useOperationFee(input: {
-  wallet?: string; purpose: EnergyResalePurpose; burnSun?: number;
+  wallet?: string; walletId?: string; purpose: EnergyResalePurpose; burnSun?: number;
   quote: EnergyResaleQuote | null; loading: boolean;
   resources?: ResourceCost & { approval?: ResourceCost | null; swap?: ResourceCost | null };
 }) {
-  const { wallet, purpose, burnSun, quote, loading, resources } = input;
+  const { wallet, walletId, purpose, burnSun, quote, loading, resources } = input;
   const [plan, setPlan] = useState<OperationFeeApproval | null>(null);
   const approved = useRef<OperationFeeApproval | null>(null);
   useEffect(() => {
@@ -29,7 +32,8 @@ export function useOperationFee(input: {
       if (existing) { if (!cancelled) setPlan(existing.approval); return; }
       let paymentSun = 0;
       if (quote) {
-        const payment = await estimateAssetTransfer({ tokenId: TRX_TOKEN_ID, toAddress: quote.paymentAddress, amount: quote.amountTrx });
+        const payment = await estimateAssetTransfer({ tokenId: TRX_TOKEN_ID, toAddress: quote.paymentAddress, amount: quote.amountTrx,
+          expectedWalletAddress: wallet, expectedWalletId: walletId });
         if (payment.wallet.address !== wallet) throw new Error('Active wallet changed');
         paymentSun = payment.resources.estimatedBurnSun;
         calculateTransferFeeSun(burnSun, quote, paymentSun);
@@ -50,11 +54,18 @@ export function useOperationFee(input: {
       const calculated = calculateOperationFee({ burnSun, maxFeeSun,
         executionFloorSun,
         rentalSun: quote ? Number(quote.amountSun) : undefined, paymentSun });
-      if (!cancelled) setPlan({ operationId: randomUUID(), wallet, purpose, feeSun: calculated.feeSun,
-        maxFeeSun: calculated.maxFeeSun, paymentSun, quote: calculated.rent ? quote : null });
+      const residual = purpose === 'send_transfer' && calculated.rent && Number(quote?.energyQuantity ?? 0) === 0
+        ? practicalTransferRental({
+          energyShortfall: resources?.energyShortfall ?? 0, energyPriceSun: resources?.energyPriceSun ?? 0,
+          estimatedBandwidth: resources?.estimatedBandwidth ?? 0, bandwidthShortfall: resources?.bandwidthShortfall ?? 0,
+          bandwidthStakedAvailable: resources?.available?.bandwidthStakedAvailable ?? 0,
+        }).uncoveredEnergySun : 0;
+      if (!cancelled) setPlan({ operationId: randomUUID(), wallet, purpose, feeSun: calculated.feeSun + residual,
+        maxFeeSun: calculated.maxFeeSun, paymentSun, quote: calculated.rent ? quote : null,
+        maxExecutionBurnSun: purpose === 'send_transfer' ? (calculated.rent ? residual : calculated.feeSun) : undefined });
     })().catch(() => { if (!cancelled) setPlan(null); });
     return () => { cancelled = true; };
-  }, [wallet, purpose, burnSun, quote, loading, resources]);
+  }, [wallet, walletId, purpose, burnSun, quote, loading, resources]);
   return { plan, approved, capture: () => {
     if (!plan) throw new Error('Transaction fee is unavailable.');
     approved.current = plan;

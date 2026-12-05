@@ -116,15 +116,81 @@ export async function readRenewablePaidSwap(wallet: string) {
   return ledger;
 }
 
+function canonicalDecimal(value: unknown) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().replace(',', '.');
+  if (!/^\d+(?:\.\d*)?$/.test(trimmed)) return null;
+  const [whole, fraction = ''] = trimmed.split('.');
+  const tail = fraction.replace(/0+$/, '');
+  return whole.replace(/^0+(?=\d)/, '') + (tail ? '.' + tail : '');
+}
+
+export function readSavedSwapIntent(identity: string) {
+  try {
+    const value = JSON.parse(identity);
+    if (!Array.isArray(value) || value[0] !== 'swap') return null;
+    const [, wallet, source, amount, slippage, route] = value;
+    if (typeof wallet !== 'string' || typeof source !== 'string' || !canonicalDecimal(amount) ||
+        !canonicalDecimal(slippage) || typeof route?.fromTokenId !== 'string' || !route.fromTokenId ||
+        typeof route?.toTokenId !== 'string' || !route.toTokenId) return null;
+    return { wallet: wallet as string, source: source as string, amount: amount as string,
+      slippage: slippage as string, sourceTokenId: route.fromTokenId as string, targetTokenId: route.toTokenId as string };
+  } catch { return null; }
+}
+
 export function matchesPaidSwapIntent(identity: string, intent: {
   wallet: string; source: string; targetTokenId: string; amount: string; slippage: string;
 }) {
   try {
     const value = JSON.parse(identity);
     return Array.isArray(value) && value[0] === 'swap' && value[1] === intent.wallet &&
-      value[2] === intent.source && value[3] === intent.amount && value[4] === intent.slippage &&
+      value[2] === intent.source && canonicalDecimal(value[3]) !== null &&
+      canonicalDecimal(value[3]) === canonicalDecimal(intent.amount) &&
+      canonicalDecimal(value[4]) !== null && canonicalDecimal(value[4]) === canonicalDecimal(intent.slippage) &&
       value[5]?.toTokenId === intent.targetTokenId;
   } catch { return false; }
+}
+
+export async function archiveUnsentSwap(wallet: string, operationId: string, orderId: string, onClose: () => Promise<void>) {
+  return serialize(wallet, 'swap', async () => {
+    if (isExecutingContract(wallet)) return false;
+    setExecutingContract(wallet, true);
+    try {
+      const ledger = await readRenewablePaidSwap(wallet);
+      if (!ledger || ledger.approval.operationId !== operationId || ledger.approval.quote?.orderId !== orderId) return false;
+      // Keep the order, fee and stage history, and reject delayed taps on the old approval.
+      await storage.setItem(`operation-closed:v1:${wallet}:swap:${operationId}`, JSON.stringify(ledger));
+      await storage.setItem(supersededKey(ledger.approval), ledger.intentId ?? operationId);
+      if (ledger.stages.approval) {
+        await acknowledgeRecordedTransfer(`operation:${wallet}:swap:approval`, ledger.stages.approval.txId);
+      }
+      await onClose();
+      await storage.removeItem(key(wallet, 'swap'));
+      return true;
+    } finally {
+      setExecutingContract(wallet, false);
+    }
+  });
+}
+
+export async function archiveUnsentTransfer(wallet: string, onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
+  return serialize(wallet, 'send_transfer', async () => {
+    if (isExecutingContract(wallet)) return false;
+    setExecutingContract(wallet, true);
+    try {
+      const ledger = await readOperationLedger(wallet, 'send_transfer');
+      if (!ledger?.approval.quote?.orderId || !ledger.approval.operationId ||
+          Object.keys(ledger.stages).length || await getRecordedTransfer(`operation:${wallet}:send_transfer:execute`) ||
+          await getRecordedTransfer(`send:${wallet}`)) return false;
+      await onClose(ledger.approval.quote);
+      await storage.setItem(`operation-closed:v1:${wallet}:send_transfer:${ledger.approval.operationId}`, JSON.stringify(ledger));
+      await storage.setItem(supersededKey(ledger.approval), ledger.intentId ?? ledger.approval.operationId);
+      await storage.removeItem(key(wallet, 'send_transfer'));
+      return true;
+    } finally {
+      setExecutingContract(wallet, false);
+    }
+  });
 }
 
 export async function renewPaidSwapApproval(input: { wallet: string; approval: OperationFeeApproval; identity: string }) {

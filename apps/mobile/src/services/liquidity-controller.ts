@@ -420,7 +420,7 @@ export async function executeLiquidityController(options?: {
 }): Promise<LiquidityExecutionReceipt> {
   const { wallet, privateKey } = await getSigningWalletContext();
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address,
+  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
     approval: options?.feeApproval, identity: JSON.stringify(['liquidity', LIQUIDITY_BOOTSTRAPPER_ADDRESS]),
     contractAddress: LIQUIDITY_BOOTSTRAPPER_ADDRESS, functionSelector: 'bootstrapAndExecute()' });
 

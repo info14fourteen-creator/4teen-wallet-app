@@ -13,6 +13,7 @@ export function sendWithResources(input: SendAssetTransferInput & {
   allowBurnFallback?: boolean;
   onProgress?: (progress: EnergyResaleProgress) => void;
 }) {
+  const binding = { expectedWalletAddress: input.wallet, expectedWalletId: input.review?.wallet.id ?? input.expectedWalletId };
   const key = `send:${input.wallet}`;
   const identity = JSON.stringify([input.wallet, input.tokenId, input.toAddress, input.amount]);
   return runRecordedTransfer({
@@ -21,14 +22,14 @@ export function sendWithResources(input: SendAssetTransferInput & {
     context: input.review,
     send: async beforeBroadcast => {
       clearWalletRuntimeCaches(input.wallet);
-      let estimate = await estimateAssetTransfer(input);
+      let estimate = await estimateAssetTransfer({ ...input, ...binding });
       if (estimate.wallet.address !== input.wallet) throw new Error('Active wallet changed. Reopen the transfer.');
       if (estimate.token.isNative) {
-        return sendAssetTransfer({ ...input, feeApproval: undefined, expectedWalletAddress: input.wallet,
+        return sendAssetTransfer({ ...input, ...binding, feeApproval: undefined,
           requireResources: false, maxNetworkFeeSun: input.approvedFeeSun, beforeBroadcast });
       }
       if (input.feeApproval) {
-        return sendAssetTransfer({ ...input, expectedWalletAddress: input.wallet, beforeBroadcast });
+        return sendAssetTransfer({ ...input, ...binding, beforeBroadcast });
       }
       const pending = await getPendingEnergyRentalQuote('send_transfer', input.wallet);
       const needsRental = estimate.resources.energyShortfall > 0 || estimate.resources.bandwidthShortfall > 0;
@@ -40,7 +41,7 @@ export function sendWithResources(input: SendAssetTransferInput & {
           throw new Error('Transaction fee changed. Refresh and confirm the new amount.');
         }
         return sendAssetTransfer({
-          ...input, expectedWalletAddress: input.wallet, requireResources: false,
+          ...input, ...binding, requireResources: false,
           maxNetworkFeeSun: input.approvedFeeSun, beforeBroadcast,
         });
       }
@@ -54,6 +55,7 @@ export function sendWithResources(input: SendAssetTransferInput & {
         if (!pending) {
           const payment = await estimateAssetTransfer({
             tokenId: TRX_TOKEN_ID, toAddress: quote.paymentAddress, amount: quote.amountTrx,
+            ...binding,
           });
           if (payment.wallet.address !== input.wallet) throw new Error('Active wallet changed. Reopen the transfer.');
           if (input.approvedFeeSun !== undefined && calculateTransferFeeSun(
@@ -66,12 +68,12 @@ export function sendWithResources(input: SendAssetTransferInput & {
           }
         }
         await rentEnergyForPurpose({
-          purpose: 'send_transfer', wallet: input.wallet, quote, onProgress: input.onProgress,
+          purpose: 'send_transfer', wallet: input.wallet, walletId: binding.expectedWalletId, quote, onProgress: input.onProgress,
           maxPaymentNetworkFeeSun: input.approvedFeeSun === undefined ? undefined :
             input.approvedFeeSun - Number(quote.amountSun),
         });
         clearWalletRuntimeCaches(input.wallet);
-        estimate = await estimateAssetTransfer(input);
+        estimate = await estimateAssetTransfer({ ...input, ...binding });
         if (estimate.resources.energyShortfall > 0 || estimate.resources.bandwidthShortfall > 0) {
           throw new Error('Resources are not ready. Retry the existing rental.');
         }
@@ -80,7 +82,7 @@ export function sendWithResources(input: SendAssetTransferInput & {
           estimate.resources.estimatedBurnSun > input.approvedFeeSun) {
         throw new Error('Transaction fee changed. Refresh and confirm the new amount.');
       }
-      return sendAssetTransfer({ ...input, expectedWalletAddress: input.wallet, requireResources: true, beforeBroadcast });
+      return sendAssetTransfer({ ...input, ...binding, requireResources: true, beforeBroadcast });
     },
     confirm: (hash, transaction) => waitForTransferConfirmation(hash, transaction, {
       requireContractSuccess: input.tokenId !== TRX_TOKEN_ID,

@@ -5,7 +5,7 @@
     "version": "1.0.12",
     "description": "4TEEN self-custody TRON wallet for creating, importing, and managing wallets with secure local signing.",
     "orientation": "portrait",
-    "icon": "./assets/images/play-store-icon.png",
+    "icon": "./assets/launcher-icons/black.png",
     "userInterfaceStyle": "dark",
     "splash": {
       "image": "./assets/images/play-store-icon.png",
@@ -48,11 +48,11 @@
     ],
     "android": {
       "package": "me.fourteen.wallet",
-      "versionCode": 39,
+      "versionCode": 41,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/images/play-store-icon.png",
-        "backgroundColor": "#FFFFFF"
+        "foregroundImage": "./assets/launcher-icons/previews/black.png",
+        "backgroundColor": "#09080B"
       },
       "edgeToEdgeEnabled": true,
       "blockedPermissions": [
@@ -69,8 +69,8 @@
       "bundleIdentifier": "me.fourteen.wallet",
       "supportsTablet": true,
       "requireFullScreen": true,
-      "buildNumber": "48",
-      "icon": "./assets/images/icon.png",
+      "buildNumber": "50",
+      "icon": "./assets/launcher-icons/black.png",
       "infoPlist": {
         "CFBundleDisplayName": "4TEEN",
         "ITSAppUsesNonExemptEncryption": false,

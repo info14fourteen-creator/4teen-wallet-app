@@ -112,6 +112,25 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote) {
   return saved.txId;
 }
 
+// Only release the local slot. The original payment and provider record remain
+// intact. A missing or still-processing order never authorizes a new payment.
+export async function detachSettledTransferRental(wallet: string, orderId: string, expectedQuote?: EnergyResaleQuote) {
+  const key = pendingRentalKey('send_transfer', wallet);
+  if (rentalInflight.has(key)) throw new RentalDeliveryPendingError(orderId);
+  const pending = await getPendingEnergyRentalQuote('send_transfer', wallet);
+  if (pending && pending.orderId !== orderId) throw new Error('Stored rental requires reconciliation');
+  const recorded = pending ?? expectedQuote;
+  if (!recorded) throw new Error('Stored rental requires reconciliation');
+  if (await readRecordedRental(recorded)) {
+    await verifyDeliveredRental(recorded);
+  } else if (!recorded.expiresAt || !(Date.parse(recorded.expiresAt) <= Date.now())) {
+    throw new RentalDeliveryPendingError(orderId);
+  }
+  if ((await getPendingEnergyRentalQuote('send_transfer', wallet))?.orderId === orderId) {
+    await AsyncStorage.removeItem(key);
+  }
+}
+
 export async function reconcilePaidRental(quote: EnergyResaleQuote) {
   try {
     return await verifyDeliveredRental(quote);
@@ -475,6 +494,15 @@ export async function getPendingEnergyRentalQuote(purpose: EnergyResalePurpose, 
   return quote;
 }
 
+export async function detachDeliveredSwapRental(wallet: string, orderId: string) {
+  const key = pendingRentalKey('swap', wallet);
+  if (rentalInflight.has(key)) throw new Error('The original rental is still processing.');
+  const pending = await getPendingEnergyRentalQuote('swap', wallet);
+  if (pending && pending.orderId !== orderId) throw new Error('Stored rental requires reconciliation');
+  if (pending) await AsyncStorage.removeItem(key);
+  // The payment hash remains in the journal under the original rental order ID.
+}
+
 export async function completeEnergyRental(purpose: EnergyResalePurpose, wallet: string, txId: string) {
   const { finishOperationLedger, readOperationLedger } = await import('./wallet/operation-ledger');
   const clear = () => AsyncStorage.removeItem(pendingRentalKey(purpose, wallet));
@@ -490,6 +518,7 @@ type RentalInput = {
   maxPaymentNetworkFeeSun?: number;
   purpose: EnergyResalePurpose;
   wallet: string;
+  walletId?: string;
   quote: EnergyResaleQuote;
   metadata?: Record<string, unknown>;
   onProgress?: (progress: EnergyResaleProgress) => void;
@@ -528,6 +557,7 @@ async function rentEnergyOnce(input: RentalInput) {
       toAddress: quote.paymentAddress,
       amount: quote.amountTrx,
       expectedWalletAddress: input.wallet,
+      expectedWalletId: input.walletId,
       maxNetworkFeeSun: input.maxPaymentNetworkFeeSun,
       beforeBroadcast,
     }),

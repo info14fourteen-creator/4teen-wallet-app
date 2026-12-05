@@ -10,7 +10,7 @@ import { bandwidthCost, readSimulatedEnergy, simulateContractEnergy } from './tr
 import { ConfirmationPendingError, TransactionFailedError } from './confirmation-poll';
 
 export async function executeContractOperation(input: {
-  tronWeb: TronWeb; privateKey: string; wallet: string;
+  tronWeb: TronWeb; privateKey: string; wallet: string; walletId?: string;
   approval?: OperationFeeApproval; identity: string; stage?: string;
   contractAddress: string; functionSelector: string;
   parameters?: { type: string; value: unknown }[]; callValue?: number;
@@ -95,7 +95,7 @@ export async function executeContractOperation(input: {
         }
         if (saved.rentalReservedSun && plan.quote && !Object.keys(saved.stages).length && !plan.reuseRentalFromOperationId) {
           // Unknown purchase/delivery outcomes stop here; never silently pay and burn.
-          await rentEnergyForPurpose({ purpose: plan.purpose, wallet: input.wallet, quote: plan.quote,
+          await rentEnergyForPurpose({ purpose: plan.purpose, wallet: input.wallet, walletId: input.walletId, quote: plan.quote,
             maxPaymentNetworkFeeSun: plan.paymentSun });
           // A long delivery can change contract state, dynamic Energy or swap
           // output. Re-simulate the same calldata and approved minimum before signing.
@@ -108,7 +108,7 @@ export async function executeContractOperation(input: {
           bandwidthStakedAvailable: Math.max(0, Number(resources.NetLimit || 0) - Number(resources.NetUsed || 0)),
         };
         if (![availableEnergy, ...Object.values(quotas)].every(Number.isSafeInteger)) throw new Error('Unable to verify available resources.');
-        if (saved.rentalReservedSun && availableEnergy < energy)
+        if (saved.rentalReservedSun && Math.max(0, energy - availableEnergy) * pricing.energySun > (plan.maxExecutionBurnSun ?? 0))
           throw new Error('Rented Energy is not ready. The operation has not been sent.');
         const remaining = remainingOperationFee(maximum, [saved.rentalReservedSun]);
         const feeLimit = remaining - bandwidthReserveSun;
@@ -129,6 +129,9 @@ export async function executeContractOperation(input: {
           throw new Error('Rented Bandwidth is not ready. The operation has not been sent.');
         }
         const expectedBurn = Math.max(0, energy - availableEnergy) * pricing.energySun + bandwidth.burnSun;
+        if (plan.maxExecutionBurnSun !== undefined && expectedBurn > plan.maxExecutionBurnSun) {
+          throw new Error('Transaction fee changed. Refresh and confirm the new amount.');
+        }
         const cash = saved.rentalReservedSun ? Number(await input.tronWeb.trx.getBalance(input.wallet)) : balance;
         if (!Number.isSafeInteger(cash) || cash < (input.callValue || 0) + expectedBurn)
           throw new Error('Insufficient balance for the estimated network cost.');

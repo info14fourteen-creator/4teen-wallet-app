@@ -1119,7 +1119,7 @@ export async function registerAmbassadorWithOptions(
 
   const slugHash = buildAmbassadorSlugHash(normalizedSlug);
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address,
+  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
     approval: options?.feeApproval, identity: JSON.stringify(['register', slugHash]),
     contractAddress: FOURTEEN_CONTROLLER_ADDRESS, functionSelector: 'registerAsAmbassador(bytes32,bytes32)',
     parameters: [{ type: 'bytes32', value: slugHash }, { type: 'bytes32', value: ZERO_BYTES32 }] });
@@ -1335,7 +1335,7 @@ export async function confirmAmbassadorRegistrationEnergy(input: {
 export async function withdrawAmbassadorRewards(feeApproval?: OperationFeeApproval): Promise<AmbassadorWithdrawalReceipt> {
   const { wallet, privateKey } = await getSigningWalletContext();
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address,
+  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
     approval: feeApproval, identity: JSON.stringify(['withdraw', FOURTEEN_CONTROLLER_ADDRESS]),
     contractAddress: FOURTEEN_CONTROLLER_ADDRESS, functionSelector: 'withdrawRewards()' });
 

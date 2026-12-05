@@ -3,6 +3,7 @@ import { OperationFeeDetails } from '../../ui/operation-fee-details';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -37,11 +38,15 @@ import {
 import {
   clearFourteenSwapDraft,
   getFourteenSwapDraft,
+  saveFourteenSwapDraft,
 } from '../../services/swap/draft';
 import {
   buildSwapReview,
   confirmRecordedSwap,
+  closeDeliveredSwapRental,
   executeSwap,
+  restoreSavedSwapDraft,
+  SavedSwapRentalError,
   type FourteenSwapReview,
 } from '../../services/swap/sunio';
 import {
@@ -122,6 +127,8 @@ export default function SwapConfirmScreen() {
   const [review, setReview] = useState<FourteenSwapReview | null>(null);
   const [errorText, setErrorText] = useState('');
   const [rentalPending, setRentalPending] = useState(false);
+  const [savedRental, setSavedRental] = useState<SavedSwapRentalError | null>(null);
+  const [recovering, setRecovering] = useState(false);
   const [passcodeOpen, setPasscodeOpen] = useState(false);
   const [passcodeEntryOpen, setPasscodeEntryOpen] = useState(false);
   const [passcodeDigits, setPasscodeDigits] = useState('');
@@ -159,6 +166,7 @@ export default function SwapConfirmScreen() {
     try {
       setLoading(true);
       setErrorText('');
+      setSavedRental(null);
 
       const draft = await getFourteenSwapDraft();
 
@@ -176,6 +184,11 @@ export default function SwapConfirmScreen() {
       setRentalPending(false);
     } catch (error) {
       setReview(null);
+      if (error instanceof SavedSwapRentalError) {
+        setRentalPending(false);
+        setSavedRental(error);
+        return;
+      }
       if (error instanceof RentalDeliveryPendingError || error instanceof ConfirmationPendingError) {
         setRentalPending(true);
         return;
@@ -186,6 +199,31 @@ export default function SwapConfirmScreen() {
       setLoading(false);
     }
   }, [finishSwap, t]);
+
+  const restoreRentalSwap = async (original: SavedSwapRentalError) => {
+    setRecovering(true);
+    try {
+      await saveFourteenSwapDraft(await restoreSavedSwapDraft(original));
+      await load();
+    } catch {
+      notice.showErrorNotice(t('Unable to restore the original swap.'));
+    } finally { setRecovering(false); }
+  };
+
+  const confirmCloseUnsentSwap = (original: SavedSwapRentalError) => {
+    Alert.alert(t('Close previous swap?'),
+      t('This closes the unfinished swap locally. The rental payment and its history will remain; no refund is sent.'),
+      [{ text: t('Cancel'), style: 'cancel' }, { text: t('Close previous swap'), style: 'destructive', onPress: () => {
+        setRecovering(true);
+        void closeDeliveredSwapRental(original)
+          .then(load)
+          .catch(error => notice.showNeutralNotice(error instanceof Error && error.message
+            ? t('The previous swap cannot be closed yet. Check its status first.')
+            : t('Previous operation requires reconciliation.')))
+          .finally(() => setRecovering(false));
+      } }],
+    );
+  };
 
   const loadBiometricsState = useCallback(async () => {
     try {
@@ -553,7 +591,24 @@ export default function SwapConfirmScreen() {
         >
           <ScreenBrow label={t('Swap via SUN.io')} variant="back" />
 
-          {rentalPending ? (
+          {savedRental ? (
+            <View style={styles.noticeCard}>
+              <Text style={styles.noticeCardText}>{t(savedRental.canResume
+                ? 'The previous swap has a paid rental. Resume it without paying again, or close it if it was not sent.'
+                : 'The saved rental no longer covers this swap. No new payment was sent.')}</Text>
+              {savedRental.canResume ? (
+                <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} disabled={recovering}
+                  onPress={() => void restoreRentalSwap(savedRental)}>
+                  <Text style={styles.secondaryButtonText}>{t('Resume previous swap').toUpperCase()}</Text>
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} disabled={recovering}
+                onPress={() => confirmCloseUnsentSwap(savedRental)}>
+                <Text style={styles.secondaryButtonText}>{t('Close previous swap').toUpperCase()}</Text>
+              </TouchableOpacity>
+              {recovering ? <ActivityIndicator color={colors.accent} /> : null}
+            </View>
+          ) : rentalPending ? (
             <View style={styles.noticeCard}>
               <Text style={styles.noticeCardText}>{t('Confirmation is pending. Do not send another payment.')}</Text>
               <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton}

@@ -7,7 +7,9 @@ import android.os.Build
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
-private const val PREFIX = ".LauncherIcon_"
+// A distinct set discards explicit enabled/disabled flags from the test build
+// with the retired Classic icon, yielding one new primary icon on update.
+private const val PREFIX = ".LauncherIcon_v2_"
 
 class LauncherIconModule : Module() {
   private val lock = Any()
@@ -22,11 +24,11 @@ class LauncherIconModule : Module() {
         val selected = aliases.entries.firstOrNull { (id, component) ->
           when (context.packageManager.getComponentEnabledSetting(component)) {
             PackageManager.COMPONENT_ENABLED_STATE_ENABLED -> true
-            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> id == "classic"
+            PackageManager.COMPONENT_ENABLED_STATE_DEFAULT -> id == "black"
             else -> false
           }
-        }?.key ?: "classic"
-        mapOf("current" to selected, "available" to (aliases.size > 1 && aliases.containsKey("classic")))
+        }?.key ?: "black"
+        mapOf("current" to selected, "available" to (aliases.size > 1 && aliases.containsKey("black")))
       }
     }
 

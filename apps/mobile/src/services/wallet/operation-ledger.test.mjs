@@ -133,3 +133,36 @@ test('a saved allowance is reconciled as an intermediate stage, not a completed 
   assert.equal((await h.api.readRenewablePaidSwap('wallet')).stages.approval.feeSun, 3);
   await assert.rejects(h.api.finishOperationLedger('wallet', purpose), /not confirmed/i);
 });
+
+test('equivalent decimal formatting resumes the paid swap without changing its economic intent', () => {
+  const { api } = harness();
+  const original = JSON.stringify(['swap', 'wallet', 'usdt', '5', '3', { toTokenId: 'trx' }]);
+  const intent = { wallet: 'wallet', source: 'usdt', targetTokenId: 'trx', amount: '005,00', slippage: '3.00' };
+  assert.equal(api.matchesPaidSwapIntent(original, intent), true);
+  assert.equal(api.matchesPaidSwapIntent(original, { ...intent, amount: '5.000001' }), false);
+  assert.equal(api.matchesPaidSwapIntent(original, { ...intent, slippage: '3.01' }), false);
+});
+
+test('closing a delivered rental without a final swap preserves history and invalidates the old approval', async () => {
+  const h = harness();
+  const quote = { orderId: 'paid-order' };
+  const approval = { ...h.ledger.approval, purpose: 'swap', quote };
+  await h.api.writeOperationLedger({ ...h.ledger, approval, rentalReservedSun: 100 });
+  assert.equal(await h.api.archiveUnsentSwap('wallet', 'old-id', 'paid-order', async () => {
+    assert.equal(h.api.isExecutingContract('wallet'), true, 'closing must exclude a concurrent broadcast');
+  }), true);
+  assert.equal(h.api.isExecutingContract('wallet'), false);
+  assert.equal(await h.api.readOperationLedger('wallet', 'swap'), null);
+  assert.equal(await h.api.isSupersededOperation(approval), true);
+  assert.ok([...h.values.keys()].some(key => key.startsWith('operation-closed:v1:')));
+});
+
+test('closing a swap refuses both a recorded final signature and a stale order', async () => {
+  const h = harness();
+  const approval = { ...h.ledger.approval, purpose: 'swap', quote: { orderId: 'paid-order' } };
+  await h.api.writeOperationLedger({ ...h.ledger, approval, rentalReservedSun: 100 });
+  assert.equal(await h.api.archiveUnsentSwap('wallet', 'old-id', 'different-order', async () => assert.fail()), false);
+  h.values.set('recorded-transfer:v1:operation:wallet:swap:swap', JSON.stringify({ txId: 'b'.repeat(64) }));
+  assert.equal(await h.api.archiveUnsentSwap('wallet', 'old-id', 'paid-order', async () => assert.fail()), false);
+  assert.ok(await h.api.readOperationLedger('wallet', 'swap'));
+});

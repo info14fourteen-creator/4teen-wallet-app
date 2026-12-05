@@ -13,6 +13,7 @@ import {
 import { getWalletPortfolio } from './portfolio';
 import {
   getActiveWallet,
+  getWalletById,
   getWalletSecret,
   type WalletMeta,
 } from './storage';
@@ -49,6 +50,7 @@ export type SendAssetTransferInput = {
   amount: string;
   feeLimitSun?: number;
   expectedWalletAddress?: string;
+  expectedWalletId?: string;
   requireResources?: boolean;
   maxNetworkFeeSun?: number;
   feeApproval?: OperationFeeApproval;
@@ -231,19 +233,22 @@ function estimateTrc20TransferEnergy(
   });
 }
 
-async function getSigningContext(): Promise<{
+async function resolveTransferWallet(input: Pick<SendAssetTransferInput, 'expectedWalletId' | 'expectedWalletAddress'>) {
+  const wallet = input.expectedWalletId ? await getWalletById(input.expectedWalletId) : await getActiveWallet();
+  if (!wallet && input.expectedWalletId) throw new Error(translateNow('The original wallet is no longer available.'));
+  if (!wallet) throw new Error(translateNow('No active wallet selected.'));
+  if (input.expectedWalletAddress && wallet.address !== input.expectedWalletAddress) {
+    throw new Error('Active wallet changed. Reopen the transfer.');
+  }
+  if (wallet.kind === 'watch-only') throw new Error(translateNow('Watch-only wallet cannot sign transactions.'));
+  return wallet;
+}
+
+async function getSigningContext(input: SendAssetTransferInput): Promise<{
   wallet: WalletMeta;
   privateKey: string;
 }> {
-  const wallet = await getActiveWallet();
-
-  if (!wallet) {
-    throw new Error(translateNow('No active wallet selected.'));
-  }
-
-  if (wallet.kind === 'watch-only') {
-    throw new Error(translateNow('Watch-only wallet cannot sign transactions.'));
-  }
+  const wallet = await resolveTransferWallet(input);
 
   const secret = await getWalletSecret(wallet.id);
   let privateKey = normalizePrivateKey(secret?.privateKey || '');
@@ -284,10 +289,7 @@ export async function sendAssetTransfer(
     throw new Error(translateNow('Amount is required.'));
   }
 
-  const { wallet, privateKey } = await getSigningContext();
-  if (input.expectedWalletAddress && wallet.address !== input.expectedWalletAddress) {
-    throw new Error('Active wallet changed. Reopen the transfer.');
-  }
+  const { wallet, privateKey } = await getSigningContext(input);
   const tronWeb = createTronWeb(privateKey);
   const trxBalance = await getTokenDetails(wallet.address, TRX_TOKEN_ID, false, wallet.id);
 
@@ -375,7 +377,7 @@ export async function sendAssetTransfer(
 
   const guardedBurn = input.maxNetworkFeeSun !== undefined;
   if (input.feeApproval) {
-    const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address,
+    const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
       approval: input.feeApproval, identity: JSON.stringify(['send', tokenId, toAddress, amountRaw]),
       contractAddress: token.address, functionSelector: 'transfer(address,uint256)', parameters,
       beforeBroadcast: input.beforeBroadcast });
@@ -518,9 +520,7 @@ export async function estimateAssetTransfer(
     throw new Error(translateNow('Amount is required.'));
   }
 
-  const wallet = await getActiveWallet();
-  if (!wallet) throw new Error(translateNow('No active wallet selected.'));
-  if (wallet.kind === 'watch-only') throw new Error(translateNow('Watch-only wallet cannot sign transactions.'));
+  const wallet = await resolveTransferWallet(input);
   const tronWeb = createTronWeb();
   const available = await readLiveResources(tronWeb, wallet.address);
   const pricing = await getResourceUnitPricing(tronWeb);

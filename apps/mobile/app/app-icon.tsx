@@ -1,6 +1,6 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, Image, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useI18n, useLocaleLayout } from '../src/i18n';
 import { useNotice } from '../src/notice/notice-provider';
@@ -13,6 +13,8 @@ export default function AppIconScreen() {
   const { t } = useI18n();
   const locale = useLocaleLayout();
   const notice = useNotice();
+  const { width } = useWindowDimensions();
+  const previewSize = Math.round(Math.min(88, Math.max(42, (width - 64) * 0.22)));
   const [state, setState] = useState<LauncherIconState | null>(null);
   const [busy, setBusy] = useState<LauncherIconId | null>(null);
   const inFlight = useRef(false);
@@ -23,7 +25,7 @@ export default function AppIconScreen() {
     let active = true;
     const refresh = async () => {
       if (inFlight.current) return;
-      const current = await getLauncherIconState().catch(() => ({ available: false, current: 'classic' } as const));
+      const current = await getLauncherIconState().catch(() => ({ available: false, current: 'black' } as const));
       if (active && !inFlight.current) setState(current);
     };
     void refresh();
@@ -72,7 +74,7 @@ export default function AppIconScreen() {
               onPress={() => void choose(id)}
               style={({ pressed }) => [styles.option, selected && styles.selected, pressed && styles.pressed]}
             >
-              <View style={styles.previewFrame}>
+              <View style={[styles.previewFrame, { width: previewSize, height: previewSize }]}>
                 <Image source={image} style={styles.icon} resizeMode="cover" />
               </View>
               {selected || busy === id ? (
@@ -100,7 +102,7 @@ const styles = StyleSheet.create({
   },
   selected: { borderColor: colors.accent },
   pressed: { opacity: 0.8 },
-  previewFrame: { position: 'relative', overflow: 'hidden', width: '74%', maxWidth: 88, aspectRatio: 1, borderRadius: radius.md },
+  previewFrame: { position: 'relative', overflow: 'hidden', borderRadius: radius.md },
   icon: { position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' },
   badge: {
     position: 'absolute', end: 7, top: 7, width: 23, height: 23, borderRadius: 12,
