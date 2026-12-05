@@ -1,5 +1,5 @@
 import { formatOperationSun } from '../../services/wallet/operation-fee';
-import { useOperationFee } from '../../services/wallet/use-operation-fee';
+import { OperationFeeDetails } from '../../ui/operation-fee-details';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -18,7 +18,6 @@ import { Image } from 'expo-image';
 import ScreenBrow from '../../ui/screen-brow';
 import ScreenLoadingOverlay from '../../ui/screen-loading-overlay';
 import ScreenLoadingState from '../../ui/screen-loading-state';
-import SunioDisclosureCard from '../../ui/sunio-disclosure-card';
 import ApprovalAuthModal from '../../ui/approval-auth-modal';
 import { useNavigationInsets } from '../../ui/navigation';
 import { useBottomInset } from '../../ui/use-bottom-inset';
@@ -47,15 +46,7 @@ import {
   verifyPasscode,
 } from '../../security/local-auth';
 import { useWalletSession } from '../../wallet/wallet-session';
-import {
-  getEnergyResaleQuote,
-  rentEnergyForPurpose,
-  completeEnergyRental,
-  type EnergyResaleQuote,
-} from '../../services/energy-resale';
-import {
-  normalizeResourceAmount,
-} from '../../services/wallet/resources';
+import { completeEnergyRental } from '../../services/energy-resale';
 
 function decimalToRaw(amount: string, decimals: number) {
   const safe = String(amount || '').replace(',', '.').trim();
@@ -132,37 +123,18 @@ export default function SwapConfirmScreen() {
   const [biometricLabel, setBiometricLabel] = useState(t('Biometrics'));
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
-  const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
-  const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
-  const operationFee = useOperationFee({ wallet: review?.wallet.address, purpose: 'swap',
-    burnSun: review?.resources.estimatedBurnSun, resources: review?.resources, quote: energyQuote, loading: energyQuoteLoading });
-  const feeText = operationFee.plan
-    ? `${formatOperationSun(operationFee.plan.feeSun)} TRX (${t('no more than {{amount}} TRX', { amount: formatOperationSun(operationFee.plan.maxFeeSun) })})`
+  const feeText = review
+    ? `${formatOperationSun(review.feeApproval.feeSun)} TRX`
     : t('Calculating...');
-  const [energyRenting, setEnergyRenting] = useState(false);
+  const inFlight = useRef(false);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
-  const [pendingApprovalMode, setPendingApprovalMode] = useState<'swap' | 'rent'>('swap');
-  const routeChangedNoticeShownRef = useRef(false);
   const preserveNoticeOnExitRef = useRef(false);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
 
   useChromeLoading(loading || refreshing);
 
-  const estimatedEnergy =
-    normalizeResourceAmount(review?.resources.approval?.estimatedEnergy) +
-    normalizeResourceAmount(review?.resources.swap?.estimatedEnergy);
-  const estimatedBandwidth =
-    normalizeResourceAmount(review?.resources.approval?.estimatedBandwidth) +
-    normalizeResourceAmount(review?.resources.swap?.estimatedBandwidth);
-  const resourceEnergyShortfall =
-    normalizeResourceAmount(review?.resources.approval?.energyShortfall) +
-    normalizeResourceAmount(review?.resources.swap?.energyShortfall);
-  const resourceBandwidthShortfall =
-    normalizeResourceAmount(review?.resources.approval?.bandwidthShortfall) +
-    normalizeResourceAmount(review?.resources.swap?.bandwidthShortfall);
-  const canRentResources = resourceEnergyShortfall > 0 || resourceBandwidthShortfall > 0;
-  const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
+  const approvalProcessing = !passcodeOpen && submitting;
 
   const load = useCallback(async () => {
     try {
@@ -223,18 +195,11 @@ export default function SwapConfirmScreen() {
   }, [loadBiometricsState]);
 
   useEffect(() => {
-    if (!review?.routeChanged || routeChangedNoticeShownRef.current) return;
-    routeChangedNoticeShownRef.current = true;
-    notice.showNeutralNotice(t('Route updated before approval. Review the latest quote.'), 2600);
-  }, [notice, review?.routeChanged, t]);
-
-  useEffect(() => {
     setChromeHidden(passcodeOpen);
   }, [passcodeOpen, setChromeHidden]);
 
   useEffect(() => {
     return () => {
-      routeChangedNoticeShownRef.current = false;
       setChromeHidden(false);
       if (!preserveNoticeOnExitRef.current) {
         notice.hideNotice();
@@ -252,84 +217,14 @@ export default function SwapConfirmScreen() {
     }
   }, [load]);
 
-  useEffect(() => {
-    let cancelled = false;
-
-    if (!review || !canRentResources || review.wallet.kind === 'watch-only') {
-      setEnergyQuote(null);
-      setEnergyQuoteLoading(false);
+  const performSwap = useCallback(async () => {
+    if (!review || inFlight.current) return;
+    if (review.expiresAt <= Date.now()) {
+      notice.showNeutralNotice(t('Transaction fee expired. Refresh before approval.'), 3200);
+      await load();
       return;
     }
-
-    setEnergyQuoteLoading(true);
-    getEnergyResaleQuote({
-      purpose: 'swap',
-      wallet: review.wallet.address,
-      requiredEnergy: resourceEnergyShortfall,
-      requiredBandwidth: resourceBandwidthShortfall,
-    }).then((quote) => {
-      if (!cancelled) setEnergyQuote(quote);
-    }).finally(() => {
-      if (!cancelled) setEnergyQuoteLoading(false);
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    canRentResources,
-    estimatedBandwidth,
-    estimatedEnergy,
-    resourceBandwidthShortfall,
-    resourceEnergyShortfall,
-    review,
-  ]);
-
-  const performRentEnergy = useCallback(async () => {
-    if (!review || !energyQuote || energyRenting) return false;
-
-    try {
-      setErrorText('');
-      setEnergyRenting(true);
-      setApprovalStatusTitle(t('Preparing swap'));
-      setApprovalStatusMessage(t('Sending Energy rental payment...'));
-      await rentEnergyForPurpose({
-        purpose: 'swap',
-        wallet: review.wallet.address,
-        quote: energyQuote,
-        onProgress: (progress) => {
-          setApprovalStatusTitle(
-            progress.step === 'energy-ready' ? t('Energy is ready') : t('Preparing swap')
-          );
-          setApprovalStatusMessage(progress.message);
-        },
-      });
-      clearWalletRuntimeCaches(review.wallet.address);
-      preserveNoticeOnExitRef.current = true;
-      setApprovalStatusTitle(t('Starting swap'));
-      setApprovalStatusMessage(t('Energy is live. Starting swap...'));
-      await load();
-      return true;
-    } catch (error) {
-      console.warn(error);
-      setErrorText(error instanceof Error ? error.message : t('Energy rental failed.'));
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Energy rental failed.'),
-        4200
-      );
-      return false;
-    } finally {
-      setEnergyRenting(false);
-      setApprovalStatusTitle('');
-      setApprovalStatusMessage('');
-      setPasscodeOpen(false);
-      setPasscodeDigits('');
-      setPasscodeError('');
-    }
-  }, [energyQuote, energyRenting, load, notice, review, t]);
-
-  const performSwap = useCallback(async () => {
-    if (!review || submitting) return;
+    inFlight.current = true;
 
     try {
       setSubmitting(true);
@@ -337,7 +232,9 @@ export default function SwapConfirmScreen() {
       setApprovalStatusMessage(t('Submitting your swap to the network...'));
 
       const result = await executeSwap({
-        feeApproval: operationFee.approved.current ?? undefined,
+        feeApproval: review.feeApproval,
+        expiresAt: review.expiresAt,
+        usesPermit: review.usesPermit,
         route: review.route,
         amountIn: review.amountIn,
         slippage: review.slippage,
@@ -447,14 +344,15 @@ export default function SwapConfirmScreen() {
       console.warn(error);
       notice.showErrorNotice(error instanceof Error ? error.message : t('Swap failed.'), 3200);
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
-  }, [operationFee.approved, notice, review, router, submitting, t, triggerWalletDataRefresh]);
+  }, [load, notice, review, router, t, triggerWalletDataRefresh]);
 
   const handlePasscodeSubmit = useCallback(async () => {
-    if (submitting || energyRenting || passcodeDigits.length !== 6) return;
+    if (submitting || passcodeDigits.length !== 6) return;
 
     try {
       const ok = await verifyPasscode(passcodeDigits);
@@ -470,21 +368,13 @@ export default function SwapConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (pendingApprovalMode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performSwap();
-        }
-        return;
-      }
-
       await performSwap();
     } catch (error) {
       console.warn(error);
       setPasscodeError(t('Failed to verify passcode.'));
       setPasscodeDigits('');
     }
-  }, [energyRenting, passcodeDigits, pendingApprovalMode, performRentEnergy, performSwap, submitting, t]);
+  }, [passcodeDigits, performSwap, submitting, t]);
 
   useEffect(() => {
     if (passcodeOpen && passcodeDigits.length === 6) {
@@ -530,7 +420,7 @@ export default function SwapConfirmScreen() {
     closeApprovalAuth();
   }, [closeApprovalAuth]);
 
-  const handleBiometricApproval = useCallback(async (mode: 'swap' | 'rent' = pendingApprovalMode) => {
+  const handleBiometricApproval = useCallback(async () => {
     if (!canUseBiometrics) {
       openPasscodeEntry();
       return;
@@ -538,8 +428,7 @@ export default function SwapConfirmScreen() {
 
     try {
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage:
-          mode === 'rent' ? t('Confirm Energy Rental') : t('Confirm Swap'),
+        promptMessage: t('Confirm Swap'),
         fallbackLabel: t('Use Passcode'),
         cancelLabel: t('Cancel'),
       });
@@ -556,40 +445,34 @@ export default function SwapConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (mode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performSwap();
-        }
-        return;
-      }
-
       await performSwap();
     } catch (error) {
       console.warn(error);
     }
-  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performRentEnergy, performSwap, t]);
+  }, [canUseBiometrics, openPasscodeEntry, performSwap, t]);
 
-  const openApprovalAuth = useCallback((mode: 'swap' | 'rent', preferPasscode = false) => {
-    setPendingApprovalMode(mode);
+  const openApprovalAuth = useCallback(() => {
     setPasscodeError('');
     setPasscodeDigits('');
 
-    if (preferPasscode || !canUseBiometrics) {
+    if (!canUseBiometrics) {
       setPasscodeEntryOpen(true);
       setPasscodeOpen(true);
       return;
     }
 
-    void handleBiometricApproval(mode);
+    void handleBiometricApproval();
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
-    if (!operationFee.plan) return;
-    operationFee.approved.current = operationFee.plan;
-    if (!review || submitting) return;
-    openApprovalAuth('swap');
-  }, [operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting]);
+    if (!review || loading || refreshing || submitting || passcodeOpen) return;
+    if (review.expiresAt <= Date.now()) {
+      notice.showNeutralNotice(t('Transaction fee expired. Refresh before approval.'), 3200);
+      await load();
+      return;
+    }
+    openApprovalAuth();
+  }, [load, loading, notice, openApprovalAuth, passcodeOpen, refreshing, review, submitting, t]);
 
 
   if (loading && !review) {
@@ -633,8 +516,6 @@ export default function SwapConfirmScreen() {
             </View>
           ) : (
             <>
-              <SunioDisclosureCard />
-
               <View style={styles.heroCard}>
                 <Image
                   source={{ uri: review.outputToken.logo }}
@@ -692,7 +573,7 @@ export default function SwapConfirmScreen() {
                   (submitting || review.wallet.kind === 'watch-only') && styles.primaryButtonDisabled,
                 ]}
                 onPress={() => void handleApprove()}
-                disabled={submitting || !operationFee.plan || review.wallet.kind === 'watch-only'}
+                disabled={submitting || refreshing || loading || review.wallet.kind === 'watch-only'}
               >
                 {submitting ? (
                   <ActivityIndicator color={colors.white} />
@@ -759,18 +640,28 @@ export default function SwapConfirmScreen() {
                   </View>
 
                   <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('Transaction fee')}</Text>
+                    <Text style={styles.detailLabel}>{t('Estimated total fee')}</Text>
                     <Text style={styles.detailValueAccent}>
                       {feeText}
                     </Text>
                   </View>
+                  <OperationFeeDetails plan={review.feeApproval} rowStyle={styles.detailRow}
+                    labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />
+                  {review.feeApproval.quote ? (
+                    <View style={styles.detailRow}>
+                      <Text style={styles.detailLabel}>{t('Energy')} / {t('Bandwidth')}</Text>
+                      <Text style={styles.detailValue}>
+                        {review.feeApproval.quote.energyQuantity.toLocaleString()} / {(review.feeApproval.quote.bandwidthQuantity ?? 0).toLocaleString()}
+                      </Text>
+                    </View>
+                  ) : null}
                 </View>
               </View>
 
-              {review.routeChanged ? (
+              {review.provisional ? (
                 <View style={styles.noticeCard}>
                   <Text style={styles.noticeCardText}>
-                    {t('Route changed before approval. You are looking at the latest live quote.')}
+                    {t('The swap is simulated again before sending. The fee shown is an estimate.')}
                   </Text>
                 </View>
               ) : null}
@@ -805,13 +696,13 @@ export default function SwapConfirmScreen() {
         <ApprovalAuthModal
           visible={passcodeOpen}
           eyebrow={t('Swap via SUN.io')}
-          actionLabel={pendingApprovalMode === 'rent' ? t('Energy rental and swap') : t('Sign transaction')}
+          actionLabel={t('Sign transaction')}
           passcodeError={passcodeError}
           digitsLength={passcodeDigits.length}
           canUseBiometrics={canUseBiometrics}
           biometricLabel={biometricLabel}
           passcodeEntryOpen={passcodeEntryOpen}
-          submitting={submitting || energyRenting}
+          submitting={submitting}
           onRequestClose={closeApprovalAuth}
           onOpenPasscode={openPasscodeEntry}
           onClosePasscode={closePasscodeEntry}

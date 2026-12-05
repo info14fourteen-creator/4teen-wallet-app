@@ -9,19 +9,25 @@ const screens = [
   '../../../app/liquidity-confirm.tsx',
   '../../../app/ambassador-confirm.tsx',
   '../../../app/ambassador-withdraw-confirm.tsx',
-  '../../features/native-swap/swap-confirm-screen.android.tsx',
 ];
 for (const path of screens) {
-  test(`${path} uses the existing fee row with a shared total ceiling`, () => {
+  test(`${path} separates the expected fee from the rental and ceiling`, () => {
     const source = read(path);
     assert.match(source, /useOperationFee\(/);
     assert.match(source, /formatOperationSun\(operationFee\.plan\.feeSun\)/);
-    assert.match(source, /no more than \{\{amount\}\} TRX/);
-    assert.match(source, /formatOperationSun\(operationFee\.plan\.maxFeeSun\)/);
+    assert.match(source, /OperationFeeDetails plan=\{operationFee\.plan\}/);
     assert.match(source, /operationFee\.approved\.current/);
     assert.doesNotMatch(source, /<EnergyResaleCard|<ConfirmNetworkLoadCard/);
   });
 }
+test('swap confirmation displays and executes the same selected fee plan', () => {
+  const source = read('../../features/native-swap/swap-confirm-screen.android.tsx');
+  assert.match(source, /formatOperationSun\(review\.feeApproval\.feeSun\)/);
+  assert.match(source, /OperationFeeDetails plan=\{review\.feeApproval\}/);
+  assert.match(source, /feeApproval: review\.feeApproval/);
+  assert.match(source, /expiresAt: review\.expiresAt/);
+  assert.doesNotMatch(source, /useOperationFee\(|rentEnergyForPurpose\(/);
+});
 test('ordinary TRX transfers bypass the contract rental approval', () => {
   assert.match(read('../../../app/send-confirm.tsx'), /feeApproval: estimate\.token\.isNative \? undefined/);
 });

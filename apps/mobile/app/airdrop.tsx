@@ -307,7 +307,7 @@ function buildSocialCards(
       amount: 'TBA',
       when: translateNow('Rollout pending'),
       tone: 'red',
-      actionLabel: `${translateNow('OPEN')} ${title.toUpperCase()}`,
+      actionLabel: translateNow('Open {{platform}}', { platform: title }),
       actionable: true,
       socialUrl: AIRDROP_SOCIAL_URLS[key],
       Icon,

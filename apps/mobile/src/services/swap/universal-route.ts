@@ -1,0 +1,149 @@
+import { TronWeb, utils } from 'tronweb';
+import { parseRouteAPIResponse, TradePlanner, type Permit2Signature } from '@sun-protocol/universal-router-sdk';
+import { simulationSucceeded } from '../wallet/tron-fee.ts';
+export { simulationSucceeded } from '../wallet/tron-fee.ts';
+
+type RouteData = Parameters<typeof parseRouteAPIResponse>[0];
+export const UNIVERSAL_SWAP_SELECTOR = 'execute(bytes,bytes[],uint256)';
+export const MAX_SWAP_BANDWIDTH = 4096;
+export const PERMIT2_ADDRESS = 'TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9';
+export const TRX_ROUTE_ADDRESS = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
+export const PERMIT2_TYPES = {
+  PermitDetails: [
+    { name: 'token', type: 'address' }, { name: 'amount', type: 'uint160' },
+    { name: 'expiration', type: 'uint48' }, { name: 'nonce', type: 'uint48' },
+  ],
+  PermitSingle: [
+    { name: 'details', type: 'PermitDetails' }, { name: 'spender', type: 'address' },
+    { name: 'sigDeadline', type: 'uint256' },
+  ],
+};
+
+export function preparePermit(token: string, amount: string, spender: string, nonce: bigint, deadline: number) {
+  const hex = (address: string) => '0x' + TronWeb.address.toHex(address).slice(2);
+  if (BigInt(amount) <= 0n || BigInt(amount) >= 2n ** 160n || nonce < 0n || nonce >= 2n ** 48n)
+    throw new Error('Invalid Permit2 limits.');
+  return {
+    domain: { name: 'Permit2', chainId: 728126428, verifyingContract: hex(PERMIT2_ADDRESS) },
+    message: {
+      details: { token: hex(token), amount, expiration: String(deadline), nonce: String(nonce) },
+      spender: hex(spender), sigDeadline: String(deadline),
+    },
+  };
+}
+
+export function buildUniversalCall(route: RouteData, slippage: bigint, deadline: number, permit?: Permit2Signature) {
+  const trade = encodeUniversalTrade(route, slippage, permit);
+  const callValue = route.tokens[0] === TRX_ROUTE_ADDRESS ? Number(route.amountInRaw) : 0;
+  if (!Number.isSafeInteger(callValue)) throw new Error('Invalid swap amount.');
+  return { functionSelector: UNIVERSAL_SWAP_SELECTOR, callValue, parameters: [
+    { type: 'bytes', value: trade.commands }, { type: 'bytes[]', value: trade.inputs },
+    { type: 'uint256', value: String(deadline) },
+  ] };
+}
+
+export async function simulateSwapCall(tron: TronWeb, owner: string, call: {
+  contractAddress: string; functionSelector: string; callValue: number;
+  parameters: { type: string; value: unknown }[];
+}) {
+  const parameter = utils.abi.encodeParams(call.parameters.map(p => p.type),
+    call.parameters.map(p => p.type === 'address'
+      ? '0x' + TronWeb.address.toHex(String(p.value)).slice(2) : p.value)).replace(/^0x/, '');
+  return tron.fullNode.request<{ result?: { result?: boolean; message?: string }; energy_used?: number;
+    transaction?: { raw_data_hex?: string; ret?: { ret?: string; contractRet?: string }[] };
+    constant_result?: string[] }>('wallet/triggerconstantcontract', {
+    owner_address: owner, contract_address: call.contractAddress, function_selector: call.functionSelector,
+    parameter, call_value: call.callValue, visible: true,
+  }, 'post');
+}
+
+export function missingPermitAllowance(response: Awaited<ReturnType<typeof simulateSwapCall>>) {
+  const selector = response.constant_result?.[0]?.replace(/^0x/i, '').slice(0, 8).toLowerCase();
+  return !simulationSucceeded(response) && (selector === 'd81b2f2e' || selector === 'f96fb071');
+}
+const validAddress = (value: unknown): value is string => typeof value === 'string' &&
+  /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(value) && TronWeb.isAddress(value);
+const positiveRaw = (value: unknown) => typeof value === 'string' && /^[1-9]\d{0,77}$/.test(value);
+
+export function validateRoute(data: Record<string, unknown>, from: string, to: string, amountRaw: string) {
+  const { tokens, symbols, poolVersions, poolFees, poolKeys } = data;
+  if (!Array.isArray(tokens) || tokens.length < 2 || tokens.length > 6 ||
+      !tokens.every(validAddress) || new Set(tokens).size !== tokens.length ||
+      tokens[0] !== from || tokens.at(-1) !== to || data.amountInRaw !== amountRaw ||
+      !positiveRaw(data.amountInRaw) || !positiveRaw(data.amountOutRaw) ||
+      !Array.isArray(symbols) || symbols.length !== tokens.length ||
+      !symbols.every(s => typeof s === 'string' && s.length > 0 && s.length <= 48) ||
+      !Array.isArray(poolVersions) || poolVersions.length !== tokens.length - 1 ||
+      !poolVersions.every(v => typeof v === 'string') ||
+      !Array.isArray(poolFees) || poolFees.length !== tokens.length ||
+      !poolFees.every(fee => /^\d{1,8}$/.test(String(fee)) && Number(fee) <= 0xffffff) ||
+      !Array.isArray(poolKeys) || poolKeys.length !== poolVersions.length ||
+      data.containsUnverifiedHook === true) {
+    throw new Error('Invalid SUN.io route.');
+  }
+  poolVersions.forEach((version, i) => {
+    if (version !== 'v4') return;
+    const key = poolKeys[i];
+    if (!key || !validAddress(key.hooks) || !/^0x[a-f\d]{64}$/i.test(key.parameters) ||
+        !Number.isInteger(key.fee) || key.fee < 0 || key.fee > 0xffffff ||
+        !([key.token0, key.token1].includes(tokens[i]) && [key.token0, key.token1].includes(tokens[i + 1])) ||
+        data.containsUnverifiedHook !== false) throw new Error('Invalid SUN.io V4 pool.');
+  });
+  return { tokens, symbols, poolVersions, poolFees: poolFees.map(String), poolKeys,
+    amountInRaw: data.amountInRaw, amountOutRaw: data.amountOutRaw,
+    amountOutMinimumRaw: data.amountOutRaw, containsUnverifiedHook: data.containsUnverifiedHook } as RouteData;
+}
+
+export function encodeUniversalTrade(route: RouteData, slippageBips: bigint, permit?: Permit2Signature) {
+  if (slippageBips < 0n || slippageBips >= 10000n) throw new Error('Invalid slippage.');
+  const trade = parseRouteAPIResponse(route, false, { slippageBips });
+  if (trade.minimumAmountOut <= 0n || trade.pools.some(pool => !pool)) throw new Error('Unsupported SUN.io route.');
+  const planner = new TradePlanner([trade], false, { permitOptions: { permitEnabled: true, permit } });
+  planner.encode();
+  if (!planner.inputs.length) throw new Error('Empty SUN.io trade.');
+  return { commands: planner.commands, inputs: planner.inputs, minimumOut: trade.minimumAmountOut };
+}
+
+type ResourceStage = { estimatedEnergy: number; estimatedBandwidth: number };
+export function resourceDeficits(stages: ResourceStage[], available: {
+  energy: number; staked: number; free: number;
+}, paymentBandwidth = 0) {
+  const needs = stages.map(s => s.estimatedBandwidth);
+  function burnBytes(staked: number, free: number) {
+    let burned = 0;
+    for (const bytes of needs) {
+      if (staked >= bytes) staked -= bytes;
+      else if (free >= bytes) free -= bytes;
+      else burned += bytes;
+    }
+    return burned;
+  }
+  const burnBandwidth = burnBytes(available.staked, available.free);
+  let { staked, free } = available;
+  let paymentBurnBytes = 0;
+  if (staked >= paymentBandwidth) staked -= paymentBandwidth;
+  else if (free >= paymentBandwidth) free -= paymentBandwidth;
+  else paymentBurnBytes = paymentBandwidth;
+  let bandwidth = 0;
+  // On TRON a transaction uses a single bucket; delegation affects which bucket
+  // earlier transactions use. Find the smallest delegation for the full sequence.
+  while (burnBytes(staked + bandwidth, free) > 0) bandwidth++;
+  const energy = Math.max(0, stages.reduce((sum, s) => sum + s.estimatedEnergy, 0) - available.energy);
+  return { energy, bandwidth, burnBandwidth, paymentBurnBytes };
+}
+
+export function chooseNetRoute<T extends { minOutUsd: number; feeSun: number }>(routes: T[], trxUsd: number) {
+  if (!Number.isFinite(trxUsd) || trxUsd <= 0) throw new Error('TRX price is unavailable.');
+  let best: T | null = null;
+  let bestNet = -Infinity;
+  for (const route of routes) {
+    if (!Number.isFinite(route.minOutUsd) || route.minOutUsd <= 0 ||
+        !Number.isSafeInteger(route.feeSun) || route.feeSun < 0) continue;
+    const net = route.minOutUsd - route.feeSun / 1e6 * trxUsd;
+    if (net > bestNet || (net === bestNet && route.feeSun < best!.feeSun)) {
+      best = route;
+      bestNet = net;
+    }
+  }
+  return best;
+}

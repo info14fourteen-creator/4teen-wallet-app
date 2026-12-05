@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import * as feeSimulation from './tron-fee.ts';
 
 function load(name, dependencies) {
   const module = { exports: {} };
@@ -16,7 +17,7 @@ function load(name, dependencies) {
 }
 function scenario() {
   const values = new Map();
-  const state = { buys: 0, sends: 0, signs: 0, energy: 1000, fee: 100, deliveryFails: false, confirmFails: false, writeFails: false, pending: null };
+  const state = { buys: 0, sends: 0, signs: 0, feeLimit: 0, energy: 1000, deliveredEnergy: 1000, deliveredBandwidth: 2000, fee: 100, estimateFails: false, constantFails: false, deliveryFails: false, confirmFails: false, writeFails: false, pending: null };
   const storage = { getItem: async k => values.get(k) ?? null,
     setItem: async (k,v) => { if (state.writeFails) throw Error('Disk'); values.set(k,v); }, removeItem: async k => values.delete(k) };
   const recorded = load('./recorded-transfer.ts', { '../../privacy/async-storage': storage });
@@ -24,21 +25,30 @@ function scenario() {
   const fee = load('./operation-fee.ts', {});
   const tronWeb = {
     transactionBuilder: {
-      estimateEnergy: async () => ({ energy_required: state.energy }),
-      triggerSmartContract: async (_a,_s,options) => ({ result: { result: true }, transaction: {
+      estimateEnergy: async () => { throw Error('Unexpected budget estimator'); },
+      triggerConstantContract: async () => { if (state.constantFails) throw Error('constant call unavailable');
+        return { result: { result: true }, energy_used: state.energy, energy_penalty: 0, transaction: { ret: [{}] } }; },
+      triggerSmartContract: async (_a,_s,options) => { state.feeLimit = options.feeLimit; return { result: { result: true }, transaction: {
         txID: (++state.signs).toString(16).padStart(64,'0'), raw_data: { fee_limit: options.feeLimit },
-      } }),
+      } }; },
     },
-    trx: { getBalance: async () => state.balance ?? 1000000, sign: async tx => tx, sendRawTransaction: async () => { state.sends++; return { result: true }; } },
+    trx: { getBalance: async () => state.balance ?? 1000000,
+      getAccountResources: async () => ({ EnergyLimit: state.pending ? state.deliveredEnergy : 0, EnergyUsed: 0,
+        freeNetLimit: state.pending ? state.deliveredBandwidth : 0, freeNetUsed: 0 }),
+      sign: async tx => tx, sendRawTransaction: async () => { state.sends++; return { result: true }; } },
   };
   const deps = {
     '../energy-resale': { getPendingEnergyRentalQuote: async () => state.pending,
       rentEnergyForPurpose: async () => { if (!state.pending) state.buys++; state.pending = quote; if(state.deliveryFails) throw Error('Delivery pending'); } },
     './recorded-transfer': recorded, './operation-ledger': ledger, './operation-fee': fee,
+    '../swap/universal-route': { MAX_SWAP_BANDWIDTH: 4096,
+      simulateSwapCall: async () => ({ result: { result: !state.constantFails }, energy_used: state.energy,
+        transaction: { ret: [{}] } }) },
+    './tron-fee': feeSimulation,
     './resources': { getResourceUnitPricing: async () => ({ energySun: 1, bandwidthSun: 1 }), estimateSignedTransactionBandwidth: () => 300 },
     './send': { waitForTransferConfirmation: async txId => { if(state.confirmFails) throw Error('Unknown receipt'); return { txId, receipt: { fee: state.fee } }; } },
   };
-  const quote = { mode: 'tronix', amountSun: '1000', orderId: 'order', wallet: 'wallet', purpose: 'direct_buy' };
+  const quote = { mode: 'tronix', amountSun: '1000', energyQuantity: 1000, orderId: 'order', wallet: 'wallet', purpose: 'direct_buy' };
   const approval = { operationId: 'test-operation', wallet: 'wallet', purpose: 'direct_buy', maxFeeSun: 10000, feeSun: 1100, paymentSun: 100, quote };
   const input = { tronWeb, privateKey: 'unused', wallet: 'wallet', approval, identity: 'buy:1', contractAddress: 'contract', functionSelector: 'buyTokens()' };
   const restart = () => load('./contract-operation.ts', deps);
@@ -61,9 +71,40 @@ test('retry after completed cleanup returns the confirmed transaction', async ()
 });
 
 test('insufficient balance including call value stops before rental payment', async () => {
-  const s = scenario(); s.state.balance = 15000;
+  const s = scenario(); s.state.balance = 11099;
   await assert.rejects(s.executeContractOperation({ ...s.input, callValue: 10000 }), /balance/);
   assert.equal(s.state.buys, 0); assert.equal(s.state.sends, 0);
+});
+
+test('rental needs cash for the rental and payment, not the delegated Energy limit', async () => {
+  const s = scenario();
+  s.state.balance = 11100;
+  await s.executeContractOperation({ ...s.input, callValue: 10000 });
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+});
+
+test('failed preflight leaves no empty intent that blocks a different transfer', async () => {
+  const s = scenario(); s.state.balance = 0;
+  await assert.rejects(s.executeContractOperation(s.input), /balance/);
+  assert.equal(await s.ledger.readOperationLedger('wallet', 'direct_buy'), null);
+  s.state.balance = 1000000;
+  await s.restart().executeContractOperation({ ...s.input, identity: 'buy:2' });
+  assert.equal(s.state.sends, 1);
+});
+
+test('uses verified constant-call Energy without estimateEnergy', async () => {
+  const s = scenario();
+  await s.executeContractOperation(s.input);
+  assert.equal(s.state.sends, 1);
+});
+
+test('unavailable simulation never sends or reserves a rental', async () => {
+  const s = scenario(); s.state.constantFails = true;
+  await assert.rejects(s.executeContractOperation(s.input), /Energy|resources/);
+  assert.equal(s.state.sends, 0);
+  assert.equal(s.state.buys, 0);
+  assert.equal(await s.ledger.readOperationLedger('wallet', 'direct_buy'), null);
 });
 
 test('resuming a confirmed operation restores the enclosing transaction journal', async () => {
@@ -78,6 +119,31 @@ test('one confirmed operation persists before broadcast and accounts rental plus
   assert.equal(s.state.buys,1); assert.equal(s.state.sends,1);
   const ledger=await s.ledger.readOperationLedger('wallet','direct_buy');
   assert.equal(ledger.rentalReservedSun,1100); assert.equal(ledger.stages.execute.feeSun,100);
+});
+test('approved rental executes when delegated Energy replaces the burn reserve', async () => {
+  const s = scenario();
+  s.input.approval.maxFeeSun = 5000;
+  await s.executeContractOperation(s.input);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+  assert.ok(s.state.feeLimit >= s.state.energy);
+});
+test('rental cannot be paid when the remaining fee_limit cannot cover delegated Energy', async () => {
+  const s = scenario(); s.input.approval.maxFeeSun = 3500;
+  await assert.rejects(s.executeContractOperation(s.input), /budget/);
+  assert.equal(s.state.buys, 0); assert.equal(s.state.sends, 0);
+});
+test('incomplete Energy delivery stops the final transaction after one rental payment', async () => {
+  const s = scenario(); s.state.deliveredEnergy = 500;
+  await assert.rejects(s.executeContractOperation(s.input), /not ready/);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 0);
+});
+test('incomplete Bandwidth delivery stops the final transaction after one rental payment', async () => {
+  const s = scenario(); s.state.deliveredBandwidth = 100;
+  await assert.rejects(s.executeContractOperation(s.input), /Bandwidth/);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 0);
 });
 test('restart after a lost receipt confirms the same transaction without signing or spending again', async () => {
   const s=scenario(); s.state.confirmFails=true;
@@ -97,10 +163,10 @@ test('database write failure blocks every financial action', async () => {
   await assert.rejects(s.executeContractOperation(s.input),/Disk/);
   assert.equal(s.state.buys,0); assert.equal(s.state.sends,0);
 });
-test('if rent plus execution does not fit, burn is selected before rental payment', async () => {
-  const s=scenario(); s.input.approval.maxFeeSun=3500;
-  await s.executeContractOperation(s.input);
-  assert.equal(s.state.buys,0); assert.equal(s.state.sends,1);
+test('if approved rent plus execution does not fit, stop before payment or broadcast', async () => {
+  const s=scenario(); s.input.approval.maxFeeSun=3000;
+  await assert.rejects(s.executeContractOperation(s.input), /budget/);
+  assert.equal(s.state.buys,0); assert.equal(s.state.sends,0);
 });
 test('different operation cannot reuse a paid or pending intent', async () => {
   const s=scenario(); await s.executeContractOperation(s.input);
@@ -113,4 +179,32 @@ test('swap stages consume the same budget, not a fresh ceiling per call', async 
   await s.executeContractOperation({...s.input,stage:'approval'});
   await assert.rejects(s.executeContractOperation({...s.input,stage:'swap'}),/budget/);
   assert.equal(s.state.sends,1);
+});
+
+test('failed Universal Router simulation cannot rent resources or broadcast', async () => {
+  const s = scenario();
+  s.input.approval.purpose = 'swap';
+  s.state.constantFails = true;
+  await assert.rejects(s.executeContractOperation({ ...s.input, stage: 'swap' }), /simulation failed/);
+  assert.equal(s.state.buys, 0);
+  assert.equal(s.state.sends, 0);
+});
+
+test('delegated swap requires TRX for rental and call value, not the Energy ceiling again', async () => {
+  const s = scenario();
+  s.input.approval.purpose = 'swap';
+  s.input.callValue = 400;
+  s.state.balance = 1500;
+  await s.executeContractOperation({ ...s.input, stage: 'swap' });
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+});
+
+test('swap cannot buy a rental if paying it would leave too little TRX for call value', async () => {
+  const s = scenario();
+  s.input.approval.purpose = 'swap';
+  s.input.callValue = 401;
+  s.state.balance = 1500;
+  await assert.rejects(s.executeContractOperation({ ...s.input, stage: 'swap' }), /balance/);
+  assert.equal(s.state.buys, 0);
 });

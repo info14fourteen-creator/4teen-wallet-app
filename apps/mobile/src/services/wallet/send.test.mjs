@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { pollTransactionReceipt } from './confirmation-poll.ts';
+import * as feeSimulation from './tron-fee.ts';
 
 const SENDER = 'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT';
 const RECEIVER = 'TSbK3B9cgkVEYtipqZzeE9trChd8QmZkqp';
@@ -15,19 +17,26 @@ function load() {
     constructor() {
       this.transactionBuilder = {
         sendTrx: async () => ({ txID: txId, raw_data_hex: 'aa'.repeat(200) }),
-        triggerSmartContract: async (_address, _method, options) => { state.contractFeeLimit = options.feeLimit; return { transaction: { txID: txId, raw_data_hex: 'aa'.repeat(200) } }; },
-        estimateEnergy: async () => { if (state.estimateFails) throw new Error('RPC unavailable'); return { energy_required: 65000 }; },
+        triggerSmartContract: async (_address, _method, options) => { state.contractFeeLimit = options.feeLimit; return { result: { result: true }, transaction: { txID: txId, raw_data_hex: 'aa'.repeat(200) } }; },
+        estimateEnergy: async () => { throw new Error('Unexpected budget estimator'); },
+        triggerConstantContract: async () => {
+          if (state.estimateFails) throw new Error('RPC unavailable');
+          return { result: { result: true }, energy_used: state.energy ?? 65000,
+            energy_penalty: state.penalty ?? 0, transaction: { ret: state.ret ?? [{}] } };
+        },
       };
       this.trx = {
-        sign: async tx => ({ ...tx, signature: ['bb'.repeat(65)] }),
-        getChainParameters: async () => [], getEnergyPrices: async () => '', getBandwidthPrices: async () => '',
+        sign: async tx => { state.signs = (state.signs ?? 0) + 1; return { ...tx, signature: ['bb'.repeat(65)] }; },
+        getChainParameters: async () => [{ key: 'getEnergyFee', value: 420 }, { key: 'getTransactionFee', value: 1000 }],
+        getUnconfirmedAccount: async () => ({ address: RECEIVER }),
         getAccountResources: async () => state.resources,
         sendRawTransaction: async tx => { assert.equal(state.saved, true); assert.equal(tx.txID, txId); state.broadcasts++; state.info = { id: txId, blockNumber: 42, receipt: { result: 'SUCCESS' } }; return { result: true, txid: txId }; },
-        getTransactionInfo: async () => state.info,
+        getTransactionInfo: async () => state.hangInfo ? new Promise(() => {}) : state.info,
       };
     }
   }
   const deps = {
+    './confirmation-poll': { pollTransactionReceipt },
     './contract-operation': { executeContractOperation: async () => { throw new Error('Unexpected contract operation'); } },
     tronweb: { TronWeb },
     '../../config/tron': { buildTrongridHeaders: () => ({}), TRONGRID_BASE_URL: 'unused' },
@@ -38,16 +47,19 @@ function load() {
     },
     './portfolio': { getWalletPortfolio: async () => ({}) },
     './storage': { getActiveWallet: async () => ({ address: SENDER, id: 'id', kind: 'private-key' }), getWalletSecret: async () => ({ privateKey: '1'.repeat(64) }) },
-    './resources': {
-      getResourceBurnSun: ({ energyShortfall = 0, bandwidthShortfall = 0 }) => energyShortfall * 420 + bandwidthShortfall * 1000,
-      getResourceShortfall: (required, available) => Math.max(0, required - available),
-      normalizeResourceAmount: value => Math.max(0, Math.floor(Number(value) || 0)), normalizeSunAmount: value => Math.max(0, Number(value) || 0),
-    },
+    './tron-fee': feeSimulation,
     '../../settings/display-currency': { getDisplayCurrency: async () => 'USD' },
     '../../ui/currency-format': { formatDisplayCurrency: String },
     '../../i18n': { translateNow: text => text },
   };
   const module = { exports: {} };
+  function requireMock(name) { assert.ok(deps[name], name); return deps[name]; }
+  const resources = { exports: {} };
+  const sharedCode = ts.transpileModule(readFileSync(new URL('./resources.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  vm.runInNewContext(sharedCode, { module: resources, exports: resources.exports, require: requireMock });
+  deps['./resources'] = resources.exports;
   const code = ts.transpileModule(readFileSync(new URL('./send.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -57,6 +69,20 @@ function load() {
     beforeBroadcast: async hash => { assert.equal(hash, txId); state.saved = true; },
   } };
 }
+
+test('preview uses exact simulated Energy and performs no signing', async () => {
+  const s = load();
+  s.state.energy = 130285;
+  s.state.penalty = 100635;
+  s.state.resources = { freeNetLimit: 412 };
+  const review = await s.estimateAssetTransfer(s.input);
+  assert.equal(review.resources.estimatedEnergy, 130285);
+  assert.equal(review.resources.estimatedBurnSun, 130285 * 420);
+  assert.equal(s.state.signs, undefined);
+  assert.equal(s.state.broadcasts, 0);
+  s.state.ret = [{ ret: 'FAILED' }];
+  await assert.rejects(s.estimateAssetTransfer(s.input), /simulation failed/);
+});
 
 test('final contract transfer persists its hash before broadcast', async () => {
   const s = load();
@@ -111,7 +137,16 @@ test('confirmation accepts a mined success, rejects revert and retains pending u
   s.state.info.receipt.result = 'REVERT';
   await assert.rejects(s.waitForTransferConfirmation(s.txId), /REVERT/);
   s.state.info = {};
-  await assert.rejects(s.waitForTransferConfirmation(s.txId), /pending/);
+  await assert.rejects(s.waitForTransferConfirmation(s.txId, undefined, { maxWaitMs: 30, requestTimeoutMs: 10, pollDelayMs: 1 }), /pending/);
+});
+
+test('a hung node lookup returns a pending result without signing another transfer', async () => {
+  const s = load();
+  s.state.hangInfo = true;
+  await assert.rejects(s.waitForTransferConfirmation(s.txId, undefined, {
+    maxWaitMs: 30, requestTimeoutMs: 10, pollDelayMs: 1,
+  }), /pending/);
+  assert.equal(s.state.broadcasts, 0);
 });
 
 test('restart can rebroadcast the same unexpired signed transaction, never an expired one', async () => {
@@ -122,6 +157,6 @@ test('restart can rebroadcast the same unexpired signed transaction, never an ex
   assert.equal(s.state.broadcasts, 1);
   s.state.info = {};
   signed.raw_data.expiration = 1;
-  await assert.rejects(s.waitForTransferConfirmation(s.txId, signed), /pending/);
+  await assert.rejects(s.waitForTransferConfirmation(s.txId, signed, { maxWaitMs: 30, requestTimeoutMs: 10, pollDelayMs: 1 }), /pending/);
   assert.equal(s.state.broadcasts, 1);
 });

@@ -46,6 +46,7 @@
     ],
     "android": {
       "package": "me.fourteen.wallet",
+      "versionCode": 30,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/play-store-icon.png",
@@ -65,6 +66,7 @@
     "ios": {
       "bundleIdentifier": "me.fourteen.wallet",
       "supportsTablet": true,
+      "buildNumber": "38",
       "icon": "./assets/images/icon.png",
       "infoPlist": {
         "CFBundleDisplayName": "4TEEN",

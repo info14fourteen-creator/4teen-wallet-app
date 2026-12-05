@@ -20,14 +20,52 @@ export function formatOperationSun(value: number) {
   return (value / 1_000_000).toFixed(6).replace(/\.?0+$/, '') || '0';
 }
 
+export function operationFeeBreakdown(plan: OperationFeeApproval) {
+  const rentalSun = plan.quote ? money(Number(plan.quote.amountSun)) : 0;
+  return {
+    rentalSun,
+    networkSun: remainingOperationFee(plan.feeSun, [rentalSun]),
+    limitSun: money(plan.maxFeeSun),
+  };
+}
+
+export function calculateRentalExecutionFloor(input: {
+  stages: { estimatedEnergy?: number; energyPriceSun?: number; bandwidthPriceSun?: number }[];
+  rentedEnergy: number;
+}) {
+  let remainingRental = money(input.rentedEnergy);
+  let total = 0;
+  for (const stage of input.stages) {
+    const energy = money(Number(stage.estimatedEnergy || 0));
+    const covered = Math.min(energy, remainingRental);
+    remainingRental -= covered;
+    total += Math.ceil((energy - covered) * money(Number(stage.energyPriceSun || 0)) +
+      2000 * money(Number(stage.bandwidthPriceSun || 0)));
+  }
+  return money(total);
+}
+
+export function calculateRentalMaximumSun(input: {
+  rentalSun: number;
+  paymentSun: number;
+  stages: { estimatedEnergy?: number; energyPriceSun?: number; bandwidthPriceSun?: number }[];
+}) {
+  let maximum = money(input.rentalSun) + money(input.paymentSun);
+  for (const stage of input.stages) {
+    const energyFee = money(Number(stage.estimatedEnergy || 0)) * money(Number(stage.energyPriceSun || 0));
+    maximum += Math.ceil(energyFee * 1.15) + 2000 * money(Number(stage.bandwidthPriceSun || 0));
+  }
+  return money(maximum);
+}
+
 export function calculateOperationFee(input: { burnSun: number; maxFeeSun?: number; rentalSun?: number; paymentSun?: number; executionFloorSun?: number }) {
   const burnSun = money(input.burnSun);
-  const maxFeeSun = money(input.maxFeeSun ?? burnSun);
-  if (burnSun > maxFeeSun) throw new Error('Transaction fee exceeds its maximum');
   const rental = input.rentalSun === undefined ? null : money(input.rentalSun) + money(input.paymentSun ?? 0);
   if (rental !== null) money(rental);
   const executionFloor = money(input.executionFloorSun ?? 0);
-  const rent = rental !== null && rental > 0 && rental < burnSun && rental + executionFloor <= maxFeeSun;
+  const maxFeeSun = money(input.maxFeeSun ?? Math.max(burnSun, rental === null ? 0 : rental + executionFloor));
+  const rent = rental !== null && rental > 0 && rental + executionFloor <= maxFeeSun;
+  if (!rent && burnSun > maxFeeSun) throw new Error('Transaction fee exceeds its maximum');
   return { feeSun: rent ? rental! : burnSun, maxFeeSun, rent };
 }
 

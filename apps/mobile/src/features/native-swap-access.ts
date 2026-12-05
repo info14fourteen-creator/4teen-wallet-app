@@ -33,7 +33,7 @@ const IOS_UNAVAILABLE_EXCHANGE_ROUTE_IDS = new Set([
 ]);
 
 export function isNativeSwapEnabled(platform: string | undefined = process.env.EXPO_OS) {
-  return platform === 'android';
+  return platform === 'android' || platform === 'ios';
 }
 
 export function isDirectBuyEnabled(platform: string | undefined = process.env.EXPO_OS) {
@@ -48,7 +48,7 @@ export function getCoreWalletUtilityAction(
   platform: string | undefined = process.env.EXPO_OS
 ): CoreWalletUtilityAction {
   if (platform === 'ios') {
-    return { kind: 'swap-info', route: '/swap', labelKey: 'SWAP' };
+    return { kind: 'swap', route: '/swap', labelKey: 'SWAP' };
   }
   if (isNativeSwapEnabled(platform)) {
     return {

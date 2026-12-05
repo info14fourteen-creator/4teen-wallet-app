@@ -235,7 +235,7 @@ export default function AppHeader({
                 frames={[0, 119]}
                 speed={1.8}
               />
-              <Text style={styles.searchText}>
+              <Text style={styles.searchText} numberOfLines={1} ellipsizeMode="tail">
                 {t(
                   protocolSurfacesEnabled
                     ? 'crypto, address, dapp...'

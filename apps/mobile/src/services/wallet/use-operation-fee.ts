@@ -3,8 +3,9 @@ import { randomUUID } from 'expo-crypto';
 import type { EnergyResalePurpose, EnergyResaleQuote } from '../energy-resale';
 import { estimateAssetTransfer } from './send';
 import { TRX_TOKEN_ID } from '../tron/api';
-import { calculateOperationFee, type OperationFeeApproval } from './operation-fee';
-import { readOperationLedger } from './operation-ledger';
+import { calculateOperationFee, calculateRentalExecutionFloor, calculateRentalMaximumSun, type OperationFeeApproval } from './operation-fee';
+import { clearUnstartedOperationLedger, readOperationLedger } from './operation-ledger';
+import { getPendingEnergyRentalQuote } from '../energy-resale';
 import { calculateTransferFeeSun } from './transfer-fee';
 
 type ResourceCost = { estimatedEnergy?: number; energyPriceSun?: number; bandwidthPriceSun?: number };
@@ -22,6 +23,8 @@ export function useOperationFee(input: {
     setPlan(null);
     if (!wallet || loading || burnSun === undefined) return;
     void (async () => {
+      const pendingRental = await getPendingEnergyRentalQuote(purpose, wallet);
+      await clearUnstartedOperationLedger(wallet, purpose, Boolean(pendingRental));
       const existing = await readOperationLedger(wallet, purpose);
       if (existing) { if (!cancelled) setPlan(existing.approval); return; }
       let paymentSun = 0;
@@ -35,9 +38,17 @@ export function useOperationFee(input: {
       const fullBurn = parts.reduce((sum, part) => sum + Math.ceil(
         Number(part?.estimatedEnergy || 0) * Number(part?.energyPriceSun || 0) +
         2000 * Number(part?.bandwidthPriceSun || 0)), 0);
-      // Match the existing 15% burn-estimate safety margin, independent of the rental price.
-      const calculated = calculateOperationFee({ burnSun, maxFeeSun: Math.max(burnSun, Math.ceil(fullBurn * 1.15)),
-        executionFloorSun: fullBurn,
+      const executionFloorSun = quote ? calculateRentalExecutionFloor({
+        stages: parts.map(part => part || {}), rentedEnergy: Number(quote.energyQuantity || 0),
+      }) : fullBurn;
+      // TRON fee_limit must cover the full caller Energy allowance even when
+      // delegated Energy is expected to pay for it. It is a cap, not a charge.
+      const maxFeeSun = quote
+        ? calculateRentalMaximumSun({ rentalSun: Number(quote.amountSun), paymentSun,
+            stages: parts.map(part => part || {}) })
+        : Math.max(burnSun, Math.ceil(fullBurn * 1.15));
+      const calculated = calculateOperationFee({ burnSun, maxFeeSun,
+        executionFloorSun,
         rentalSun: quote ? Number(quote.amountSun) : undefined, paymentSun });
       if (!cancelled) setPlan({ operationId: randomUUID(), wallet, purpose, feeSun: calculated.feeSun,
         maxFeeSun: calculated.maxFeeSun, paymentSun, quote: calculated.rent ? quote : null });

@@ -16,13 +16,12 @@ test('displayed rental fee includes payment bandwidth while maximum is a total c
   assert.deepEqual(JSON.parse(JSON.stringify(calculateOperationFee({ burnSun: 12000000, rentalSun: 4000000, paymentSun: 300000 }))),
     { feeSun: 4300000, maxFeeSun: 12000000, rent: true });
 });
-test('unavailable or more expensive rental falls back before any payment', () => {
+test('unavailable rental falls back while a live quote remains preferred even if dearer', () => {
   const { calculateOperationFee } = load();
-  for (const rentalSun of [undefined, 13000000]) {
-    const fee = calculateOperationFee({ burnSun: 12000000, rentalSun, paymentSun: 0 });
-    assert.equal(fee.rent, false);
-    assert.equal(fee.feeSun, 12000000);
-  }
+  assert.equal(calculateOperationFee({ burnSun: 12000000 }).rent, false);
+  const preferred = calculateOperationFee({ burnSun: 12000000, rentalSun: 13000000, paymentSun: 0 });
+  assert.equal(preferred.rent, true);
+  assert.equal(preferred.feeSun, 13000000);
 });
 test('invalid amounts cannot become an approvable zero fee', () => {
   const { calculateOperationFee } = load();
@@ -34,6 +33,25 @@ test('preview never advertises rental when its execution cannot fit the total ce
     rentalSun: 2000, executionFloorSun: 10000 }).rent, false);
   assert.equal(calculateOperationFee({ burnSun: 10000, maxFeeSun: 11500,
     rentalSun: 1000, executionFloorSun: 10000 }).rent, true);
+});
+test('rented Energy is not charged again as network burn in the execution reserve', () => {
+  const { calculateRentalExecutionFloor, calculateOperationFee } = load();
+  assert.equal(calculateRentalExecutionFloor({ stages: [{ estimatedEnergy: 55000, energyPriceSun: 420, bandwidthPriceSun: 1000 }], rentedEnergy: 64000 }), 2000000);
+  assert.equal(calculateRentalExecutionFloor({ stages: [{ estimatedEnergy: 70000, energyPriceSun: 420, bandwidthPriceSun: 1000 }], rentedEnergy: 64000 }), 4520000);
+  assert.deepEqual(JSON.parse(JSON.stringify(calculateOperationFee({ burnSun: 23092000, maxFeeSun: 28855800,
+    rentalSun: 2482008, paymentSun: 1000000, executionFloorSun: 2000000 }))),
+  { feeSun: 3482008, maxFeeSun: 28855800, rent: true });
+});
+test('rental maximum is based on rental plus residual execution, not the full burn', () => {
+  const { calculateOperationFee } = load();
+  assert.deepEqual(JSON.parse(JSON.stringify(calculateOperationFee({ burnSun: 23092000, maxFeeSun: 9503119,
+    rentalSun: 2482008, paymentSun: 4021111, executionFloorSun: 2000000 }))),
+    { feeSun: 6503119, maxFeeSun: 9503119, rent: true });
+});
+test('rental ceiling reserves full Energy fee_limit even when Energy is delegated', () => {
+  const { calculateRentalMaximumSun } = load();
+  assert.equal(calculateRentalMaximumSun({ rentalSun: 2482008, paymentSun: 4021111,
+    stages: [{ estimatedEnergy: 55000, energyPriceSun: 420, bandwidthPriceSun: 1000 }] }), 35068119);
 });
 test('all spent and reserved costs consume the same maximum', () => {
   const { remainingOperationFee } = load();

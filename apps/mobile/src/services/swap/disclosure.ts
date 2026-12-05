@@ -1,4 +1,5 @@
-export const SUNIO_SMART_ROUTER_ADDRESS = 'TJ4NNy8xZEqsowCBhLvZ45LCqPdGjkET5j';
+export const SUNIO_UNIVERSAL_ROUTER_ADDRESS = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4';
+export const SUNIO_SMART_ROUTER_ADDRESS = SUNIO_UNIVERSAL_ROUTER_ADDRESS;
 
 export function buildSunioRouterExplorerUrl(): string {
   return `https://tronscan.org/#/contract/${SUNIO_SMART_ROUTER_ADDRESS}/code`;

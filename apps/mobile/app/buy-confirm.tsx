@@ -1,4 +1,5 @@
 import { formatOperationSun } from '../src/services/wallet/operation-fee';
+import { OperationFeeDetails } from '../src/ui/operation-fee-details';
 import { useOperationFee } from '../src/services/wallet/use-operation-fee';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -161,7 +162,7 @@ function AndroidBuyConfirmScreen() {
   const operationFee = useOperationFee({ wallet: review?.wallet.address, purpose: 'direct_buy',
     burnSun: review?.resources.estimatedBurnSun, resources: review?.resources, quote: energyQuote, loading: energyQuoteLoading });
   const feeText = operationFee.plan
-    ? `${formatOperationSun(operationFee.plan.feeSun)} TRX (${t('no more than {{amount}} TRX', { amount: formatOperationSun(operationFee.plan.maxFeeSun) })})`
+    ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
     : t('Calculating...');
   const [energyRenting, setEnergyRenting] = useState(false);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
@@ -172,7 +173,10 @@ function AndroidBuyConfirmScreen() {
   useChromeLoading(loading || refreshing);
 
   const lockReleaseParts = review ? formatLockReleaseParts(review.lockReleaseAt) : null;
-  const hasTrxForBurn = Boolean(review?.trxCoverage.canCoverBurn);
+  const missingTrxSun = review && operationFee.plan ? Math.max(0,
+    Math.round(review.amountTrxValue * 1_000_000) + operationFee.plan.feeSun -
+    review.trxCoverage.trxBalanceSun) : 0;
+  const hasTrxForBurn = Boolean(operationFee.plan && !missingTrxSun);
   const canRentResources = Boolean(
     review &&
       (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
@@ -269,15 +273,15 @@ function AndroidBuyConfirmScreen() {
   }, [notice, setChromeHidden]);
 
   useEffect(() => {
-    if (!review) return;
+    if (!review || !operationFee.plan) return;
 
-    if (!review.trxCoverage.canCoverBurn) {
+    if (missingTrxSun > 0) {
       if (burnWarningShownRef.current) return;
 
       burnWarningShownRef.current = true;
       notice.showErrorNotice(
         t('Not enough TRX for buy value and network burn. Top up at least {{amount}} TRX first.', {
-          amount: formatTrxFromSunAmount(review.trxCoverage.missingTrxSun),
+          amount: formatTrxFromSunAmount(missingTrxSun),
         }),
         3400
       );
@@ -286,7 +290,7 @@ function AndroidBuyConfirmScreen() {
 
     burnWarningShownRef.current = false;
     notice.hideNotice();
-  }, [notice, review, t]);
+  }, [missingTrxSun, notice, operationFee.plan, review, t]);
 
   const handleRefresh = useCallback(async () => {
     try {
@@ -517,11 +521,11 @@ function AndroidBuyConfirmScreen() {
     if (!operationFee.plan) return;
     operationFee.approved.current = operationFee.plan;
     if (!review || submitting) return;
-    if (!review.trxCoverage.canCoverBurn) {
+    if (missingTrxSun > 0) {
       const message = t(
         'Top up at least {{amount}} TRX to cover buy value and network burn.',
         {
-          amount: formatTrxFromSunAmount(review.trxCoverage.missingTrxSun),
+          amount: formatTrxFromSunAmount(missingTrxSun),
         }
       );
       setErrorText(message);
@@ -530,7 +534,7 @@ function AndroidBuyConfirmScreen() {
     }
 
     openApprovalAuth('buy');
-  }, [operationFee.plan, operationFee.approved, notice, openApprovalAuth, review, submitting, t]);
+  }, [missingTrxSun, operationFee.plan, operationFee.approved, notice, openApprovalAuth, review, submitting, t]);
 
 
   const handlePasscodeDigit = useCallback((digit: string) => {
@@ -731,7 +735,7 @@ function AndroidBuyConfirmScreen() {
                     </View>
 
                     <View style={styles.heroMetricCard}>
-                      <Text style={styles.heroMetricLabel}>{t('Transaction fee')}</Text>
+                      <Text style={styles.heroMetricLabel}>{t('Estimated total fee')}</Text>
                       <Text style={[styles.heroMetricValue, { fontSize: 12, lineHeight: 18, flexShrink: 1 }]}>
                         {feeText}
                       </Text>
@@ -798,11 +802,13 @@ function AndroidBuyConfirmScreen() {
                     </Text>
                   </View>
                   <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('Transaction fee')}</Text>
+                    <Text style={styles.detailLabel}>{t('Estimated total fee')}</Text>
                     <Text style={styles.detailValueAccent}>
                       {feeText}
                     </Text>
                   </View>
+                  <OperationFeeDetails plan={operationFee.plan} rowStyle={styles.detailRow}
+                    labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>{t('TRX Available')}</Text>
                     <Text style={styles.detailValue}>{review.trxBalance.toFixed(6)} TRX</Text>

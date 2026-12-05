@@ -24,10 +24,10 @@ const SEARCH_FIXTURE = [
   { id: 'route-whitepaper', route: '/whitepaper' },
 ];
 
-test('restores iOS swap as a read-only asset overview without native exchange', () => {
-  assert.equal(isNativeSwapEnabled('ios'), false);
+test('iOS swap uses the native route while keeping EARN navigation', () => {
+  assert.equal(isNativeSwapEnabled('ios'), true);
   assert.deepEqual(getCoreWalletUtilityAction('ios'), {
-    kind: 'swap-info',
+    kind: 'swap',
     route: '/swap',
     labelKey: 'SWAP',
   });
@@ -42,7 +42,7 @@ test('keeps the existing native swap footer action on Android', () => {
   });
 });
 
-test('iOS search exposes only informational buy and swap routes', () => {
+test('iOS search exposes swap and informational buy routes', () => {
   const iosRoutes = filterNativeExchangeEntries(SEARCH_FIXTURE, 'ios');
 
   assert.equal(iosRoutes.some((item) => item.route === '/swap'), true);

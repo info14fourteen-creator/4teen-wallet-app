@@ -7,7 +7,6 @@ import {
 import {
   FOURTEEN_CONTRACT,
   TRX_TOKEN_ID,
-  getAccountResources,
   getTokenDetails,
   type WalletAccountResources,
 } from '../tron/api';
@@ -18,9 +17,13 @@ import {
   type WalletMeta,
 } from './storage';
 import {
-  getResourceBurnSun,
+  clearWalletResourcePricingCache,
+  estimateSignedTransactionBandwidth,
   getResourceShortfall,
-  normalizeResourceAmount,
+  getAvailableResource,
+  getResourceUnitPricing,
+  readLiveResources,
+  nativeTransferBandwidthCost,
   normalizeSunAmount,
 } from './resources';
 import { getDisplayCurrency } from '../../settings/display-currency';
@@ -28,30 +31,16 @@ import { formatDisplayCurrency } from '../../ui/currency-format';
 import { translateNow } from '../../i18n';
 import { executeContractOperation } from './contract-operation';
 import type { OperationFeeApproval } from './operation-fee';
+import { pollTransactionReceipt } from './confirmation-poll';
+import { bandwidthCost, simulateContractEnergy } from './tron-fee';
 
 const DEFAULT_TRC20_FEE_LIMIT_SUN = 100_000_000;
 const DEFAULT_TRC20_EXECUTION_FEE_LIMIT_SUN = 150_000_000;
-const DEFAULT_TRC20_TRANSFER_ESTIMATED_ENERGY = 65_000;
-const DEFAULT_BANDWIDTH_PRICE_SUN = 1_000;
-const DEFAULT_ENERGY_PRICE_SUN = 420;
-const RESOURCE_PRICING_CACHE_TTL_MS = 2 * 60 * 1000;
 const TRON_DERIVATION_PATH = "m/44'/195'/0'/0/0";
 const MIN_FOURTEEN_REMAINDER_RAW = '1';
 
-type ResourceUnitPricing = {
-  energySun: number;
-  bandwidthSun: number;
-};
-
-let resourceUnitPricingCache:
-  | {
-      value: ResourceUnitPricing;
-      expiresAt: number;
-    }
-  | null = null;
-
 export function clearSendAssetCaches(): void {
-  resourceUnitPricingCache = null;
+  clearWalletResourcePricingCache();
 }
 
 export type SendAssetTransferInput = {
@@ -113,17 +102,6 @@ function createTronWeb(privateKey?: string) {
     headers: buildTrongridHeaders(),
     privateKey,
   });
-}
-
-async function readLiveResources(tronWeb: TronWeb, address: string): Promise<WalletAccountResources> {
-  const resources = await tronWeb.trx.getAccountResources(address);
-  return {
-    address,
-    energyLimit: Number(resources.EnergyLimit || 0),
-    energyUsed: Number(resources.EnergyUsed || 0),
-    bandwidthLimit: Number(resources.freeNetLimit || 0) + Number(resources.NetLimit || 0),
-    bandwidthUsed: Number(resources.freeNetUsed || 0) + Number(resources.NetUsed || 0),
-  };
 }
 
 function normalizePrivateKey(value: string) {
@@ -244,165 +222,13 @@ function assertTokenTransferWithinSpendableBalance(
   throw new Error(translateNow('Insufficient {{symbol}} balance.', { symbol }));
 }
 
-function parseUnitPriceValue(value: unknown, fallback: number) {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return Math.floor(value);
-  }
-
-  if (typeof value !== 'string') {
-    return fallback;
-  }
-
-  const safe = value.trim();
-  if (!safe) return fallback;
-
-  const direct = Number(safe);
-  if (Number.isFinite(direct) && direct > 0) {
-    return Math.floor(direct);
-  }
-
-  const latestSegment = safe.split(',').map((item) => item.trim()).filter(Boolean).pop() || '';
-  if (!latestSegment) return fallback;
-
-  const latestValue = Number(latestSegment.split(':').pop() || '');
-  if (Number.isFinite(latestValue) && latestValue > 0) {
-    return Math.floor(latestValue);
-  }
-
-  return fallback;
-}
-
-async function getResourceUnitPricing(tronWeb: TronWeb): Promise<ResourceUnitPricing> {
-  const now = Date.now();
-
-  if (resourceUnitPricingCache && resourceUnitPricingCache.expiresAt > now) {
-    return resourceUnitPricingCache.value;
-  }
-
-  let energySun = DEFAULT_ENERGY_PRICE_SUN;
-  let bandwidthSun = DEFAULT_BANDWIDTH_PRICE_SUN;
-
-  try {
-    const chainParameters = await tronWeb.trx.getChainParameters();
-    const energyParam = chainParameters.find((item: any) => item?.key === 'getEnergyFee');
-    const bandwidthParam = chainParameters.find((item: any) => item?.key === 'getTransactionFee');
-
-    energySun = parseUnitPriceValue(energyParam?.value, energySun);
-    bandwidthSun = parseUnitPriceValue(bandwidthParam?.value, bandwidthSun);
-  } catch {}
-
-  try {
-    const [energyPrices, bandwidthPrices] = await Promise.allSettled([
-      tronWeb.trx.getEnergyPrices(),
-      tronWeb.trx.getBandwidthPrices(),
-    ]);
-
-    if (energyPrices.status === 'fulfilled') {
-      energySun = parseUnitPriceValue(energyPrices.value, energySun);
-    }
-
-    if (bandwidthPrices.status === 'fulfilled') {
-      bandwidthSun = parseUnitPriceValue(bandwidthPrices.value, bandwidthSun);
-    }
-  } catch {}
-
-  const value = {
-    energySun,
-    bandwidthSun,
-  };
-
-  resourceUnitPricingCache = {
-    value,
-    expiresAt: now + RESOURCE_PRICING_CACHE_TTL_MS,
-  };
-
-  return value;
-}
-
-function getAvailableResource(resource: WalletAccountResources, kind: 'energy' | 'bandwidth') {
-  if (kind === 'energy') {
-    return getResourceShortfall(resource.energyLimit, resource.energyUsed);
-  }
-
-  return getResourceShortfall(resource.bandwidthLimit, resource.bandwidthUsed);
-}
-
-function estimateSignedTransactionBandwidth(unsignedTx: any, signedTx?: any) {
-  const rawBytes = normalizeResourceAmount(
-    Math.ceil(String(unsignedTx?.raw_data_hex || '').length / 2)
-  );
-  const signatures = Array.isArray(signedTx?.signature) ? signedTx.signature : [];
-  const signatureBytes = signatures.reduce((sum: number, item: unknown) => {
-    return sum + normalizeResourceAmount(Math.ceil(String(item || '').length / 2));
-  }, 0);
-
-  if (!signatures.length) {
-    return rawBytes;
-  }
-
-  return normalizeResourceAmount(rawBytes + signatureBytes + 6);
-}
-
-async function estimateTrc20TransferEnergy(
-  tronWeb: TronWeb,
-  contractAddress: string,
-  walletAddress: string,
-  toAddress: string,
-  amountRaw: string,
-  feeLimitSun: number,
-  strict = false
+function estimateTrc20TransferEnergy(
+  tronWeb: TronWeb, contractAddress: string, ownerAddress: string, toAddress: string, amountRaw: string,
 ) {
-  const parameters = [
-    { type: 'address', value: toAddress },
-    { type: 'uint256', value: amountRaw },
-  ];
-
-  try {
-    const directEstimate = await tronWeb.transactionBuilder.estimateEnergy(
-      contractAddress,
-      'transfer(address,uint256)',
-      {
-        feeLimit: feeLimitSun,
-        callValue: 0,
-      },
-      parameters,
-      walletAddress
-    );
-
-    const estimated = normalizeResourceAmount((directEstimate as any)?.energy_required);
-
-    if (estimated > 0) {
-      return estimated;
-    }
-  } catch {
-    // Some Trongrid nodes either do not support estimateEnergy or rate-limit it.
-    // Keep the confirmation usable and fall back to constant call/default sizing.
-  }
-
-  try {
-    const constantResult = await tronWeb.transactionBuilder.triggerConstantContract(
-      contractAddress,
-      'transfer(address,uint256)',
-      {
-        feeLimit: feeLimitSun,
-        callValue: 0,
-      },
-      parameters,
-      walletAddress
-    );
-
-    const estimated = normalizeResourceAmount(
-      Number((constantResult as any)?.energy_used || 0) +
-        Number((constantResult as any)?.energy_penalty || 0)
-    );
-
-    if (estimated > 0) {
-      return estimated;
-    }
-  } catch {}
-
-  if (strict) throw new Error('Unable to verify transfer Energy requirements. The transfer has not been sent.');
-  return DEFAULT_TRC20_TRANSFER_ESTIMATED_ENERGY;
+  return simulateContractEnergy({ tronWeb, contractAddress, ownerAddress,
+    functionSelector: 'transfer(address,uint256)', callValue: 0,
+    parameters: [{ type: 'address', value: toAddress }, { type: 'uint256', value: amountRaw }],
+  });
 }
 
 async function getSigningContext(): Promise<{
@@ -484,16 +310,10 @@ export async function sendAssetTransfer(
 
     const signedTx = await tronWeb.trx.sign(unsignedTx, privateKey);
     const pricing = await getResourceUnitPricing(tronWeb);
-    const available = input.requireResources || input.maxNetworkFeeSun !== undefined
-      ? await readLiveResources(tronWeb, wallet.address)
-      : await getAccountResources(wallet.address);
+    const available = await readLiveResources(tronWeb, wallet.address);
     const estimatedBandwidth = estimateSignedTransactionBandwidth(unsignedTx, signedTx);
-    const availableBandwidth = getAvailableResource(available, 'bandwidth');
-    const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-    const estimatedBurnSun = getResourceBurnSun({
-      bandwidthShortfall,
-      bandwidthPriceSun: pricing.bandwidthSun,
-    });
+    const { shortfall: bandwidthShortfall, burnSun: estimatedBurnSun } =
+      await nativeTransferBandwidthCost(tronWeb, toAddress, estimatedBandwidth, available, pricing);
     const totalRequiredSun = Number(amountRaw) + estimatedBurnSun;
 
     if (input.maxNetworkFeeSun !== undefined && (
@@ -561,9 +381,7 @@ export async function sendAssetTransfer(
       beforeBroadcast: input.beforeBroadcast });
     return { txId, explorerUrl: `https://tronscan.org/#/transaction/${txId}`, receipt: null };
   }
-  const available = input.requireResources || guardedBurn
-    ? await readLiveResources(tronWeb, wallet.address)
-    : await getAccountResources(wallet.address);
+  const available = await readLiveResources(tronWeb, wallet.address);
   const pricing = await getResourceUnitPricing(tronWeb);
   // Bound bandwidth separately because a contract fee_limit covers Energy only.
   const bandwidthReserveSun = Math.ceil(1000 * pricing.bandwidthSun);
@@ -586,11 +404,9 @@ export async function sendAssetTransfer(
     wallet.address
   );
 
-  const unsignedTx =
-    (triggerResult as any)?.transaction ||
-    (triggerResult as any)?.transaction?.transaction;
+  const unsignedTx = triggerResult.transaction;
 
-  if (!unsignedTx) {
+  if (!triggerResult.result?.result || !unsignedTx) {
     throw new Error(translateNow('Failed to build TRC20 transfer transaction.'));
   }
 
@@ -601,24 +417,16 @@ export async function sendAssetTransfer(
     wallet.address,
     toAddress,
     amountRaw,
-    contractFeeLimitSun,
-    input.requireResources === true || guardedBurn
   );
   const estimatedBandwidth = estimateSignedTransactionBandwidth(unsignedTx, signedTx);
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
+  const energyShortfall = getResourceShortfall(estimatedEnergy, getAvailableResource(available, 'energy'));
+  const { shortfall: bandwidthShortfall, burnSun: bandwidthBurnSun } =
+    bandwidthCost(estimatedBandwidth, available, pricing.bandwidthSun);
+  const estimatedBurnSun = energyShortfall * pricing.energySun + bandwidthBurnSun;
 
   if (guardedBurn && (estimatedBandwidth > 1000 ||
       estimatedBurnSun > Number(input.maxNetworkFeeSun) ||
-      energyShortfall * pricing.energySun > contractFeeLimitSun)) {
+      estimatedEnergy * pricing.energySun > contractFeeLimitSun)) {
     throw new Error('Transaction fee changed. Refresh and confirm the new amount.');
   }
 
@@ -654,35 +462,37 @@ export async function sendAssetTransfer(
   };
 }
 
-export async function waitForTransferConfirmation(txId: string, signedTransaction?: unknown): Promise<SendAssetTransferResult> {
+export async function waitForTransferConfirmation(
+  txId: string,
+  signedTransaction?: unknown,
+  pollOptions?: { maxWaitMs?: number; requestTimeoutMs?: number; pollDelayMs?: number },
+): Promise<SendAssetTransferResult> {
   const tronWeb = createTronWeb();
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    let info: any = null;
-    try {
-      info = await tronWeb.trx.getTransactionInfo(txId);
-    } catch {
-      // A temporarily unavailable node is not proof that a transaction failed.
-    }
-    if (info?.id === txId && typeof info.blockNumber === 'number') {
-      const result = info.receipt?.result || info.result;
-      if (result && result !== 'SUCCESS') throw new Error(`Transaction failed: ${result} (${txId})`);
-      return { txId, explorerUrl: `https://tronscan.org/#/transaction/${txId}`, receipt: info };
-    }
-    if (attempt === 0 && signedTransaction) {
-      const transaction = signedTransaction as any;
-      if (transaction.txID !== txId) throw new Error('Stored transaction hash mismatch');
-      if (Number(transaction.raw_data?.expiration || 0) > Date.now()) {
-        try {
-          // Rebroadcast the identical signed transaction, never create a new payment.
-          await tronWeb.trx.sendRawTransaction(transaction);
-        } catch {
-          // A duplicate response or lost acknowledgement still requires a chain read.
+  const storedTransaction = signedTransaction as any;
+  if (storedTransaction && storedTransaction.txID !== txId) {
+    throw new Error('Stored transaction hash mismatch');
+  }
+  let rebroadcastChecked = false;
+  const info = await pollTransactionReceipt({
+    txId,
+    ...pollOptions,
+    read: async () => {
+      const receipt = await tronWeb.trx.getTransactionInfo(txId);
+      if (!rebroadcastChecked && !receipt?.id && storedTransaction) {
+        rebroadcastChecked = true;
+        if (Number(storedTransaction.raw_data?.expiration || 0) > Date.now()) {
+          try {
+            // Rebroadcast the identical signed transaction, never create a new payment.
+            await tronWeb.trx.sendRawTransaction(storedTransaction);
+          } catch {
+            // A duplicate response or lost acknowledgement still requires a chain read.
+          }
         }
       }
-    }
-    await new Promise(resolve => setTimeout(resolve, 3000));
-  }
-  throw new Error(`Transaction confirmation is pending. Retry to check the same transaction: ${txId}`);
+      return receipt;
+    },
+  });
+  return { txId, explorerUrl: `https://tronscan.org/#/transaction/${txId}`, receipt: info };
 }
 
 export async function estimateAssetTransfer(
@@ -704,9 +514,11 @@ export async function estimateAssetTransfer(
     throw new Error(translateNow('Amount is required.'));
   }
 
-  const { wallet, privateKey } = await getSigningContext();
-  const tronWeb = createTronWeb(privateKey);
-  const available = await getAccountResources(wallet.address);
+  const wallet = await getActiveWallet();
+  if (!wallet) throw new Error(translateNow('No active wallet selected.'));
+  if (wallet.kind === 'watch-only') throw new Error(translateNow('Watch-only wallet cannot sign transactions.'));
+  const tronWeb = createTronWeb();
+  const available = await readLiveResources(tronWeb, wallet.address);
   const pricing = await getResourceUnitPricing(tronWeb);
   const trxBalance = await getTokenDetails(wallet.address, TRX_TOKEN_ID, false, wallet.id);
 
@@ -727,15 +539,10 @@ export async function estimateAssetTransfer(
       Number(amountRaw),
       wallet.address
     );
-    const signedTx = await tronWeb.trx.sign(unsignedTx, privateKey);
 
-    const estimatedBandwidth = estimateSignedTransactionBandwidth(unsignedTx, signedTx);
-    const availableBandwidth = getAvailableResource(available, 'bandwidth');
-    const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-    const estimatedBurnSun = getResourceBurnSun({
-      bandwidthShortfall,
-      bandwidthPriceSun: pricing.bandwidthSun,
-    });
+    const estimatedBandwidth = estimateSignedTransactionBandwidth(unsignedTx);
+    const { shortfall: bandwidthShortfall, burnSun: estimatedBurnSun } =
+      await nativeTransferBandwidthCost(tronWeb, toAddress, estimatedBandwidth, available, pricing);
 
     return {
       wallet,
@@ -807,37 +614,27 @@ export async function estimateAssetTransfer(
     wallet.address
   );
 
-  const unsignedTx =
-    (triggerResult as any)?.transaction ||
-    (triggerResult as any)?.transaction?.transaction;
+  const unsignedTx = triggerResult.transaction;
 
-  if (!unsignedTx) {
+  if (!triggerResult.result?.result || !unsignedTx) {
     throw new Error(translateNow('Failed to build TRC20 transfer transaction.'));
   }
 
-  const signedTx = await tronWeb.trx.sign(unsignedTx, privateKey);
   const estimatedEnergy = await estimateTrc20TransferEnergy(
     tronWeb,
     token.address,
     wallet.address,
     toAddress,
     amountRaw,
-    feeLimitSun
   );
-  const estimatedBandwidth = estimateSignedTransactionBandwidth(unsignedTx, signedTx);
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
+  const estimatedBandwidth = estimateSignedTransactionBandwidth(unsignedTx);
+  const energyShortfall = getResourceShortfall(estimatedEnergy, getAvailableResource(available, 'energy'));
+  const { shortfall: bandwidthShortfall, burnSun: bandwidthBurnSun } =
+    bandwidthCost(estimatedBandwidth, available, pricing.bandwidthSun);
+  const estimatedBurnSun = energyShortfall * pricing.energySun + bandwidthBurnSun;
   const recommendedFeeLimitSun = Math.max(
     1_000_000,
-    Math.min(DEFAULT_TRC20_FEE_LIMIT_SUN, Math.ceil(Math.max(estimatedBurnSun, 500_000) * 1.15))
+    Math.min(DEFAULT_TRC20_FEE_LIMIT_SUN, Math.ceil(Math.max(estimatedEnergy * pricing.energySun, 500_000) * 1.15))
   );
 
   return {

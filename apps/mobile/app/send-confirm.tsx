@@ -1,4 +1,5 @@
 import { formatOperationSun } from '../src/services/wallet/operation-fee';
+import { OperationFeeDetails } from '../src/ui/operation-fee-details';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -37,6 +38,7 @@ import {
   type SendAssetTransferEstimate,
 } from '../src/services/wallet/send';
 import { sendWithResources } from '../src/services/wallet/resource-transfer';
+import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
 import { calculateTransferFeeSun } from '../src/services/wallet/transfer-fee';
 import { acknowledgeRecordedTransfer, getRecordedTransfer } from '../src/services/wallet/recorded-transfer';
 import { getActiveWallet } from '../src/services/wallet/storage';
@@ -230,7 +232,7 @@ export default function SendConfirmScreen() {
   const feeText = estimate?.token.isNative
     ? (transactionFeeSun === null ? t('Calculating...') : `${formatTrxFromSunAmount(transactionFeeSun)} TRX`)
     : operationFee.plan
-      ? `${formatOperationSun(operationFee.plan.feeSun)} TRX (${t('no more than {{amount}} TRX', { amount: formatOperationSun(operationFee.plan.maxFeeSun) })})`
+      ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
       : t('Calculating...');
   const approvalProcessing = !passcodeOpen && (sending || energyRenting);
 
@@ -266,12 +268,7 @@ export default function SendConfirmScreen() {
         tokenId: TRX_TOKEN_ID, toAddress: quote.paymentAddress, amount: quote.amountTrx,
       }) : null;
       if (payment && payment.wallet.address !== estimate.wallet.address) throw new Error('Active wallet changed.');
-      // A contract burn budget includes the sender's conservative bandwidth reserve.
-      const burnBudget = !quote && canRentEnergyForSend && !estimate.token.isNative
-        ? Math.ceil(estimate.resources.energyShortfall * estimate.resources.energyPriceSun +
-            1000 * estimate.resources.bandwidthPriceSun)
-        : estimate.resources.estimatedBurnSun;
-      const fee = calculateTransferFeeSun(burnBudget, quote, payment?.resources.estimatedBurnSun);
+      const fee = calculateTransferFeeSun(estimate.resources.estimatedBurnSun, quote, payment?.resources.estimatedBurnSun);
       if (!cancelled) { setEnergyQuote(quote); setTransactionFeeSun(fee); }
     }).catch(() => {
       if (!cancelled) { setEnergyQuote(null); setErrorText(t('Unable to calculate transaction fee. Please try again.')); }
@@ -382,6 +379,16 @@ export default function SendConfirmScreen() {
       router.replace('/wallet');
     } catch (error) {
       console.warn(error);
+      if (error instanceof ConfirmationPendingError) {
+        setPasscodeOpen(false);
+        notice.showNeutralNotice(
+          t('Transfer submitted. Confirmation is pending; check history before sending again.'),
+          6000
+        );
+        preserveNoticeOnExitRef.current = true;
+        router.replace('/wallet');
+        return;
+      }
       notice.showErrorNotice(
         error instanceof Error ? error.message : t('Transaction broadcast failed.'),
         3200
@@ -588,7 +595,7 @@ export default function SendConfirmScreen() {
                   </View>
 
                   <View style={styles.heroTokenSide}>
-                    <Text style={styles.heroBurnSideLabel}>{t('Transaction fee')}</Text>
+                    <Text style={styles.heroBurnSideLabel}>{t('Estimated total fee')}</Text>
                     <Text
                       style={[
                         styles.heroBurnSideValue,
@@ -647,11 +654,13 @@ export default function SendConfirmScreen() {
                   </View>
 
                   <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('Transaction fee')}</Text>
+                    <Text style={styles.detailLabel}>{t('Estimated total fee')}</Text>
                     <Text style={styles.detailValueAccent}>
                       {feeText}
                     </Text>
                   </View>
+                  <OperationFeeDetails plan={operationFee.plan} nativeFeeSun={estimate.token.isNative ? transactionFeeSun : null} rowStyle={styles.detailRow}
+                    labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />
 
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>{t('TRX Available')}</Text>

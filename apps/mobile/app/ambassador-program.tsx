@@ -524,7 +524,7 @@ function CabinetView({
       <ProductStatGrid
         items={[
           {
-            eyebrow: t('Slug'),
+            eyebrow: t('Referral ID'),
             value: profile.slug || '—',
             body: profile.status === 'inactive' ? t('INACTIVE') : t('ACTIVE'),
           },
@@ -672,7 +672,7 @@ function CabinetView({
         open={sections.buyers}
         onToggle={onToggleSection}
         eyebrow={t('BUYERS')}
-        title={t('Bound buyers')}
+        title={t('Linked buyers')}
         empty={t('No bound buyers yet.')}
         rows={cabinet.buyersRows}
         total={cabinet.buyersTotal}

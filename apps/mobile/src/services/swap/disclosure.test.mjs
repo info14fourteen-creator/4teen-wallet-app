@@ -16,16 +16,16 @@ test('describes SUN.io as the provider without assigning custody to 4TEEN', () =
     custodyKey:
       '4TEEN does not operate SUN.io, act as your counterparty, or take custody of your assets.',
     signatureKey: 'You review and sign every blockchain transaction with your own wallet.',
-    routerAddress: 'TJ4NNy8xZEqsowCBhLvZ45LCqPdGjkET5j',
+    routerAddress: 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4',
     routerExplorerUrl:
-      'https://tronscan.org/#/contract/TJ4NNy8xZEqsowCBhLvZ45LCqPdGjkET5j/code',
+      'https://tronscan.org/#/contract/TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4/code',
   });
 });
 
 test('links the published SUN.io router address to Tronscan', () => {
-  assert.equal(SUNIO_SMART_ROUTER_ADDRESS, 'TJ4NNy8xZEqsowCBhLvZ45LCqPdGjkET5j');
+  assert.equal(SUNIO_SMART_ROUTER_ADDRESS, 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4');
   assert.equal(
     buildSunioRouterExplorerUrl(),
-    'https://tronscan.org/#/contract/TJ4NNy8xZEqsowCBhLvZ45LCqPdGjkET5j/code'
+    'https://tronscan.org/#/contract/TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4/code'
   );
 });

@@ -3,14 +3,9 @@ import AsyncStorage from '../privacy/async-storage';
 
 import { buildTrongridHeaders, FOURTEEN_API_BASE_URL, TRONGRID_BASE_URL } from '../config/tron';
 import { translateNow } from '../i18n';
-import { getAccountResources, getTokenDetails, TRX_TOKEN_ID } from './tron/api';
+import { getTokenDetails, TRX_TOKEN_ID } from './tron/api';
 import {
   estimateContractCallResources,
-  getAvailableResource,
-  getResourceBurnSun,
-  getResourceShortfall,
-  getResourceUnitPricing,
-  normalizeResourceAmount,
   type ContractCallResourceEstimate,
 } from './wallet/resources';
 import { normalizePrivateKey, isValidPrivateKey } from './wallet/import';
@@ -35,11 +30,7 @@ const AMBASSADOR_CACHE_TTL_MS = 45_000;
 const AMBASSADOR_POSITIVE_IDENTITY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const AMBASSADOR_ALLOCATION_HEALTH_CACHE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_REGISTER_FEE_LIMIT_SUN = 180_000_000;
-const DEFAULT_REGISTER_ESTIMATED_ENERGY = 98_297;
-const DEFAULT_REGISTER_ESTIMATED_BANDWIDTH = 345;
 const DEFAULT_WITHDRAW_FEE_LIMIT_SUN = 120_000_000;
-const DEFAULT_WITHDRAW_ESTIMATED_ENERGY = 80_000;
-const DEFAULT_WITHDRAW_ESTIMATED_BANDWIDTH = 420;
 const LOCAL_AMBASSADOR_SLUG_KEY_PREFIX = 'fourteen_ambassador_local_slug_v1';
 const LOCAL_AMBASSADOR_IDENTITY_KEY_PREFIX = 'fourteen_ambassador_identity_v1';
 const AMBASSADOR_IDENTITY_CACHE_VERSION = 2;
@@ -1182,48 +1173,6 @@ export async function registerAmbassadorWithOptions(
   };
 }
 
-async function buildFallbackAmbassadorRegistrationResourceEstimate(input: {
-  wallet: WalletMeta;
-  privateKey: string;
-}): Promise<ContractCallResourceEstimate> {
-  const tronWeb = createTronWeb(input.privateKey, input.wallet.address);
-  const [available, pricing] = await Promise.all([
-    getAccountResources(input.wallet.address),
-    getResourceUnitPricing(tronWeb),
-  ]);
-
-  const estimatedEnergy = normalizeResourceAmount(DEFAULT_REGISTER_ESTIMATED_ENERGY);
-  const estimatedBandwidth = normalizeResourceAmount(DEFAULT_REGISTER_ESTIMATED_BANDWIDTH);
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
-
-  return {
-    available,
-    estimatedEnergy,
-    estimatedBandwidth,
-    energyShortfall,
-    bandwidthShortfall,
-    estimatedBurnSun,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-    recommendedFeeLimitSun: Math.max(
-      1_000_000,
-      Math.min(
-        DEFAULT_REGISTER_FEE_LIMIT_SUN,
-        Math.ceil(Math.max(estimatedBurnSun, 1_000_000) * 1.15)
-      )
-    ),
-  };
-}
-
 export async function estimateAmbassadorRegistration(
   slug: string
 ): Promise<AmbassadorRegistrationReview> {
@@ -1244,9 +1193,8 @@ export async function estimateAmbassadorRegistration(
 
   const slugHash = buildAmbassadorSlugHash(normalizedSlug);
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  let resources = await estimateContractCallResources({
+  const resources = await estimateContractCallResources({
     tronWeb,
-    privateKey,
     ownerAddress: wallet.address,
     contractAddress: FOURTEEN_CONTROLLER_ADDRESS,
     functionSelector: 'registerAsAmbassador(bytes32,bytes32)',
@@ -1256,15 +1204,7 @@ export async function estimateAmbassadorRegistration(
     ],
     feeLimitSun: DEFAULT_REGISTER_FEE_LIMIT_SUN,
     maxFeeLimitSun: DEFAULT_REGISTER_FEE_LIMIT_SUN,
-  }).catch(async (error) => {
-    console.warn('Ambassador registration resource estimate fallback:', error);
-    return buildFallbackAmbassadorRegistrationResourceEstimate({ wallet, privateKey });
   });
-
-  if (resources.estimatedEnergy <= 0) {
-    console.warn('Ambassador registration resource estimate returned zero energy; using fallback.');
-    resources = await buildFallbackAmbassadorRegistrationResourceEstimate({ wallet, privateKey });
-  }
 
   const trxBalance = await getTokenDetails(wallet.address, TRX_TOKEN_ID, false, wallet.id);
   const trxBalanceSun = Math.max(0, Number(trxBalance.balanceRaw || '0'));
@@ -1421,48 +1361,6 @@ export async function withdrawAmbassadorRewards(feeApproval?: OperationFeeApprov
   };
 }
 
-async function buildFallbackAmbassadorWithdrawalResourceEstimate(input: {
-  wallet: WalletMeta;
-  privateKey: string;
-}): Promise<ContractCallResourceEstimate> {
-  const tronWeb = createTronWeb(input.privateKey, input.wallet.address);
-  const [available, pricing] = await Promise.all([
-    getAccountResources(input.wallet.address),
-    getResourceUnitPricing(tronWeb),
-  ]);
-
-  const estimatedEnergy = normalizeResourceAmount(DEFAULT_WITHDRAW_ESTIMATED_ENERGY);
-  const estimatedBandwidth = normalizeResourceAmount(DEFAULT_WITHDRAW_ESTIMATED_BANDWIDTH);
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
-
-  return {
-    available,
-    estimatedEnergy,
-    estimatedBandwidth,
-    energyShortfall,
-    bandwidthShortfall,
-    estimatedBurnSun,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-    recommendedFeeLimitSun: Math.max(
-      1_000_000,
-      Math.min(
-        DEFAULT_WITHDRAW_FEE_LIMIT_SUN,
-        Math.ceil(Math.max(estimatedBurnSun, 1_000_000) * 1.15)
-      )
-    ),
-  };
-}
-
 export async function estimateAmbassadorWithdrawal(): Promise<AmbassadorWithdrawalReview> {
   const { wallet, privateKey } = await getSigningWalletContext();
   const profile = await lookupAmbassadorOnChain(wallet.address, { force: true });
@@ -1479,23 +1377,14 @@ export async function estimateAmbassadorWithdrawal(): Promise<AmbassadorWithdraw
   }
 
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  let resources = await estimateContractCallResources({
+  const resources = await estimateContractCallResources({
     tronWeb,
-    privateKey,
     ownerAddress: wallet.address,
     contractAddress: FOURTEEN_CONTROLLER_ADDRESS,
     functionSelector: 'withdrawRewards()',
     feeLimitSun: DEFAULT_WITHDRAW_FEE_LIMIT_SUN,
     maxFeeLimitSun: DEFAULT_WITHDRAW_FEE_LIMIT_SUN,
-  }).catch(async (error) => {
-    console.warn('Ambassador withdrawal resource estimate fallback:', error);
-    return buildFallbackAmbassadorWithdrawalResourceEstimate({ wallet, privateKey });
   });
-
-  if (resources.estimatedEnergy <= 0) {
-    console.warn('Ambassador withdrawal resource estimate returned zero energy; using fallback.');
-    resources = await buildFallbackAmbassadorWithdrawalResourceEstimate({ wallet, privateKey });
-  }
 
   const trxBalance = await getTokenDetails(wallet.address, TRX_TOKEN_ID, false, wallet.id);
   const trxBalanceSun = Math.max(0, Number(trxBalance.balanceRaw || '0'));

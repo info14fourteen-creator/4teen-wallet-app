@@ -20,7 +20,8 @@ import { Image } from 'expo-image';
 import ScreenBrow from '../../ui/screen-brow';
 import ScreenLoadingOverlay from '../../ui/screen-loading-overlay';
 import ScreenLoadingState from '../../ui/screen-loading-state';
-import SunioDisclosureCard from '../../ui/sunio-disclosure-card';
+import SunioDisclosureModal, { useSunioDisclosure } from '../../ui/sunio-disclosure-modal';
+import { goBackOrReplace } from '../../ui/safe-back';
 import KeyboardView from '../../ui/KeyboardView';
 import InfoToggleIcon from '../../ui/info-toggle-icon';
 import NumericKeypad from '../../ui/numeric-keypad';
@@ -51,8 +52,6 @@ import {
   FOURTEEN_SWAP_INPUT,
   FOURTEEN_SWAP_TARGETS,
   getActiveSwapWallet,
-  getSwapQuotes,
-  type SunioRoute,
   type SwapTokenMeta,
 } from '../../services/swap/sunio';
 import { saveFourteenSwapDraft } from '../../services/swap/draft';
@@ -69,10 +68,7 @@ import {
   type WalletMeta,
 } from '../../services/wallet/storage';
 import { useWalletSession } from '../../wallet/wallet-session';
-
-const SWAP_INFO_TITLE = 'How swap works';
-const SWAP_INFO_TEXT =
-  'Choose the active signing wallet, select the input asset, enter the amount, and review the available routes. This screen builds quotes and routing options only.\n\nSlippage protects the minimum amount you receive. A route can be visible here and still be marked as not executable until the current quote and route checks pass.\n\nThe real resource check, protected minimum, and final signature happen on the confirmation step before any swap is sent.';
+import { buildSwapAssetChoices } from './asset-choices';
 
 function resolveParam(value: string | string[] | undefined) {
   if (typeof value === 'string') return value;
@@ -80,42 +76,15 @@ function resolveParam(value: string | string[] | undefined) {
   return '';
 }
 
-function normalizeAmountInput(value: string) {
-  const clean = String(value || '').replace(',', '.');
-  const filtered = clean.replace(/[^\d.]/g, '');
-  if (filtered === '.') return '0.';
-  const firstDot = filtered.indexOf('.');
-
-  const normalized =
-    firstDot === -1
-      ? filtered
-      : `${filtered.slice(0, firstDot + 1)}${filtered
-    .slice(firstDot + 1)
-    .replace(/\./g, '')}`;
-
-  const safe = normalized.startsWith('.') ? `0${normalized}` : normalized;
-  const [integerPart, fractionPart] = safe.split('.');
-  const trimmedInteger = integerPart.replace(/^0+(?=\d)/, '');
-
-  if (fractionPart === undefined) {
-    return trimmedInteger || '0';
-  }
-
-  return `${trimmedInteger || '0'}.${fractionPart}`;
-}
-
-function formatTokenAmount(value?: number, maximumFractionDigits = 6) {
-  const safe = typeof value === 'number' && Number.isFinite(value) ? value : 0;
-  return safe.toLocaleString(undefined, {
-    minimumFractionDigits: 0,
-    maximumFractionDigits,
-  });
-}
 
 function formatInputNumber(value?: number, maximumFractionDigits = 6) {
   const safe = typeof value === 'number' && Number.isFinite(value) ? value : 0;
   if (safe <= 0) return '0';
   return safe.toFixed(maximumFractionDigits).replace(/\.0+$/, '').replace(/(\.\d*?)0+$/, '$1');
+}
+
+function amountAsNumber(value: string) {
+  return Number.parseFloat(value.replace(',', '.')) || 0;
 }
 
 function getProtectedSwapReserve(token?: Pick<SwapTokenMeta, 'tokenId' | 'decimals'> | null) {
@@ -143,22 +112,6 @@ function getProtectedSpendableSwapBalance(
   return Math.max(0, balance - getProtectedSwapReserve(token));
 }
 
-function buildRoutePathLabel(route: SunioRoute) {
-  if (route.symbols.length > 0) {
-    return route.symbols.join(' → ');
-  }
-
-  return `${route.fromTokenSymbol} → ${route.toTokenSymbol}`;
-}
-
-function amountAsNumber(value: string) {
-  const parsed = Number.parseFloat(
-    String(value || '0')
-      .replace(/,/g, '')
-      .trim()
-  );
-  return Number.isFinite(parsed) ? parsed : 0;
-}
 
 function normalizeSearchTerm(value: string) {
   return String(value || '').trim().toLowerCase();
@@ -183,42 +136,6 @@ function sortAssetsByValue(assets: PortfolioAsset[]) {
     if (b.valueInUsd !== a.valueInUsd) return b.valueInUsd - a.valueInUsd;
     if (b.amount !== a.amount) return b.amount - a.amount;
     return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-  });
-}
-
-function buildSwapAssetChoices(input: {
-  assets: PortfolioAsset[];
-  walletSnapshot: Awaited<ReturnType<typeof getWalletSnapshot>>;
-}): SwapAssetChoice[] {
-  const { assets, walletSnapshot } = input;
-  const trc20Map = new Map(walletSnapshot.trc20Assets.map((asset) => [asset.tokenId, asset]));
-
-  return assets.map((asset) => {
-    if (asset.id === TRX_TOKEN_ID) {
-      return {
-        ...asset,
-        tokenId: TRX_TOKEN_ID,
-        symbol: 'TRX',
-        name: 'TRX',
-        address: TRX_CONTRACT,
-        decimals: 6,
-        logo: asset.logo || TRX_LOGO,
-        isNative: true,
-      };
-    }
-
-    const token = trc20Map.get(asset.id);
-
-    return {
-      ...asset,
-      tokenId: asset.id,
-      symbol: asset.symbol,
-      name: asset.name,
-      address: token?.tokenId || asset.id,
-      decimals: token?.tokenDecimal ?? 6,
-      logo: asset.logo,
-      isNative: false,
-    };
   });
 }
 
@@ -270,6 +187,7 @@ export default function SwapScreen() {
   const [amountKeyboardVisible, setAmountKeyboardVisible] = useState(false);
   const contentBottomInset = useBottomInset(amountKeyboardVisible ? 312 : 0);
   const notice = useNotice();
+  const swapDisclosure = useSunioDisclosure();
   const { setPendingWalletSelectionId } = useWalletSession();
   const scrollRef = useRef<any>(null);
 
@@ -278,7 +196,6 @@ export default function SwapScreen() {
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [infoExpanded, setInfoExpanded] = useState(false);
   const [walletChoices, setWalletChoices] = useState<WalletSwitcherItem[]>([]);
   const [tokenChoices, setTokenChoices] = useState<SwapAssetChoice[]>([]);
   const [walletOptionsOpen, setWalletOptionsOpen] = useState(false);
@@ -293,12 +210,8 @@ export default function SwapScreen() {
   const [sourceTokenId, setSourceTokenId] = useState('');
   const [targetTokenId, setTargetTokenId] = useState('');
   const [slippage, setSlippage] = useState('3.00');
-  const [routes, setRoutes] = useState<SunioRoute[]>([]);
-  const [quotesLoading, setQuotesLoading] = useState(false);
   const [openingRouteId, setOpeningRouteId] = useState('');
-  const [statusText, setStatusText] = useState('');
   const [errorText, setErrorText] = useState('');
-  const quotesRequestRef = useRef(0);
   const [amountSectionY, setAmountSectionY] = useState(0);
   const sourceTokenIdRef = useRef('');
   const targetTokenIdRef = useRef('');
@@ -378,7 +291,8 @@ export default function SwapScreen() {
 
       const sendableAssets = buildSwapAssetChoices({
         assets: sortAssetsByValue(getNonZeroAssets(portfolio.assets)),
-        walletSnapshot,
+        trc20Assets: walletSnapshot.trc20Assets,
+        trx: { tokenId: TRX_TOKEN_ID, contract: TRX_CONTRACT, logo: TRX_LOGO },
       });
 
       const catalogTargets = dedupeSwapAssetChoices([
@@ -521,66 +435,16 @@ export default function SwapScreen() {
     );
   });
 
-  useEffect(() => {
-    const safeAmount = normalizeAmountInput(amount);
-
-    if (!selectedSourceToken || !selectedTargetToken || !safeAmount || amountAsNumber(safeAmount) <= 0) {
-      quotesRequestRef.current += 1;
-      setRoutes([]);
-      setStatusText('');
-      setQuotesLoading(false);
-      return;
-    }
-
-    const requestId = ++quotesRequestRef.current;
-    const timeoutId = setTimeout(() => {
-      setQuotesLoading(true);
-
-      void getSwapQuotes({
-        amountIn: safeAmount,
-        sourceToken: selectedSourceToken,
-        targetToken: selectedTargetToken,
-      })
-        .then((nextRoutes) => {
-          if (quotesRequestRef.current !== requestId) return;
-          setRoutes(nextRoutes);
-          setStatusText(
-            nextRoutes[0]
-              ? t('Best route: {{provider}} · {{amount}}', {
-                  provider: nextRoutes[0].providerName,
-                  amount: `${formatTokenAmount(nextRoutes[0].expectedOut)} ${nextRoutes[0].toTokenSymbol}`,
-                })
-              : t('No routes available right now.')
-          );
-        })
-        .catch((error) => {
-          if (quotesRequestRef.current !== requestId) return;
-          console.warn(error);
-          setRoutes([]);
-          setStatusText(error instanceof Error ? error.message : t('Failed to load swap routes.'));
-        })
-        .finally(() => {
-          if (quotesRequestRef.current === requestId) {
-            setQuotesLoading(false);
-          }
-        });
-    }, 260);
-
-    return () => clearTimeout(timeoutId);
-  }, [amount, selectedSourceToken, selectedTargetToken, t]);
-
-  const bestRoute = routes[0] || null;
   const spendableInputBalance = getProtectedSpendableSwapBalance(selectedSourceToken);
   const enteredAmount = amountAsNumber(amount);
   const amountPrecision = Number.isFinite(selectedSourceToken?.decimals)
     ? Math.max(0, Number(selectedSourceToken?.decimals))
     : 6;
   const canContinue =
+    Boolean(activeWallet && selectedSourceToken && selectedTargetToken) &&
     activeWallet?.kind !== 'watch-only' &&
     enteredAmount > 0 &&
-    enteredAmount <= spendableInputBalance &&
-    routes.length > 0 &&
-    !quotesLoading;
+    enteredAmount <= spendableInputBalance;
 
   const normalizeSwapAmountInput = useCallback(
     (rawValue: string) => {
@@ -674,8 +538,12 @@ export default function SwapScreen() {
   }, [closeAmountKeyboard]);
 
   const handleOpenReview = useCallback(
-    async (route: SunioRoute) => {
+    async () => {
       if (openingRouteId) return;
+      if (!swapDisclosure.accepted) {
+        swapDisclosure.open();
+        return;
+      }
 
       if (activeWallet?.kind === 'watch-only') {
         notice.showErrorNotice(
@@ -702,14 +570,11 @@ export default function SwapScreen() {
         return;
       }
 
-      if (!route.isExecutable) {
-        notice.showErrorNotice(t('This quote is visible, but this route cannot be executed yet.'), 2800);
-        return;
-      }
+      if (!selectedSourceToken || !selectedTargetToken) return;
 
       try {
         closeAmountKeyboard();
-        setOpeningRouteId(route.id);
+        setOpeningRouteId('review');
 
         await saveFourteenSwapDraft({
           walletId: activeWallet?.id,
@@ -717,7 +582,7 @@ export default function SwapScreen() {
           slippage,
           sourceToken: selectedSourceToken!,
           targetToken: selectedTargetToken!,
-          preferredRouteId: route.id,
+          preferredRouteId: '',
         });
         router.push('/swap-confirm');
       } catch (error) {
@@ -744,6 +609,7 @@ export default function SwapScreen() {
       selectedTargetToken,
       closeAmountKeyboard,
       t,
+      swapDisclosure,
     ]
   );
 
@@ -858,9 +724,9 @@ export default function SwapScreen() {
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
       <View style={styles.screen}>
         <ScreenLoadingOverlay visible={refreshing || Boolean(switchingWalletId)} />
-        {loading ? (
+        {loading || !swapDisclosure.ready ? (
           <ScreenLoadingState label={t('Loading swap...')} />
-        ) : (
+        ) : !swapDisclosure.accepted ? null : (
           <>
           <KeyboardView
             innerRef={(ref: any) => {
@@ -891,18 +757,9 @@ export default function SwapScreen() {
           <ScreenBrow
               label={t('Swap via SUN.io')}
               variant="backLink"
-              onLabelPress={() => setInfoExpanded((prev) => !prev)}
-              labelAccessory={<InfoToggleIcon expanded={infoExpanded} />}
+              onLabelPress={swapDisclosure.open}
+              labelAccessory={<InfoToggleIcon expanded={false} />}
             />
-
-            {infoExpanded ? (
-              <View style={styles.infoPanel}>
-                <Text style={styles.infoTitle}>{t(SWAP_INFO_TITLE)}</Text>
-                <Text style={styles.infoText}>{t(SWAP_INFO_TEXT)}</Text>
-              </View>
-            ) : null}
-
-            <SunioDisclosureCard />
 
             <View style={styles.swapSelectionBlock}>
               <SelectedWalletSwitcher
@@ -1139,12 +996,10 @@ export default function SwapScreen() {
                     adjustsFontSizeToFit
                     minimumFontScale={0.72}
                   >
-                    {bestRoute
-                      ? formatTokenAmount(bestRoute.expectedOut)
-                      : selectedTargetToken?.valueDisplay || formatDisplayCurrency(0)}
+                    —
                   </Text>
                   <Text style={styles.swapAssetAction}>
-                    {bestRoute?.providerName || selectedTargetToken?.symbol || t('TOKEN')}
+                    {selectedTargetToken?.symbol || t('TOKEN')}
                   </Text>
                 </View>
               </TouchableOpacity>
@@ -1250,95 +1105,21 @@ export default function SwapScreen() {
               </View>
             </View>
 
-            <View style={styles.routesHeader}>
-              <Text style={styles.routesTitle}>{t('ROUTES')}</Text>
-              {quotesLoading ? <ActivityIndicator color={colors.accent} size="small" /> : null}
-            </View>
-
-            {statusText ? <Text style={styles.statusText}>{statusText}</Text> : null}
-
             {errorText ? (
               <View style={styles.errorCard}>
                 <Text style={styles.errorText}>{errorText}</Text>
               </View>
             ) : null}
 
-            {!amount || enteredAmount <= 0 ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.emptyText}>{t('Enter amount to preview swap routes.')}</Text>
-              </View>
-            ) : routes.length === 0 && !quotesLoading ? (
-              <View style={styles.emptyCard}>
-                <Text style={styles.emptyText}>{t('No routes available right now.')}</Text>
-              </View>
-            ) : (
-              <View style={styles.routesList}>
-                {routes.map((route) => {
-                  const routeBusy = openingRouteId === route.id;
-                  const disabled =
-                    routeBusy || openingRouteId !== '' || !canContinue || !route.isExecutable;
-
-                  return (
-                    <View key={route.id} style={styles.routeCard}>
-                      <View style={styles.routeTopRow}>
-                        <View>
-                          <Text style={styles.routeEyebrow}>{t('ROUTE')}</Text>
-                          <Text style={styles.routeReceiveValue}>
-                            {formatTokenAmount(route.expectedOut)} {route.toTokenSymbol}
-                          </Text>
-                          <Text style={styles.routeMinReceived}>
-                            {t('Min protected by {{slippage}}% slippage', { slippage })}
-                          </Text>
-                        </View>
-
-                        <View style={styles.providerBadge}>
-                          <Text style={styles.providerBadgeText}>{route.providerName}</Text>
-                        </View>
-                      </View>
-
-                      <View style={styles.routeDetailRow}>
-                        <Text style={styles.routeDetailLabel}>{t('ROUTE')}</Text>
-                        <Text style={styles.routeDetailValue}>{buildRoutePathLabel(route)}</Text>
-                      </View>
-
-                      <View style={styles.routeDetailRow}>
-                        <Text style={styles.routeDetailLabel}>{t('DEX')}</Text>
-                        <Text style={styles.routeDetailValue}>{route.routeLabel}</Text>
-                      </View>
-
-                      <View style={styles.routeDetailRow}>
-                        <Text style={styles.routeDetailLabel}>{t('STATUS')}</Text>
-                        <Text style={styles.routeDetailValue}>{route.executionLabel}</Text>
-                      </View>
-
-                      <View style={styles.routeDetailRow}>
-                        <Text style={styles.routeDetailLabel}>{t('PRICE IMPACT')}</Text>
-                        <Text style={styles.routeDetailValue}>{route.impactLabel}</Text>
-                      </View>
-
-                      <TouchableOpacity
-                        activeOpacity={0.9}
-                        style={[styles.routeAction, disabled ? styles.routeActionDisabled : null]}
-                        disabled={disabled}
-                        onPress={() => void handleOpenReview(route)}
-                      >
-                        {routeBusy ? (
-                          <ActivityIndicator color={colors.white} size="small" />
-                        ) : (
-                          <Text style={styles.routeActionText}>
-                            {activeWallet?.kind === 'watch-only'
-                              ? t('SIGNING WALLET REQUIRED')
-                              : !route.isExecutable
-                                ? t('UNAVAILABLE')
-                                : t('Review transaction')}
-                          </Text>
-                        )}
-                      </TouchableOpacity>
-                    </View>
-                  );
-                })}
-              </View>
-            )}
+            <TouchableOpacity
+              activeOpacity={0.9}
+              style={[styles.routeAction, (!canContinue || openingRouteId) && styles.routeActionDisabled]}
+              disabled={!canContinue || Boolean(openingRouteId)}
+              onPress={() => void handleOpenReview()}
+            >
+              {openingRouteId ? <ActivityIndicator color={colors.white} size="small" /> :
+                <Text style={styles.routeActionText}>{t('Review transaction')}</Text>}
+            </TouchableOpacity>
           </KeyboardView>
           {amountKeyboardVisible ? (
             <Pressable style={styles.amountKeyboardBackdrop} onPress={closeAmountKeyboard} />
@@ -1370,6 +1151,11 @@ export default function SwapScreen() {
           </>
         )}
       </View>
+      <SunioDisclosureModal
+        visible={swapDisclosure.visible}
+        onClose={() => goBackOrReplace(router, { pathname: '/swap' })}
+        onAccept={swapDisclosure.accept}
+      />
     </SafeAreaView>
   );
 }

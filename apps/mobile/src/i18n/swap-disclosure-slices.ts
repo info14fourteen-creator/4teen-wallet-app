@@ -33,3 +33,31 @@ export const SWAP_DISCLOSURE_SLICES: Record<string, Record<string, string>> = {
   'zh-CN': slice(['通过 SUN.io 兑换', 'SUN.io 是独立的第三方去中心化协议。', '4TEEN 不运营 SUN.io，不作为您的交易对手，也不托管您的资产。', '您使用自己的钱包审核并签署每笔区块链交易。', '第三方协议', '智能路由器', '在 Tronscan 查看合约', '受保护的最低金额', '网络／资源估算', '审核交易', '签署交易']),
   ko: slice(['SUN.io를 통한 스왑', 'SUN.io는 독립적인 제3자 탈중앙화 프로토콜입니다.', '4TEEN은 SUN.io를 운영하거나 거래 상대방이 되지 않으며 자산을 보관하지 않습니다.', '모든 블록체인 거래를 본인의 지갑에서 검토하고 서명합니다.', '제3자 프로토콜', '스마트 라우터', 'Tronscan에서 컨트랙트 보기', '보호된 최소 수령량', '네트워크 / 리소스 예상치', '거래 검토', '거래 서명']),
 };
+
+const consentKeys = [
+  '4TEEN displays SUN.io routes and lets you review and sign a transaction yourself. 4TEEN is not the exchange counterparty or custodian.',
+  'I have read and agree',
+  'Could not save your choice. Please try again.',
+] as const;
+
+const consentTranslations: Record<string, [string, string, string]> = {
+  ru: ['4TEEN показывает маршруты SUN.io и позволяет вам самостоятельно проверить и подписать транзакцию. 4TEEN не является стороной обмена и не хранит ваши активы.', 'Прочитал(а) и согласен(на)', 'Не удалось сохранить выбор. Попробуйте ещё раз.'],
+  uz: ['4TEEN SUN.io marshrutlarini ko‘rsatadi va tranzaksiyani o‘zingiz tekshirib imzolash imkonini beradi. 4TEEN almashuv tomoni emas va aktivlaringizni saqlamaydi.', 'O‘qidim va roziman', 'Tanlovni saqlab bo‘lmadi. Qayta urinib ko‘ring.'],
+  tr: ['4TEEN, SUN.io rotalarını gösterir ve işlemi kendiniz inceleyip imzalamanızı sağlar. 4TEEN takasın karşı tarafı değildir ve varlıklarınızı saklamaz.', 'Okudum ve kabul ediyorum', 'Seçiminiz kaydedilemedi. Tekrar deneyin.'],
+  de: ['4TEEN zeigt SUN.io-Routen an und ermöglicht Ihnen, die Transaktion selbst zu prüfen und zu signieren. 4TEEN ist weder Tauschpartner noch Verwahrer Ihrer Vermögenswerte.', 'Gelesen und einverstanden', 'Auswahl konnte nicht gespeichert werden. Bitte erneut versuchen.'],
+  fr: ['4TEEN affiche les itinéraires SUN.io et vous permet de vérifier et signer vous-même la transaction. 4TEEN n’est ni votre contrepartie ni le dépositaire de vos actifs.', 'J’ai lu et j’accepte', 'Impossible d’enregistrer votre choix. Réessayez.'],
+  es: ['4TEEN muestra las rutas de SUN.io y le permite revisar y firmar la transacción. 4TEEN no es su contraparte ni custodia sus activos.', 'He leído y acepto', 'No se pudo guardar su elección. Inténtelo de nuevo.'],
+  it: ['4TEEN mostra i percorsi SUN.io e ti permette di verificare e firmare la transazione. 4TEEN non è la controparte dello scambio e non custodisce i tuoi asset.', 'Ho letto e accetto', 'Impossibile salvare la scelta. Riprova.'],
+  pt: ['A 4TEEN mostra as rotas da SUN.io e permite que você revise e assine a transação. A 4TEEN não é a contraparte da troca nem custodia seus ativos.', 'Li e concordo', 'Não foi possível salvar sua escolha. Tente novamente.'],
+  nl: ['4TEEN toont SUN.io-routes en laat u de transactie zelf controleren en ondertekenen. 4TEEN is geen tegenpartij bij de swap en bewaart uw activa niet.', 'Gelezen en akkoord', 'Uw keuze kon niet worden opgeslagen. Probeer opnieuw.'],
+  pl: ['4TEEN pokazuje trasy SUN.io i pozwala samodzielnie sprawdzić oraz podpisać transakcję. 4TEEN nie jest stroną wymiany ani nie przechowuje Twoich aktywów.', 'Przeczytałem i akceptuję', 'Nie udało się zapisać wyboru. Spróbuj ponownie.'],
+  ar: ['يعرض 4TEEN مسارات SUN.io ويتيح لك مراجعة المعاملة وتوقيعها بنفسك. 4TEEN ليس طرفاً في التبادل ولا يحتفظ بأصولك.', 'قرأت وأوافق', 'تعذر حفظ اختيارك. حاول مرة أخرى.'],
+  hi: ['4TEEN SUN.io मार्ग दिखाता है और आपको लेनदेन स्वयं जाँचने व हस्ताक्षर करने देता है। 4TEEN विनिमय का प्रतिपक्ष नहीं है और आपकी संपत्ति की अभिरक्षा नहीं करता।', 'मैंने पढ़ा और सहमत हूँ', 'आपकी पसंद सहेजी नहीं जा सकी। फिर प्रयास करें।'],
+  ja: ['4TEENはSUN.ioのルートを表示し、ご自身で取引を確認・署名できます。4TEENは交換の取引相手ではなく、資産を預かりません。', '内容を読み同意します', '選択を保存できませんでした。もう一度お試しください。'],
+  'zh-CN': ['4TEEN 展示 SUN.io 路由，供您自行检查并签署交易。4TEEN 不是兑换交易对手，也不托管您的资产。', '我已阅读并同意', '无法保存您的选择。请重试。'],
+  ko: ['4TEEN은 SUN.io 경로를 표시하며 사용자가 직접 거래를 확인하고 서명할 수 있게 합니다. 4TEEN은 교환 거래 상대방이 아니며 자산을 보관하지 않습니다.', '읽었으며 동의합니다', '선택을 저장하지 못했습니다. 다시 시도하세요.'],
+};
+
+for (const [language, values] of Object.entries(consentTranslations)) {
+  consentKeys.forEach((key, index) => { SWAP_DISCLOSURE_SLICES[language][key] = values[index]; });
+}

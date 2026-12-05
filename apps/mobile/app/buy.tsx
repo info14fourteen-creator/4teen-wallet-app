@@ -37,7 +37,7 @@ import { ui } from '../src/theme/ui';
 import { useNotice } from '../src/notice/notice-provider';
 import { useI18n } from '../src/i18n';
 import {
-  DEFAULT_DIRECT_BUY_BURN_BUFFER_TRX,
+  estimateMaxDirectBuyAmount,
   computeDirectBuySplit,
   computeEstimatedDirectBuyTokens,
   formatDirectBuyAmountValue,
@@ -173,15 +173,14 @@ function AndroidBuyScreen() {
   const [amountKeyboardVisible, setAmountKeyboardVisible] = useState(false);
   const [amountSectionY, setAmountSectionY] = useState(0);
   const [infoExpanded, setInfoExpanded] = useState(false);
+  const [estimatingMax, setEstimatingMax] = useState(false);
 
   useChromeLoading(loading || refreshing);
 
   const contentBottomInset = useBottomInset(amountKeyboardVisible ? 312 : 0);
   const amountBackspaceActsAsClose = amount === '' || amount === '0';
   const enteredAmount = useMemo(() => parseDirectBuyAmount(amount), [amount]);
-  const spendableTrxBalance = useMemo(() => {
-    return Math.max(0, (context?.trxBalance ?? 0) - DEFAULT_DIRECT_BUY_BURN_BUFFER_TRX);
-  }, [context?.trxBalance]);
+  const spendableTrxBalance = Math.max(0, context?.trxBalance ?? 0);
   const estimatedTokens = useMemo(() => {
     return computeEstimatedDirectBuyTokens(
       enteredAmount,
@@ -357,9 +356,17 @@ function AndroidBuyScreen() {
     }
   }, [closeAmountKeyboard, context, enteredAmount, notice, router, spendableTrxBalance, t]);
 
-  const handleSelectMax = useCallback(() => {
-    setAmount(formatInputNumber(spendableTrxBalance, 6));
-  }, [spendableTrxBalance]);
+  const handleSelectMax = useCallback(async () => {
+    if (!context || estimatingMax) return;
+    setEstimatingMax(true);
+    try {
+      setAmount(formatInputNumber(await estimateMaxDirectBuyAmount(context), 6));
+    } catch {
+      notice.showErrorNotice(t('Unable to calculate transaction fee. Please try again.'), 2800);
+    } finally {
+      setEstimatingMax(false);
+    }
+  }, [context, estimatingMax, notice, t]);
 
   if (loading) {
     return <ScreenLoadingState label={t('Loading buy...')} />;
@@ -464,6 +471,7 @@ function AndroidBuyScreen() {
               <TouchableOpacity
                 activeOpacity={0.85}
                 onPress={handleSelectMax}
+                disabled={estimatingMax}
                 style={styles.inputMaxButton}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               >

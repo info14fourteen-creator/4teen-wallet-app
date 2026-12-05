@@ -29,6 +29,18 @@ export async function readOperationLedger(wallet: string, purpose: string): Prom
   }
   return value;
 }
+// A preflight can leave a journal before any rental payment or transaction is signed.
+// Only that empty state may be discarded; every other state needs reconciliation.
+export async function clearUnstartedOperationLedger(wallet: string, purpose: string, hasPendingRental: boolean): Promise<boolean> {
+  const ledger = await readOperationLedger(wallet, purpose);
+  if (!ledger || hasPendingRental || ledger.rentalReservedSun !== 0 || Object.keys(ledger.stages).length) return false;
+  if (ledger.approval.operationId && await storage.getItem(completedKey(ledger.approval)) !== null) return false;
+  for (const stage of ['execute', 'approval', 'swap']) {
+    if (await storage.getItem(`recorded-transfer:v1:operation:${wallet}:${purpose}:${stage}`) !== null) return false;
+  }
+  await storage.removeItem(key(wallet, purpose));
+  return true;
+}
 export function writeOperationLedger(value: OperationLedger) {
   return storage.setItem(key(value.approval.wallet, value.approval.purpose), JSON.stringify(value));
 }

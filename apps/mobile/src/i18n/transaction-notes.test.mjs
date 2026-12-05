@@ -39,6 +39,78 @@ function loadModule(url) {
 
 const { dictionaries } = loadModule(new URL('./dictionaries.ts', import.meta.url));
 const { translateNow, getLanguageOptions } = loadModule(new URL('./index.tsx', import.meta.url));
+test('publication copy preserves brands and uses linked buyers consistently', () => {
+  for (const code of languages) {
+    for (const brand of ['Telegram', 'Instagram', 'Facebook', 'YouTube', 'X']) {
+      assert.equal(translateNow(brand, undefined, code), brand, code);
+    }
+    if (code !== 'en') assert.notEqual(translateNow('Linked buyers', undefined, code), 'Linked buyers', code);
+  }
+  const ambassador = readFileSync(new URL('../../app/ambassador-program.tsx', import.meta.url), 'utf8');
+  assert.ok(ambassador.includes("title={t('Linked buyers')}"));
+  assert.ok(!ambassador.includes("t('Bound buyers')"));
+});
+test('social action grammar preserves platform name in all locales', () => {
+  for (const code of languages) {
+    const label = translateNow('Open {{platform}}', { platform: 'Instagram' }, code);
+    assert.ok(label.includes('Instagram'), code);
+    assert.ok(!label.includes('{{'), code);
+    if (code !== 'en') {
+      assert.notEqual(label, 'Open Instagram', code);
+      assert.notEqual(translateNow('Referral ID', undefined, code), 'Referral ID', code);
+    }
+  }
+});
+test('publication screens have translations across all sixteen locales', () => {
+  const keys = ['WALLET ASSET', 'ASSETS', 'TRANSACTIONS', 'Send', 'Receive', 'History', 'More', 'Assets', 'Unknown', 'Personal note', 'SWAP', 'Read-only', 'Wallet assets', 'FROM', 'TO', 'Balance', 'Wallet', 'Manage Crypto', 'Review your wallet assets here. This page does not quote, connect to, or execute an exchange.', 'AIRDROP', 'ACTIVE WALLET', 'TAP TO SWITCH', 'SOCIAL AIRDROP', 'AVAILABLE', 'Amount', 'Received', 'Not received yet', 'CONNECT NOW', 'NOT LIVE', 'Rollout pending', 'OPEN INSTAGRAM', 'AMBASSADOR', 'Slug', 'ACTIVE', 'Level', 'Silver', 'Reward', '{{percent}}% reward tier', 'Current effective reward', 'Claimable', '{{amount}} TRX accrued', 'Claimable now', 'Claimed total', 'Pending', '{{amount}} SUN withdrawn', 'No replay rows'];
+  const missing = [];
+  for (const code of languages.filter(code => code !== 'en')) {
+    for (const displayKey of keys) {
+      const key = ({ TRANSACTIONS: 'Transactions', 'TAP TO SWITCH': 'tap to switch', 'OPEN INSTAGRAM': 'OPEN' })[displayKey] || displayKey;
+      if (!Object.hasOwn(dictionaries[code], key)) missing.push(`${code}: ${key}`);
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+test('confirmation screenshots localize fee and search and preserve the token brand', () => {
+  const { CONFIRMATION_COPY } = loadModule(new URL('./confirmation-copy.ts', import.meta.url));
+  assert.deepEqual(Object.keys(CONFIRMATION_COPY).sort(), [...languages].sort());
+  for (const code of languages) {
+    for (const [key, value] of Object.entries(CONFIRMATION_COPY[code])) {
+      assert.equal(typeof value, 'string', `${code}: ${key}`);
+      assert.ok(value.trim(), `${code}: ${key}`);
+      assert.equal(translateNow(key, undefined, code), code === 'en' ? key : value);
+    }
+    assert.ok(translateNow('BUY 4TEEN', undefined, code).includes('4TEEN'), code);
+    for (const key of ['Transaction fee', 'crypto, address, wallet...', 'crypto, address, dapp...']) {
+      if (code !== 'en') assert.notEqual(translateNow(key, undefined, code), key, `${code}: ${key}`);
+    }
+  }
+});
+test('Arabic fee ceiling isolates the LTR amount and token unit together', () => {
+  assert.ok(translateNow('no more than {{amount}} TRX', { amount: '33.695' }, 'ar').includes('\u206633.695 TRX\u2069'));
+});
+test('visible confirmation labels have dictionary entries for every non-English locale', () => {
+  const keys = ['CONFIRM', 'FROM', 'TO', 'APPROVE & SEND', 'TRANSFER REVIEW', 'Asset', 'Amount', 'TRX Available', 'REJECT', 'BUY', 'SELECTED WALLET', 'SELECTED', 'SPEND', 'RECEIVE', 'LOCK RELEASE', 'BUY REVIEW', 'Estimated Receive', 'Buy Value', 'Current Price', 'Lock Release'];
+  const missing = [];
+  for (const code of languages.filter(code => code !== 'en')) {
+    for (const key of keys) {
+      if (!Object.hasOwn(dictionaries[code], key)) missing.push(`${code}: ${key}`);
+    }
+    if (translateNow('TO', undefined, code) === 'TO') missing.push(`${code}: untranslated recipient`);
+  }
+  assert.deepEqual(missing, []);
+});
+test('transaction fee ceiling is localized with its amount in all languages', () => {
+  const key = 'no more than {{amount}} TRX';
+  for (const { code } of getLanguageOptions()) {
+    const value = translateNow(key, { amount: '12.34' }, code);
+    assert.ok(value.includes('12.34'), code);
+    assert.ok(value.includes('TRX'), code);
+    assert.ok(!value.includes('{{'), code);
+    if (code !== 'en') assert.notEqual(value, 'no more than 12.34 TRX', code);
+  }
+});
 const loadSlices = () => loadModule(new URL('./transaction-notes-slices.ts', import.meta.url));
 
 function usedKeys() {

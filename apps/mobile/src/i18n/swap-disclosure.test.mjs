@@ -16,6 +16,9 @@ const keys = [
   'Network / resource estimate',
   'Review transaction',
   'Sign transaction',
+  '4TEEN displays SUN.io routes and lets you review and sign a transaction yourself. 4TEEN is not the exchange counterparty or custodian.',
+  'I have read and agree',
+  'Could not save your choice. Please try again.',
 ];
 
 test('SUN.io disclosure has a localized value in every supported non-English language', () => {

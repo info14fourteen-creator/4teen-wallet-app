@@ -1,15 +1,15 @@
 import { TronWeb } from 'tronweb';
 
 import { translateNow } from '../../i18n';
-import { getAccountResources, type WalletAccountResources } from '../tron/api';
+import type { WalletAccountResources } from '../tron/api';
+import { bandwidthCost, signedTransactionBandwidth, simulateContractEnergy } from './tron-fee';
 
-const DEFAULT_BANDWIDTH_PRICE_SUN = 1_000;
-const DEFAULT_ENERGY_PRICE_SUN = 420;
 const RESOURCE_PRICING_CACHE_TTL_MS = 2 * 60 * 1000;
 
 export type ResourceUnitPricing = {
   energySun: number;
   bandwidthSun: number;
+  activation?: { bandwidthRate: number; creationSun: number; bandwidthSun: number };
 };
 
 export type ContractCallResourceEstimate = {
@@ -118,79 +118,46 @@ export function formatTrxFromSunAmountFixed(value: unknown, digits = 2): string 
   return trx.toFixed(digits);
 }
 
-function parseUnitPriceValue(value: unknown, fallback: number) {
-  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-    return Math.floor(value);
-  }
-
-  if (typeof value !== 'string') {
-    return fallback;
-  }
-
-  const safe = value.trim();
-  if (!safe) return fallback;
-
-  const direct = Number(safe);
-  if (Number.isFinite(direct) && direct > 0) {
-    return Math.floor(direct);
-  }
-
-  const latestSegment = safe.split(',').map((item) => item.trim()).filter(Boolean).pop() || '';
-  if (!latestSegment) return fallback;
-
-  const latestValue = Number(latestSegment.split(':').pop() || '');
-  if (Number.isFinite(latestValue) && latestValue > 0) {
-    return Math.floor(latestValue);
-  }
-
-  return fallback;
-}
-
 export async function getResourceUnitPricing(tronWeb: TronWeb): Promise<ResourceUnitPricing> {
   const now = Date.now();
-
-  if (resourceUnitPricingCache && resourceUnitPricingCache.expiresAt > now) {
-    return resourceUnitPricingCache.value;
+  if (resourceUnitPricingCache && resourceUnitPricingCache.expiresAt > now) return resourceUnitPricingCache.value;
+  const parameters = await tronWeb.trx.getChainParameters();
+  const read = (key: string) => Number(parameters.find(item => item.key === key)?.value);
+  const energySun = read('getEnergyFee');
+  const bandwidthSun = read('getTransactionFee');
+  if (![energySun, bandwidthSun].every(price => Number.isSafeInteger(price) && price > 0)) {
+    throw new Error(translateNow('TRON network fees are unavailable. Try again.'));
   }
-
-  let energySun = DEFAULT_ENERGY_PRICE_SUN;
-  let bandwidthSun = DEFAULT_BANDWIDTH_PRICE_SUN;
-
-  try {
-    const chainParameters = await tronWeb.trx.getChainParameters();
-    const energyParam = chainParameters.find((item: any) => item?.key === 'getEnergyFee');
-    const bandwidthParam = chainParameters.find((item: any) => item?.key === 'getTransactionFee');
-
-    energySun = parseUnitPriceValue(energyParam?.value, energySun);
-    bandwidthSun = parseUnitPriceValue(bandwidthParam?.value, bandwidthSun);
-  } catch {}
-
-  try {
-    const [energyPrices, bandwidthPrices] = await Promise.allSettled([
-      tronWeb.trx.getEnergyPrices(),
-      tronWeb.trx.getBandwidthPrices(),
-    ]);
-
-    if (energyPrices.status === 'fulfilled') {
-      energySun = parseUnitPriceValue(energyPrices.value, energySun);
-    }
-
-    if (bandwidthPrices.status === 'fulfilled') {
-      bandwidthSun = parseUnitPriceValue(bandwidthPrices.value, bandwidthSun);
-    }
-  } catch {}
-
-  const value = {
-    energySun,
-    bandwidthSun,
+  const activation = {
+    bandwidthRate: read('getCreateNewAccountBandwidthRate'),
+    creationSun: read('getCreateNewAccountFeeInSystemContract'),
+    bandwidthSun: read('getCreateAccountFee'),
   };
-
-  resourceUnitPricingCache = {
-    value,
-    expiresAt: now + RESOURCE_PRICING_CACHE_TTL_MS,
-  };
-
+  const value = { energySun, bandwidthSun,
+    activation: Object.values(activation).every(price => Number.isSafeInteger(price) && price > 0) ? activation : undefined };
+  resourceUnitPricingCache = { value, expiresAt: now + RESOURCE_PRICING_CACHE_TTL_MS };
   return value;
+}
+
+export async function readLiveResources(tronWeb: TronWeb, address: string): Promise<WalletAccountResources> {
+  const resources = await tronWeb.trx.getAccountResources(address);
+  return {
+    address,
+    energyLimit: normalizeResourceAmount(resources.EnergyLimit),
+    energyUsed: normalizeResourceAmount(resources.EnergyUsed),
+    bandwidthLimit: normalizeResourceAmount(resources.freeNetLimit) + normalizeResourceAmount(resources.NetLimit),
+    bandwidthUsed: normalizeResourceAmount(resources.freeNetUsed) + normalizeResourceAmount(resources.NetUsed),
+    bandwidthFreeAvailable: getResourceShortfall(resources.freeNetLimit, resources.freeNetUsed),
+    bandwidthStakedAvailable: getResourceShortfall(resources.NetLimit, resources.NetUsed),
+  };
+}
+
+export async function nativeTransferBandwidthCost(tronWeb: TronWeb, recipient: string,
+  estimatedBandwidth: number, available: WalletAccountResources, pricing: ResourceUnitPricing) {
+  const account = await tronWeb.trx.getUnconfirmedAccount(recipient);
+  const activation = account.address ? undefined : pricing.activation;
+  if (!account.address && !activation) throw new Error(translateNow('TRON network fees are unavailable. Try again.'));
+  return bandwidthCost(estimatedBandwidth, available, pricing.bandwidthSun, activation);
 }
 
 export function getAvailableResource(
@@ -201,66 +168,15 @@ export function getAvailableResource(
     return getResourceShortfall(resource.energyLimit, resource.energyUsed);
   }
 
-  return getResourceShortfall(resource.bandwidthLimit, resource.bandwidthUsed);
+  return Math.max(resource.bandwidthFreeAvailable ?? 0, resource.bandwidthStakedAvailable ?? 0);
 }
 
 export function estimateSignedTransactionBandwidth(unsignedTx: any, signedTx?: any) {
-  const rawBytes = normalizeResourceAmount(
-    Math.ceil(String(unsignedTx?.raw_data_hex || '').length / 2)
-  );
-  const signatures = Array.isArray(signedTx?.signature) ? signedTx.signature : [];
-  const signatureBytes = signatures.reduce((sum: number, item: unknown) => {
-    return sum + normalizeResourceAmount(Math.ceil(String(item || '').length / 2));
-  }, 0);
-
-  if (!signatures.length) {
-    return rawBytes;
-  }
-
-  return normalizeResourceAmount(rawBytes + signatureBytes + 6);
-}
-
-async function estimateContractEnergy(input: {
-  tronWeb: TronWeb;
-  contractAddress: string;
-  functionSelector: string;
-  options: { feeLimit: number; callValue: number };
-  parameters: ContractCallParameter[];
-  ownerAddress: string;
-}) {
-  try {
-    const directEstimate = await input.tronWeb.transactionBuilder.estimateEnergy(
-      input.contractAddress,
-      input.functionSelector,
-      input.options,
-      input.parameters,
-      input.ownerAddress
-    );
-
-    return normalizeResourceAmount((directEstimate as any)?.energy_required);
-  } catch {}
-
-  try {
-    const constantResult = await input.tronWeb.transactionBuilder.triggerConstantContract(
-      input.contractAddress,
-      input.functionSelector,
-      input.options,
-      input.parameters,
-      input.ownerAddress
-    );
-
-    return normalizeResourceAmount(
-      Number((constantResult as any)?.energy_used || 0) +
-        Number((constantResult as any)?.energy_penalty || 0)
-    );
-  } catch {
-    return 0;
-  }
+  return signedTransactionBandwidth(unsignedTx?.raw_data_hex, signedTx?.signature);
 }
 
 export async function estimateContractCallResources(input: {
   tronWeb: TronWeb;
-  privateKey: string;
   ownerAddress: string;
   contractAddress: string;
   functionSelector: string;
@@ -277,8 +193,8 @@ export async function estimateContractCallResources(input: {
     normalizeSunAmount(input.maxFeeLimitSun || feeLimitSun)
   );
 
-  const [available, pricing, triggerResult] = await Promise.all([
-    getAccountResources(input.ownerAddress),
+  const [available, pricing, triggerResult, estimatedEnergy] = await Promise.all([
+    readLiveResources(input.tronWeb, input.ownerAddress),
     getResourceUnitPricing(input.tronWeb),
     input.tronWeb.transactionBuilder.triggerSmartContract(
       input.contractAddress,
@@ -290,43 +206,23 @@ export async function estimateContractCallResources(input: {
       parameters,
       input.ownerAddress
     ),
+    simulateContractEnergy({ ...input, parameters, callValue }),
   ]);
 
-  const unsignedTx =
-    (triggerResult as any)?.transaction || (triggerResult as any)?.transaction?.transaction;
+  const unsignedTx = triggerResult.transaction;
 
-  if (!unsignedTx) {
+  if (!triggerResult.result?.result || !unsignedTx) {
     throw new Error(translateNow('Failed to build contract transaction for resource estimate.'));
   }
 
-  const signedTx = await input.tronWeb.trx.sign(unsignedTx, input.privateKey);
-  const estimatedEnergy = await estimateContractEnergy({
-    tronWeb: input.tronWeb,
-    contractAddress: input.contractAddress,
-    functionSelector: input.functionSelector,
-    options: {
-      feeLimit: feeLimitSun,
-      callValue,
-    },
-    parameters,
-    ownerAddress: input.ownerAddress,
-  });
-  const estimatedBandwidth = normalizeResourceAmount(
-    estimateSignedTransactionBandwidth(unsignedTx, signedTx)
-  );
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
+  const estimatedBandwidth = estimateSignedTransactionBandwidth(unsignedTx);
+  const energyShortfall = getResourceShortfall(estimatedEnergy, getAvailableResource(available, 'energy'));
+  const { shortfall: bandwidthShortfall, burnSun: bandwidthBurnSun } =
+    bandwidthCost(estimatedBandwidth, available, pricing.bandwidthSun);
+  const estimatedBurnSun = energyShortfall * pricing.energySun + bandwidthBurnSun;
   const recommendedFeeLimitSun = Math.max(
     1_000_000,
-    Math.min(maxFeeLimitSun, Math.ceil(Math.max(estimatedBurnSun, 1_000_000) * 1.15))
+    Math.min(maxFeeLimitSun, Math.ceil(Math.max(estimatedEnergy * pricing.energySun, 1_000_000) * 1.15))
   );
 
   return {

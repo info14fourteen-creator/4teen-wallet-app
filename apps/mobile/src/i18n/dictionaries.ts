@@ -1,4 +1,5 @@
 import type { AppLanguageCode } from './index';
+import { CONFIRMATION_COPY } from './confirmation-copy';
 import { SWAP_DISCLOSURE_SLICES } from './swap-disclosure-slices';
 import { PROTOCOL_READONLY_SLICES } from './protocol-readonly-slices';
 import { IOS_EXCHANGE_INFO_SLICES } from './ios-exchange-info-slices';
@@ -2249,6 +2250,8 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
       'Средства из прямых покупок приходят в это хранилище как распределенный TRX, а не только как видимые переводы 4TEEN.',
     '—': '—',
     '{{token}} sent. It will appear in history shortly.': '{{token}} отправлен. Скоро он появится в истории.',
+    'Transfer submitted. Confirmation is pending; check history before sending again.':
+      'Перевод отправлен. Подтверждение ожидается; проверьте историю перед повторной отправкой.',
     'transfer': 'перевод',
     'swap': 'обмен',
     '24h': '24ч',
@@ -5027,5 +5030,34 @@ for (const [language, copy] of Object.entries(WALLET_DELETION_SLICES)) {
 }
 
 for (const [language, copy] of Object.entries(TRANSACTION_NOTES_SLICES)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+const feeCeilings: Record<AppLanguageCode, string> = {
+  en: 'no more than {{amount}} TRX',
+  ru: 'но не более {{amount}} TRX',
+  uz: '{{amount}} TRX dan oshmaydi',
+  tr: 'en fazla {{amount}} TRX',
+  de: 'höchstens {{amount}} TRX',
+  fr: 'au maximum {{amount}} TRX',
+  es: 'como máximo {{amount}} TRX',
+  it: 'non oltre {{amount}} TRX',
+  pt: 'no máximo {{amount}} TRX',
+  nl: 'maximaal {{amount}} TRX',
+  pl: 'nie więcej niż {{amount}} TRX',
+  ar: 'بحد أقصى \u2066{{amount}} TRX\u2069',
+  hi: 'अधिकतम {{amount}} TRX',
+  ja: '最大 {{amount}} TRX',
+  'zh-CN': '不超过 {{amount}} TRX',
+  ko: '최대 {{amount}} TRX',
+};
+
+for (const [language, ceiling] of Object.entries(feeCeilings)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, {
+    'no more than {{amount}} TRX': ceiling,
+  });
+}
+
+for (const [language, copy] of Object.entries(CONFIRMATION_COPY)) {
   Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
 }

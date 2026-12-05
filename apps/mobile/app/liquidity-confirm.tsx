@@ -1,4 +1,5 @@
 import { formatOperationSun } from '../src/services/wallet/operation-fee';
+import { OperationFeeDetails } from '../src/ui/operation-fee-details';
 import { useOperationFee } from '../src/services/wallet/use-operation-fee';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
@@ -79,7 +80,7 @@ export default function LiquidityConfirmScreen() {
   const operationFee = useOperationFee({ wallet: review?.wallet.address, purpose: 'liquidity_execute',
     burnSun: review?.resources.estimatedBurnSun, resources: review?.resources, quote: energyQuote, loading: energyQuoteLoading });
   const feeText = operationFee.plan
-    ? `${formatOperationSun(operationFee.plan.feeSun)} TRX (${t('no more than {{amount}} TRX', { amount: formatOperationSun(operationFee.plan.maxFeeSun) })})`
+    ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
     : t('Calculating...');
   const [energyRenting, setEnergyRenting] = useState(false);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
@@ -99,7 +100,10 @@ export default function LiquidityConfirmScreen() {
     review &&
       (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
-  const hasTrxForBurn = Boolean(review?.trxCoverage.canCoverBurn);
+  const missingTrxSun = review && operationFee.plan ? Math.max(0,
+    operationFee.plan.feeSun -
+    review.trxCoverage.trxBalanceSun) : 0;
+  const hasTrxForBurn = Boolean(operationFee.plan && !missingTrxSun);
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
   const isApproveDisabled = !operationFee.plan || submitting || !review || !hasTrxForBurn;
 
@@ -190,14 +194,14 @@ export default function LiquidityConfirmScreen() {
   }, [passcodeOpen, setChromeHidden]);
 
   useEffect(() => {
-    if (!review) return;
+    if (!review || !operationFee.plan) return;
 
-    if (!review.trxCoverage.canCoverBurn) {
+    if (missingTrxSun > 0) {
       if (burnWarningShownRef.current) return;
       burnWarningShownRef.current = true;
       notice.showErrorNotice(
         t('Not enough TRX for network burn. Top up at least {{amount}} TRX first.', {
-          amount: formatTrxFromSunAmount(review.trxCoverage.missingTrxSun),
+          amount: formatTrxFromSunAmount(missingTrxSun),
         }),
         3200
       );
@@ -206,7 +210,7 @@ export default function LiquidityConfirmScreen() {
 
     burnWarningShownRef.current = false;
     notice.hideNotice();
-  }, [notice, review, t]);
+  }, [missingTrxSun, notice, operationFee.plan, review, t]);
 
   useEffect(() => {
     return () => {
@@ -444,9 +448,9 @@ export default function LiquidityConfirmScreen() {
   const handleApprove = useCallback(async () => {
     if (!operationFee.plan) return;
     operationFee.approved.current = operationFee.plan;
-    if (!review || submitting || !review.trxCoverage.canCoverBurn) return;
+    if (!review || submitting || missingTrxSun > 0) return;
     openApprovalAuth('execute');
-  }, [operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting]);
+  }, [missingTrxSun, operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting]);
 
 
   if (loading && !review) {
@@ -527,7 +531,7 @@ export default function LiquidityConfirmScreen() {
                 </View>
 
                 <View style={styles.heroMetaRow}>
-                  <Text style={styles.heroMetaLabel}>{t('Transaction fee')}</Text>
+                  <Text style={styles.heroMetaLabel}>{t('Estimated total fee')}</Text>
                   <Text
                     style={[
                       styles.heroMetaValue,
@@ -578,11 +582,13 @@ export default function LiquidityConfirmScreen() {
                   </View>
 
                   <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('Transaction fee')}</Text>
+                    <Text style={styles.detailLabel}>{t('Estimated total fee')}</Text>
                     <Text style={styles.detailValueAccent}>
                       {feeText}
                     </Text>
                   </View>
+                  <OperationFeeDetails plan={operationFee.plan} rowStyle={styles.detailRow}
+                    labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />
 
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>{t('TRX Available')}</Text>

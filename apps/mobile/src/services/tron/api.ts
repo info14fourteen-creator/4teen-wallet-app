@@ -270,6 +270,8 @@ export type WalletAccountResources = {
   energyLimit: number;
   bandwidthUsed: number;
   bandwidthLimit: number;
+  bandwidthFreeAvailable?: number;
+  bandwidthStakedAvailable?: number;
 };
 
 export type Trc20Asset = {
@@ -3988,6 +3990,8 @@ export async function getAccountResources(
         energyLimit: parsePositiveCount(payload?.EnergyLimit) ?? 0,
         bandwidthUsed: freeNetUsed + netUsed,
         bandwidthLimit: freeNetLimit + netLimit,
+        bandwidthFreeAvailable: Math.max(0, freeNetLimit - freeNetUsed),
+        bandwidthStakedAvailable: Math.max(0, netLimit - netUsed),
       };
 
       writeRuntimeCache(accountResourcesMemoryCache, cacheKey, result);
@@ -4246,6 +4250,10 @@ export async function getTrxPrice(): Promise<TrxPriceInfo> {
     priceChange24h: marketIndex.trx.priceChange24h,
     logo: marketIndex.trx.logo || TRX_LOGO,
   };
+}
+
+export async function getTrxUsdPrice(): Promise<number> {
+  return (await getTrxMarketMeta('USD', 1)).priceInUsd ?? 0;
 }
 
 export async function getWalletSnapshot(

@@ -1,4 +1,5 @@
 import { TronWeb } from 'tronweb';
+import { randomUUID } from 'expo-crypto';
 
 import {
   buildTrongridHeaders,
@@ -7,7 +8,7 @@ import {
 import {
   FOURTEEN_CONTRACT,
   FOURTEEN_LOGO,
-  getAccountResources,
+  getTrxUsdPrice,
   TRX_LOGO,
   TRX_TOKEN_ID,
   USDT_CONTRACT,
@@ -19,40 +20,32 @@ import {
   type WalletMeta,
 } from '../wallet/storage';
 import {
-  estimateContractCallResources,
-  getAvailableResource,
-  getResourceBurnSun,
-  getResourceShortfall,
   getResourceUnitPricing,
-  normalizeResourceAmount,
   type ContractCallResourceEstimate,
 } from '../wallet/resources';
 import { translateNow } from '../../i18n';
-import { SUNIO_SMART_ROUTER_ADDRESS } from './disclosure';
+import { SUNIO_UNIVERSAL_ROUTER_ADDRESS as ROUTER } from './disclosure';
+import { buildUniversalCall, chooseNetRoute, MAX_SWAP_BANDWIDTH, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, simulateSwapCall, simulationSucceeded, validateRoute } from './universal-route';
+import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
+import { getPendingEnergyRentalQuote } from '../energy-resale';
+import { clearUnstartedOperationLedger, readOperationLedger } from '../wallet/operation-ledger';
 import { executeContractOperation } from '../wallet/contract-operation';
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
 import type { OperationFeeApproval } from '../wallet/operation-fee';
+import { readSimulatedEnergy, signedTransactionBandwidth } from '../wallet/tron-fee';
 
 const TRX_CONTRACT = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
 const USDT_LOGO = 'https://s2.coinmarketcap.com/static/img/coins/64x64/825.png';
-const ROUTER_URL = 'https://rot.endjgfsv.link/swap/routerUniversal';
+const ROUTER_URL = 'https://open.sun.io/apiv2/quote/swap/routerUniversal';
+// SUN's own SDK uses this mirror when the documented host is unavailable.
+const ROUTER_MIRROR = 'https://rot.endjgfsv.link/swap/routerUniversal';
 
-const SMART_ROUTER_ADDRESS = SUNIO_SMART_ROUTER_ADDRESS;
 const DEFAULT_FEE_LIMIT_SUN = 180_000_000;
 const DEFAULT_SLIPPAGE_BPS = 300;
-const DEFAULT_DEADLINE_SECONDS = 60 * 20;
+const DEFAULT_DEADLINE_SECONDS = 60 * 5;
 const TRON_DERIVATION_PATH = "m/44'/195'/0'/0/0";
-const MAX_UINT256 = (2n ** 256n - 1n).toString();
-const DEFAULT_APPROVAL_ESTIMATED_ENERGY = 65_000;
-const DEFAULT_APPROVAL_ESTIMATED_BANDWIDTH = 420;
-const DEFAULT_SWAP_ESTIMATED_ENERGY = 180_000;
-const DEFAULT_SWAP_ESTIMATED_BANDWIDTH = 520;
-const APPROVAL_RESOURCE_HEADROOM_MULTIPLIER = 1.25;
-const SWAP_RESOURCE_HEADROOM_MULTIPLIER = 1.8;
-const APPROVAL_RESOURCE_HEADROOM_ENERGY_FLOOR = 25_000;
-const SWAP_RESOURCE_HEADROOM_ENERGY_FLOOR = 150_000;
-const APPROVAL_RESOURCE_HEADROOM_BANDWIDTH_FLOOR = 120;
-const SWAP_RESOURCE_HEADROOM_BANDWIDTH_FLOOR = 400;
+const RENTAL_PAYMENT_BYTES = 350;
+const REVIEW_TTL_MS = 60_000;
 const MIN_FOURTEEN_SWAP_REMAINDER_RAW = 1n;
 
 const TRC20_ABI = [
@@ -113,8 +106,8 @@ export type SunioRoute = {
   symbols: string[];
   via: string[];
   poolVersion: string[];
-  versionLen: number[];
-  fees: number[];
+  apiRoute: ReturnType<typeof validateRoute>;
+  outUsd: number;
   expectedOut: number;
   expectedOutRaw: string;
   routeLabel: string;
@@ -142,7 +135,10 @@ export type FourteenSwapReview = {
   minReceived: string;
   slippage: string;
   approvalRequired: boolean;
-  routeChanged: boolean;
+  feeApproval: OperationFeeApproval;
+  expiresAt: number;
+  provisional: boolean;
+  usesPermit: boolean;
   resources: {
     approval: ContractCallResourceEstimate | null;
     swap: ContractCallResourceEstimate | null;
@@ -202,7 +198,7 @@ function normalizeSwapTokenMeta(token: SwapTokenMeta): SwapTokenMeta {
     tokenId: String(token.tokenId || '').trim(),
     symbol: String(token.symbol || '').trim() || 'TOKEN',
     name: String(token.name || '').trim() || String(token.symbol || '').trim() || 'Token',
-    address: String(token.address || '').trim(),
+    address: isNativeSwapToken(token) ? TRX_CONTRACT : String(token.address || '').trim(),
     decimals: Number.isFinite(token.decimals) ? Number(token.decimals) : 6,
     isNative: isNativeSwapToken(token),
     balanceFormatted: token.balanceFormatted ?? '',
@@ -261,56 +257,6 @@ function assertSwapAmountWithinSpendableBalance(
   );
 }
 
-function applySwapEstimateHeadroom(
-  estimate: ContractCallResourceEstimate,
-  options: {
-    energyMultiplier: number;
-    energyFloor: number;
-    bandwidthMultiplier: number;
-    bandwidthFloor: number;
-  }
-): ContractCallResourceEstimate {
-  const availableEnergy = getAvailableResource(estimate.available, 'energy');
-  const availableBandwidth = getAvailableResource(estimate.available, 'bandwidth');
-  const estimatedEnergyBase = normalizeResourceAmount(estimate.estimatedEnergy);
-  const estimatedBandwidthBase = normalizeResourceAmount(estimate.estimatedBandwidth);
-  const estimatedEnergy = normalizeResourceAmount(
-    Math.max(
-      estimatedEnergyBase + options.energyFloor,
-      Math.ceil(estimatedEnergyBase * options.energyMultiplier)
-    )
-  );
-  const estimatedBandwidth = normalizeResourceAmount(
-    Math.max(
-      estimatedBandwidthBase + options.bandwidthFloor,
-      Math.ceil(estimatedBandwidthBase * options.bandwidthMultiplier)
-    )
-  );
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: estimate.energyPriceSun,
-    bandwidthPriceSun: estimate.bandwidthPriceSun,
-  });
-
-  return {
-    ...estimate,
-    estimatedEnergy,
-    estimatedBandwidth,
-    energyShortfall,
-    bandwidthShortfall,
-    estimatedBurnSun,
-    recommendedFeeLimitSun: Math.max(
-      estimate.recommendedFeeLimitSun,
-      Math.min(
-        DEFAULT_FEE_LIMIT_SUN,
-        Math.ceil(Math.max(estimatedBurnSun, 1_000_000) * 1.45)
-      )
-    ),
-  };
-}
 
 function createTronWeb(privateKey?: string) {
   return new TronWeb({
@@ -416,51 +362,6 @@ function normalizeBigIntLike(value: unknown) {
   return 0n;
 }
 
-function normalizePoolVersions(poolVersions: unknown) {
-  if (!Array.isArray(poolVersions)) return [];
-
-  return poolVersions
-    .map((item) => String(item || '').trim())
-    .filter(Boolean);
-}
-
-function normalizePoolFees(poolFees: unknown, tokenCount: number) {
-  const normalized = Array.isArray(poolFees)
-    ? poolFees.map((item) => Number.parseInt(String(item ?? '0'), 10) || 0)
-    : [];
-
-  if (normalized.length >= tokenCount) {
-    return normalized.slice(0, tokenCount);
-  }
-
-  return [...normalized, ...new Array(Math.max(0, tokenCount - normalized.length)).fill(0)];
-}
-
-function buildVersionLen(poolVersions: string[]) {
-  if (!poolVersions.length) return [];
-
-  const result: number[] = [];
-  let current = poolVersions[0];
-  let count = 1;
-
-  for (let index = 1; index < poolVersions.length; index += 1) {
-    if (poolVersions[index] === current) {
-      count += 1;
-      continue;
-    }
-
-    result.push(result.length === 0 ? count + 1 : count);
-    current = poolVersions[index];
-    count = 1;
-  }
-
-  result.push(result.length === 0 ? count + 1 : count);
-  return result;
-}
-
-function isExecutableRoute(path: string[], poolVersions: string[], versionLen: number[]) {
-  return path.length >= 2 && poolVersions.length > 0 && versionLen.length > 0;
-}
 
 function formatExecutionLabel(value: unknown) {
   const safe = String(value ?? '').trim();
@@ -600,122 +501,79 @@ function extractErrorMessage(error: unknown, fallback = translateNow('Swap faile
   return text;
 }
 
-function mapApiRouteToRoute(
-  apiRoute: Record<string, unknown>,
-  sourceToken: SwapTokenMeta,
-  targetToken: SwapTokenMeta
-): SunioRoute {
-  const path = Array.isArray(apiRoute.tokens)
-    ? apiRoute.tokens.map((item) => String(item || '')).filter(Boolean)
-    : [];
-  const symbols = Array.isArray(apiRoute.symbols)
-    ? apiRoute.symbols.map((item) => String(item || '')).filter(Boolean)
-    : [];
-  const poolVersion = normalizePoolVersions(apiRoute.poolVersions);
-  const versionLen = buildVersionLen(poolVersion);
-  const fees = normalizePoolFees(apiRoute.poolFees, path.length);
-  const expectedOut = Number(apiRoute.amountOut || 0);
-  const expectedOutRaw = String(apiRoute.amountOutRaw || '0');
-  const hops = Math.max(0, symbols.length - 2);
-
+function mapApiRouteToRoute(data: Record<string, unknown>, source: SwapTokenMeta, target: SwapTokenMeta, amountRaw: string): SunioRoute {
+  const apiRoute = validateRoute(data, source.address, target.address, amountRaw);
+  // Encode locally before treating any endpoint-supplied path as executable.
+  buildUniversalCall(apiRoute, 0n, 0);
+  const path = apiRoute.tokens;
+  const poolVersion = apiRoute.poolVersions;
   return {
-    id: `sunio-${sourceToken.tokenId}-${targetToken.tokenId}-${path.join('-')}-${poolVersion.join('-')}`,
-    provider: 'sunio',
-    providerName: 'SUN.io',
+    id: JSON.stringify([path, poolVersion, apiRoute.poolFees, apiRoute.poolKeys]),
+    provider: 'sunio', providerName: 'SUN.io',
     providerLogo: 'https://s2.coinmarketcap.com/static/img/exchanges/64x64/805.png',
-    fromTokenId: sourceToken.tokenId,
-    fromTokenSymbol: sourceToken.symbol,
-    toTokenId: targetToken.tokenId,
-    toTokenSymbol: targetToken.symbol,
-    toTokenDecimals: targetToken.decimals,
-    path,
-    symbols,
-    via: symbols.slice(1, -1),
-    poolVersion,
-    versionLen,
-    fees,
-    expectedOut,
-    expectedOutRaw,
-    routeLabel: hops > 0 ? `Optimized · ${hops} hop${hops > 1 ? 's' : ''}` : 'Direct · best route',
-    executionLabel: formatExecutionLabel(apiRoute.fee),
-    impactLabel: formatImpactLabel(apiRoute.impact),
-    isExecutable: isExecutableRoute(path, poolVersion, versionLen),
+    fromTokenId: source.tokenId, fromTokenSymbol: source.symbol,
+    toTokenId: target.tokenId, toTokenSymbol: target.symbol, toTokenDecimals: target.decimals,
+    path, symbols: apiRoute.symbols, via: apiRoute.symbols.slice(1, -1),
+    poolVersion, apiRoute, outUsd: Number(data.outUsd),
+    expectedOut: Number(rawToDecimalString(apiRoute.amountOutRaw, target.decimals)),
+    expectedOutRaw: apiRoute.amountOutRaw,
+    routeLabel: Array.from(new Set(poolVersion.map(v => v.toUpperCase()))).join(' → '),
+    executionLabel: formatExecutionLabel(data.fee),
+    impactLabel: formatImpactLabel(data.impact), isExecutable: true,
   };
 }
 
-export async function getSwapQuotes(input: {
-  amountIn: string;
-  sourceToken: SwapTokenMeta;
-  targetToken: SwapTokenMeta;
-  routeCount?: number;
-}) {
-  const sourceToken = normalizeSwapTokenMeta(input.sourceToken);
-  const targetToken = normalizeSwapTokenMeta(input.targetToken);
-  const safeAmount = normalizeAmountInput(input.amountIn);
-
-  if (!safeAmount || Number.parseFloat(safeAmount) <= 0) {
-    return [];
+async function fetchRouteFamily(params: URLSearchParams) {
+  for (const endpoint of [ROUTER_URL, ROUTER_MIRROR]) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3600);
+    try {
+      const response = await fetch(`${endpoint}?${params}`, { signal: controller.signal });
+      if (!response.ok) continue;
+      const payload = await response.json();
+      if (payload?.code === 0 && Array.isArray(payload.data)) return payload.data as Record<string, unknown>[];
+    } catch {
+      // The mirror serves the same SUN.io response format.
+    } finally {
+      clearTimeout(timeout);
+    }
   }
+  throw new Error(translateNow('Failed to load swap routes.'));
+}
 
-  if (!sourceToken.address || !targetToken.address) {
+export async function getSwapQuotes(input: {
+  amountIn: string; sourceToken: SwapTokenMeta; targetToken: SwapTokenMeta; routeCount?: number;
+}) {
+  const source = normalizeSwapTokenMeta(input.sourceToken);
+  const target = normalizeSwapTokenMeta(input.targetToken);
+  const amountRaw = decimalToRaw(normalizeAmountInput(input.amountIn), source.decimals);
+  if (amountRaw === '0' || source.address === target.address) return [];
+  if (!TronWeb.isAddress(source.address) || !TronWeb.isAddress(target.address)) {
     throw new Error(translateNow('Swap token addresses are missing.'));
   }
-
-  if (sourceToken.address === targetToken.address) {
-    return [];
-  }
-
-  const amountInRaw = decimalToRaw(safeAmount, sourceToken.decimals);
-  const url = new URL(ROUTER_URL);
-  url.searchParams.set('fromToken', sourceToken.address);
-  url.searchParams.set('toToken', targetToken.address);
-  url.searchParams.set('amountIn', amountInRaw);
-  url.searchParams.set('typeList', '');
-  url.searchParams.set('includeUnverifiedV4Hook', 'true');
-
-  const response = await fetch(url.toString(), {
-    method: 'GET',
-    headers: {
-      Accept: 'application/json, text/plain, */*',
-    },
-  });
-
-  if (!response.ok) {
-    throw new Error(
-      translateNow('Router request failed: HTTP {{status}}', {
-        status: String(response.status),
-      })
-    );
-  }
-
-  const payload = (await response.json()) as {
-    code?: number;
-    message?: string;
-    data?: Record<string, unknown>[];
-  };
-
-  if (Number(payload?.code) !== 0 || !Array.isArray(payload?.data)) {
-    throw new Error(payload?.message || translateNow('Swap router returned invalid payload.'));
-  }
-
-  const routes = payload.data
-    .slice(0, Math.max(1, Number(input.routeCount || 3)))
-    .map((item) => mapApiRouteToRoute(item, sourceToken, targetToken))
-    .sort((left, right) => {
-      if (left.isExecutable !== right.isExecutable) {
-        return left.isExecutable ? -1 : 1;
+  const candidates = await Promise.allSettled([
+    { types: '', cost: '3' },
+    { types: 'SUNSWAP_V4', cost: '2' },
+    { types: 'SUNSWAP_V1,SUNSWAP_V2,SUNSWAP_V3,WTRX', cost: '2' },
+    { types: 'SUNSWAP_V1', cost: '1' },
+  ].map(({ types, cost }) => fetchRouteFamily(new URLSearchParams({
+    fromToken: source.address, toToken: target.address, amountIn: amountRaw,
+    typeList: types, maxCost: cost, includeUnverifiedV4Hook: 'false',
+  }))));
+  if (candidates.every(result => result.status === 'rejected')) throw new Error(translateNow('Failed to load swap routes.'));
+  const routes = new Map<string, SunioRoute>();
+  for (const result of candidates) {
+    if (result.status !== 'fulfilled') continue;
+    for (const data of result.value.slice(0, 3)) {
+      try {
+        const route = mapApiRouteToRoute(data, source, target, amountRaw);
+        if (!routes.has(route.id)) routes.set(route.id, route);
+      } catch {
+        // Reject malformed, unsupported, and unverified pools independently.
       }
-
-      const leftRaw = normalizeBigIntLike(left.expectedOutRaw);
-      const rightRaw = normalizeBigIntLike(right.expectedOutRaw);
-
-      if (leftRaw > rightRaw) return -1;
-      if (leftRaw < rightRaw) return 1;
-      return right.expectedOut - left.expectedOut;
-    });
-
-  const executable = routes.filter((item) => item.isExecutable);
-  return executable.length > 0 ? executable : routes;
+    }
+  }
+  return [...routes.values()].slice(0, input.routeCount ?? 12);
 }
 
 export async function getFourteenSwapQuotes(input: {
@@ -796,287 +654,164 @@ async function waitForTransactionConfirmation(tronWeb: TronWeb, txid: string) {
   throw new Error(translateNow('Transaction confirmation timeout'));
 }
 
-async function checkAllowance(
-  tronWeb: TronWeb,
-  owner: string,
-  token: SwapTokenMeta,
-  amountIn: string
-) {
-  if (isNativeSwapToken(token)) {
-    return {
-      hasEnoughAllowance: true,
-    };
-  }
-
+async function checkAllowance(tronWeb: TronWeb, owner: string, token: SwapTokenMeta, amountIn: string) {
+  if (isNativeSwapToken(token)) return { hasEnoughAllowance: true };
   prepareTronWebForSigning(tronWeb, owner);
-
   const contract = await tronWeb.contract(TRC20_ABI, token.address);
-  const allowanceRaw = normalizeBigIntLike(await contract.allowance(owner, SMART_ROUTER_ADDRESS).call());
-  const requiredRaw = normalizeBigIntLike(decimalToRaw(amountIn, token.decimals));
-
-  return {
-    hasEnoughAllowance: allowanceRaw >= requiredRaw,
-  };
+  const allowance = await contract.allowance(owner, PERMIT2_ADDRESS).call({ from: owner });
+  return { hasEnoughAllowance: normalizeBigIntLike(allowance) >= BigInt(decimalToRaw(amountIn, token.decimals)) };
 }
 
-function buildSwapFunctionParameters(input: {
-  route: SunioRoute;
-  owner: string;
-  amountInRaw: string;
-  amountOutMinRaw: string;
-  deadline: string;
-}) {
-  return [
-    { type: 'address[]', value: input.route.path },
-    { type: 'string[]', value: input.route.poolVersion },
-    { type: 'uint256[]', value: input.route.versionLen.map((value) => String(value)) },
-    { type: 'uint24[]', value: input.route.fees.map((value) => Number(value)) },
-    {
-      type: 'tuple',
-      value: {
-        amountIn: input.amountInRaw,
-        amountOutMin: input.amountOutMinRaw,
-        to: input.owner,
-        deadline: input.deadline,
-      },
-    },
-  ];
+const approvalCall = (token: SwapTokenMeta, amountRaw: string) => ({
+  contractAddress: token.address, functionSelector: 'approve(address,uint256)', callValue: 0,
+  parameters: [{ type: 'address', value: PERMIT2_ADDRESS }, { type: 'uint256', value: amountRaw }],
+});
+
+async function permitMessage(tronWeb: TronWeb, owner: string, source: string, amountRaw: string, deadline: number, useExisting: boolean) {
+  const result = await tronWeb.transactionBuilder.triggerConstantContract(
+    PERMIT2_ADDRESS, 'allowance(address,address,address)', {},
+    [owner, source, ROUTER].map(value => ({ type: 'address', value })), owner);
+  const hex = result.constant_result?.[0];
+  if (!simulationSucceeded(result) || !hex || !/^[a-f0-9]{192}$/i.test(hex)) {
+    throw new Error('Unable to read Permit2 authorization.');
+  }
+  const allowance = BigInt('0x' + hex.slice(0, 64));
+  const expiration = BigInt('0x' + hex.slice(64, 128));
+  if (useExisting && allowance >= BigInt(amountRaw) && expiration >= BigInt(deadline)) return null;
+  return preparePermit(source, amountRaw, ROUTER, BigInt('0x' + hex.slice(128)), deadline);
 }
 
-async function estimateSwapResources(input: {
-  wallet: WalletMeta;
-  privateKey: string;
-  owner: string;
-  sourceToken: SwapTokenMeta;
-  route: SunioRoute;
-  amountIn: string;
-  slippage: string;
-  approvalRequired: boolean;
-}) {
-  const tronWeb = createTronWeb(input.privateKey);
-  prepareTronWebForSigning(tronWeb, input.owner);
-
-  const amountInRaw = decimalToRaw(input.amountIn, input.sourceToken.decimals);
-  const slippageBps = BigInt(parseSlippageBps(input.slippage));
-  const expectedOutRaw = normalizeBigIntLike(input.route.expectedOutRaw);
-  const amountOutMinRaw = ((expectedOutRaw * (10_000n - slippageBps)) / 10_000n).toString();
-  const deadline = String(Math.floor(Date.now() / 1000) + DEFAULT_DEADLINE_SECONDS);
-
-  const approvalEstimate = input.approvalRequired
-    ? await estimateContractCallResources({
-        tronWeb,
-        privateKey: input.privateKey,
-        ownerAddress: input.owner,
-        contractAddress: input.sourceToken.address,
-        functionSelector: 'approve(address,uint256)',
-        parameters: [
-          { type: 'address', value: SMART_ROUTER_ADDRESS },
-          { type: 'uint256', value: MAX_UINT256 },
-        ],
-        callValue: 0,
-        feeLimitSun: DEFAULT_FEE_LIMIT_SUN,
-        maxFeeLimitSun: DEFAULT_FEE_LIMIT_SUN,
-      }).catch(() => null)
-    : null;
-  const approval =
-    input.approvalRequired && (!approvalEstimate || approvalEstimate.estimatedEnergy <= 0)
-      ? await buildFallbackSwapResourceEstimate({
-          wallet: input.wallet,
-          privateKey: input.privateKey,
-          estimatedEnergy: DEFAULT_APPROVAL_ESTIMATED_ENERGY,
-          estimatedBandwidth: DEFAULT_APPROVAL_ESTIMATED_BANDWIDTH,
-        })
-      : approvalEstimate
-        ? applySwapEstimateHeadroom(approvalEstimate, {
-            energyMultiplier: APPROVAL_RESOURCE_HEADROOM_MULTIPLIER,
-            energyFloor: APPROVAL_RESOURCE_HEADROOM_ENERGY_FLOOR,
-            bandwidthMultiplier: APPROVAL_RESOURCE_HEADROOM_MULTIPLIER,
-            bandwidthFloor: APPROVAL_RESOURCE_HEADROOM_BANDWIDTH_FLOOR,
-          })
-        : approvalEstimate;
-
-  const swapEstimate = await estimateContractCallResources({
-    tronWeb,
-    privateKey: input.privateKey,
-    ownerAddress: input.owner,
-    contractAddress: SMART_ROUTER_ADDRESS,
-    functionSelector:
-      'swapExactInput(address[],string[],uint256[],uint24[],(uint256,uint256,address,uint256))',
-    parameters: buildSwapFunctionParameters({
-      route: input.route,
-      owner: input.owner,
-      amountInRaw,
-      amountOutMinRaw,
-      deadline,
-    }),
-    callValue: isNativeSwapToken(input.sourceToken) ? Number(amountInRaw) : 0,
-    feeLimitSun: DEFAULT_FEE_LIMIT_SUN,
-    maxFeeLimitSun: DEFAULT_FEE_LIMIT_SUN,
-  }).catch(() => null);
-  const swap =
-    !swapEstimate || swapEstimate.estimatedEnergy <= 0
-      ? await buildFallbackSwapResourceEstimate({
-          wallet: input.wallet,
-          privateKey: input.privateKey,
-          estimatedEnergy: DEFAULT_SWAP_ESTIMATED_ENERGY,
-          estimatedBandwidth: DEFAULT_SWAP_ESTIMATED_BANDWIDTH,
-        })
-      : applySwapEstimateHeadroom(swapEstimate, {
-          energyMultiplier: SWAP_RESOURCE_HEADROOM_MULTIPLIER,
-          energyFloor: SWAP_RESOURCE_HEADROOM_ENERGY_FLOOR,
-          bandwidthMultiplier: SWAP_RESOURCE_HEADROOM_MULTIPLIER,
-          bandwidthFloor: SWAP_RESOURCE_HEADROOM_BANDWIDTH_FLOOR,
-        });
-
+function estimateStage(result: Awaited<ReturnType<typeof simulateSwapCall>>, options: {
+  owner: string; energy: number; bandwidth: number;
+  pricing: { energySun: number; bandwidthSun: number };
+  provisionalEnergy?: number;
+}): ContractCallResourceEstimate {
+  const estimatedEnergy = simulationSucceeded(result) ? readSimulatedEnergy(result) : options.provisionalEnergy;
+  if (!estimatedEnergy || !Number.isSafeInteger(estimatedEnergy) || estimatedEnergy <= 0) throw new Error('Unable to simulate swap.');
+  const estimatedBandwidth = signedTransactionBandwidth(result.transaction?.raw_data_hex);
+  if (estimatedBandwidth > MAX_SWAP_BANDWIDTH) throw new Error('Swap exceeds transaction Bandwidth limit.');
   return {
-    approval,
-    swap,
-    estimatedBurnSun:
-      Number(approval?.estimatedBurnSun || 0) + Number(swap?.estimatedBurnSun || 0),
-  };
-}
-
-async function buildFallbackSwapResourceEstimate(input: {
-  wallet: WalletMeta;
-  privateKey: string;
-  estimatedEnergy: number;
-  estimatedBandwidth: number;
-}): Promise<ContractCallResourceEstimate> {
-  const tronWeb = createTronWeb(input.privateKey);
-  const [available, pricing] = await Promise.all([
-    getAccountResources(input.wallet.address),
-    getResourceUnitPricing(tronWeb),
-  ]);
-
-  const estimatedEnergy = normalizeResourceAmount(input.estimatedEnergy);
-  const estimatedBandwidth = normalizeResourceAmount(input.estimatedBandwidth);
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
-
-  return {
-    available,
-    estimatedEnergy,
-    estimatedBandwidth,
-    energyShortfall,
-    bandwidthShortfall,
-    estimatedBurnSun,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-    recommendedFeeLimitSun: Math.max(
-      1_000_000,
-      Math.min(
-        DEFAULT_FEE_LIMIT_SUN,
-        Math.ceil(Math.max(estimatedBurnSun, 1_000_000) * 1.15)
-      )
-    ),
+    available: { address: options.owner, energyLimit: options.energy, energyUsed: 0,
+      bandwidthLimit: options.bandwidth, bandwidthUsed: 0 },
+    estimatedEnergy, estimatedBandwidth, energyShortfall: 0, bandwidthShortfall: 0,
+    estimatedBurnSun: 0, energyPriceSun: options.pricing.energySun,
+    bandwidthPriceSun: options.pricing.bandwidthSun,
+    recommendedFeeLimitSun: Math.ceil(estimatedEnergy * options.pricing.energySun),
   };
 }
 
 export async function buildSwapReview(input: {
-  amountIn: string;
-  slippage: string;
-  sourceToken: SwapTokenMeta;
-  targetToken: SwapTokenMeta;
-  preferredRouteId?: string;
-  walletId?: string;
+  amountIn: string; slippage: string; sourceToken: SwapTokenMeta; targetToken: SwapTokenMeta;
+  preferredRouteId?: string; walletId?: string;
 }): Promise<FourteenSwapReview> {
   const wallet = input.walletId ? await getWalletById(input.walletId) : await getActiveWallet();
-
-  if (!wallet) {
-    throw new Error(translateNow('No active wallet selected.'));
-  }
-
+  if (!wallet || wallet.kind === 'watch-only') throw new Error(translateNow('No active wallet selected.'));
+  const owner = wallet.address;
   const amountIn = normalizeAmountInput(input.amountIn);
-  const sourceToken = normalizeSwapTokenMeta(input.sourceToken);
-  const targetToken = normalizeSwapTokenMeta(input.targetToken);
-
-  if (!amountIn || Number.parseFloat(amountIn) <= 0) {
-    throw new Error(translateNow('Enter amount first.'));
+  const source = normalizeSwapTokenMeta(input.sourceToken);
+  const target = normalizeSwapTokenMeta(input.targetToken);
+  assertSwapAmountWithinSpendableBalance(source, amountIn);
+  const amountRaw = decimalToRaw(amountIn, source.decimals);
+  const slippage = BigInt(parseSlippageBps(input.slippage));
+  if (BigInt(amountRaw) <= 0n || slippage < 0n || slippage > 5000n) throw new Error('Invalid swap amount or slippage.');
+  const pending = await getPendingEnergyRentalQuote('swap', owner);
+  await clearUnstartedOperationLedger(owner, 'swap', Boolean(pending));
+  if (pending || await readOperationLedger(owner, 'swap')) {
+    throw new Error(translateNow('Previous operation requires reconciliation.'));
   }
-
-  assertSwapAmountWithinSpendableBalance(sourceToken, amountIn);
-
-  const quotes = await getSwapQuotes({
-    amountIn,
-    sourceToken,
-    targetToken,
-  });
-
-  if (quotes.length <= 0) {
-    throw new Error(translateNow('No routes available right now.'));
+  const tron = createReadOnlyTronWeb();
+  const deadline = Math.floor(Date.now() / 1000) + DEFAULT_DEADLINE_SECONDS;
+  const [routes, balances, pricing, allowance, trxUsd, trxBalance] = await Promise.all([
+    getSwapQuotes({ amountIn, sourceToken: source, targetToken: target }),
+    tron.trx.getAccountResources(owner), getResourceUnitPricing(tron),
+    checkAllowance(createReadOnlyTronWeb(), owner, source, amountIn),
+    getTrxUsdPrice(), tron.trx.getBalance(owner),
+  ]);
+  const available = {
+    energy: Math.max(0, Number(balances.EnergyLimit || 0) - Number(balances.EnergyUsed || 0)),
+    staked: Math.max(0, Number(balances.NetLimit || 0) - Number(balances.NetUsed || 0)),
+    free: Math.max(0, Number(balances.freeNetLimit || 0) - Number(balances.freeNetUsed || 0)),
+  };
+  const stageOptions = { ...available, bandwidth: available.free + available.staked, owner, pricing };
+  // No signing at review time. For token-in trades, use an existing Permit2
+  // allowance for simulation when possible; a fresh permit is signed only after user approval.
+  const approval = allowance.hasEnoughAllowance ? null :
+    estimateStage(await simulateSwapCall(tron, owner, approvalCall(source, amountRaw)), stageOptions);
+  const tokenIn = !isNativeSwapToken(source);
+  const permit = tokenIn ? await permitMessage(tron, owner, source.address, amountRaw,
+    deadline + Math.ceil(REVIEW_TTL_MS / 1000), true) : null;
+  const previewPermit = permit ? { ...permit.message, signature: ('0x' + '11'.repeat(64) + '1b') as `0x${string}` } : undefined;
+  const rentalPrices = new Map<string, ReturnType<typeof priceSwapRental>>();
+  const priced = [];
+  // Bound parallel preview traffic to avoid flooding the chain proxy and rental service.
+  for (let i = 0; i < routes.length; i += 3) {
+    const batch = await Promise.allSettled(routes.slice(i, i + 3).map(async route => {
+      const encoded = buildUniversalCall(route.apiRoute, slippage, deadline);
+      const call = { ...encoded, contractAddress: ROUTER };
+      const simulated = await simulateSwapCall(tron, owner, call);
+      const failed = !simulationSucceeded(simulated);
+      if (failed && (!permit || !missingPermitAllowance(simulated))) throw new Error('Unable to simulate swap.');
+      // A first-use Permit2 signature cannot be simulated accurately before approval.
+      const provisional = failed || Boolean(previewPermit);
+      const swap = estimateStage(simulated, { ...stageOptions,
+        provisionalEnergy: tokenIn ? Math.max(Number(simulated.energy_used ?? 0),
+          (route.poolVersion.includes('v4') ? 270_000 : 115_000) + 45_000 * (route.path.length - 2)) : undefined });
+      if (previewPermit) {
+        // Build unsigned calldata including the permit to measure extra bytes.
+        const withPermit = buildUniversalCall(route.apiRoute, slippage, deadline, previewPermit);
+        const unsigned = await tron.transactionBuilder.triggerSmartContract(ROUTER,
+          withPermit.functionSelector, { feeLimit: DEFAULT_FEE_LIMIT_SUN }, withPermit.parameters, owner);
+        swap.estimatedBandwidth = signedTransactionBandwidth(unsigned.transaction?.raw_data_hex);
+        if (swap.estimatedBandwidth > MAX_SWAP_BANDWIDTH) throw new Error('Swap exceeds transaction Bandwidth limit.');
+        swap.estimatedEnergy += 32_000;
+      }
+      const stages = approval ? [approval, swap] : [swap];
+      const bare = resourceDeficits(stages, available);
+      const required = bare.energy || bare.bandwidth ?
+        resourceDeficits(stages, available, RENTAL_PAYMENT_BYTES) : bare;
+      const key = `${required.energy}:${required.bandwidth}`;
+      let rentalSun = null;
+      if (required.energy || required.bandwidth) {
+        if (!rentalPrices.has(key)) rentalPrices.set(key, priceSwapRental(owner, required.energy, required.bandwidth));
+        rentalSun = await rentalPrices.get(key)!;
+      }
+      const burnSun = bare.energy * pricing.energySun + bare.burnBandwidth * pricing.bandwidthSun;
+      const paymentSun = rentalSun !== null ? required.paymentBurnBytes * pricing.bandwidthSun : 0;
+      const feeSun = rentalSun === null ? burnSun : rentalSun + paymentSun;
+      const maxFeeSun = (rentalSun ?? 0) + paymentSun + stages.reduce((sum, stage) =>
+        sum + Math.ceil(stage.estimatedEnergy * pricing.energySun * 1.15) + MAX_SWAP_BANDWIDTH * pricing.bandwidthSun, 0);
+      if (feeSun + encoded.callValue > trxBalance) {
+        throw new Error('Insufficient TRX balance.');
+      }
+      return { route, swap, provisional, required, burnSun, rentalSun, paymentSun, feeSun, maxFeeSun,
+        minOutUsd: route.outUsd * Number(10000n - slippage) / 10000 };
+    }));
+    for (const result of batch) if (result.status === 'fulfilled') priced.push(result.value);
   }
-
-  const route =
-    quotes.find((item) => item.id === String(input.preferredRouteId || '').trim()) || quotes[0];
-
-  const slippageBps = BigInt(parseSlippageBps(input.slippage));
-  const expectedOutRaw = normalizeBigIntLike(route.expectedOutRaw);
-  const minReceivedRaw = ((expectedOutRaw * (10_000n - slippageBps)) / 10_000n).toString();
-  const approvalRequired =
-    wallet.kind === 'watch-only'
-      ? false
-      : !(await checkAllowance(createReadOnlyTronWeb(), wallet.address, sourceToken, amountIn)).hasEnoughAllowance;
-  const { privateKey } = await getSigningContext(wallet.id);
-  const resources = await estimateSwapResources({
-    wallet,
-    privateKey,
-    owner: wallet.address,
-    sourceToken,
-    route,
-    amountIn,
-    slippage: input.slippage,
-    approvalRequired,
-  }).catch(async (error) => {
-    console.warn('Swap resource estimate fallback:', error);
-
-    const approval = approvalRequired
-      ? await buildFallbackSwapResourceEstimate({
-          wallet,
-          privateKey,
-          estimatedEnergy: DEFAULT_APPROVAL_ESTIMATED_ENERGY,
-          estimatedBandwidth: DEFAULT_APPROVAL_ESTIMATED_BANDWIDTH,
-        })
-      : null;
-
-    const swap = await buildFallbackSwapResourceEstimate({
-      wallet,
-      privateKey,
-      estimatedEnergy: DEFAULT_SWAP_ESTIMATED_ENERGY,
-      estimatedBandwidth: DEFAULT_SWAP_ESTIMATED_BANDWIDTH,
-    });
-
-    return {
-      approval,
-      swap,
-      estimatedBurnSun:
-        Number(approval?.estimatedBurnSun || 0) + Number(swap?.estimatedBurnSun || 0),
-    };
-  });
-
+  const best = chooseNetRoute(priced, trxUsd);
+  if (!best) throw new Error(translateNow('Unable to build swap review.'));
+  const now = Date.now();
+  const quote = best.rentalSun === null ? null :
+    await lockSwapRental(owner, best.required.energy, best.required.bandwidth, best.rentalSun);
+  const matchingSuffix = quote ? Number(quote.amountSun) - best.rentalSun! : 0;
+  if (best.feeSun + matchingSuffix +
+      (isNativeSwapToken(source) ? Number(amountRaw) : 0) > trxBalance) {
+    throw new Error('Insufficient TRX balance.');
+  }
+  const approvalPlan = { operationId: randomUUID(), wallet: owner, purpose: 'swap' as const,
+    feeSun: best.feeSun + matchingSuffix, maxFeeSun: best.maxFeeSun + matchingSuffix, paymentSun: best.paymentSun, quote };
+  const minimum = BigInt(best.route.expectedOutRaw) * (10000n - slippage) / 10000n;
   return {
-    wallet,
-    inputToken: {
-      ...sourceToken,
-      balanceFormatted: sourceToken.balanceFormatted || '',
-      balance: Number.isFinite(sourceToken.balance) ? Number(sourceToken.balance) : 0,
-    },
-    outputToken: targetToken,
-    route,
-    amountIn,
-    expectedOut: rawToDecimalString(route.expectedOutRaw, targetToken.decimals),
-    minReceived: rawToDecimalString(minReceivedRaw, targetToken.decimals),
-    slippage: input.slippage,
-    approvalRequired,
-    routeChanged: String(route.id) !== String(input.preferredRouteId || '').trim(),
-    resources,
+    wallet, inputToken: { ...source, balanceFormatted: source.balanceFormatted ?? '', balance: source.balance ?? 0 },
+    outputToken: target, amountIn, slippage: input.slippage, route: best.route,
+    expectedOut: rawToDecimalString(best.route.expectedOutRaw, target.decimals),
+    minReceived: rawToDecimalString(minimum.toString(), target.decimals),
+    approvalRequired: Boolean(approval), feeApproval: approvalPlan,
+    expiresAt: Math.min(now + REVIEW_TTL_MS, (deadline - DEFAULT_DEADLINE_SECONDS) * 1000 + REVIEW_TTL_MS,
+      quote ? Date.parse(quote.expiresAt!) : Infinity),
+    provisional: best.provisional,
+    usesPermit: Boolean(previewPermit),
+    resources: { approval, swap: best.swap, estimatedBurnSun: best.burnSun },
   };
 }
 
@@ -1110,34 +845,6 @@ export async function buildFourteenSwapReview(input: {
   });
 }
 
-async function ensureApproval(
-  tronWeb: TronWeb,
-  owner: string,
-  token: SwapTokenMeta,
-  amountIn: string,
-  feeLimitSun: number,
-  privateKey: string,
-  feeApproval: OperationFeeApproval | undefined,
-  identity: string
-) {
-  if (isNativeSwapToken(token)) {
-    return null;
-  }
-
-  const allowance = await checkAllowance(tronWeb, owner, token, amountIn);
-
-  const recorded = await getRecordedTransfer(`operation:${owner}:swap:approval`);
-  if (allowance.hasEnoughAllowance && !recorded) {
-    return null;
-  }
-
-  const txid = await executeContractOperation({ tronWeb, privateKey, wallet: owner,
-    approval: feeApproval, identity, stage: 'approval', contractAddress: token.address,
-    functionSelector: 'approve(address,uint256)',
-    parameters: [{ type: 'address', value: SMART_ROUTER_ADDRESS }, { type: 'uint256', value: MAX_UINT256 }] });
-
-  return String(txid || '');
-}
 
 export async function executeSwap(input: {
   route: SunioRoute;
@@ -1148,12 +855,23 @@ export async function executeSwap(input: {
   feeLimitSun?: number;
   approvalFeeLimitSun?: number;
   feeApproval?: OperationFeeApproval;
+  expiresAt: number;
+  usesPermit: boolean;
   onProgress?: (progress: SwapExecutionProgress) => void;
 }): Promise<ExecuteSwapResult> {
   const sourceToken = normalizeSwapTokenMeta(input.sourceToken);
   assertSwapAmountWithinSpendableBalance(sourceToken, input.amountIn);
   const { wallet, privateKey } = await getSigningContext(input.walletId);
   const owner = wallet.address;
+  if (!input.feeApproval || input.feeApproval.wallet !== owner || input.feeApproval.purpose !== 'swap' ||
+      !Number.isFinite(input.expiresAt) || input.expiresAt <= Date.now()) {
+    throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
+  }
+  const amountInRaw = decimalToRaw(input.amountIn, sourceToken.decimals);
+  const route = validateRoute({ ...input.route.apiRoute }, sourceToken.address, input.route.path.at(-1) || '', amountInRaw);
+  const slippage = BigInt(parseSlippageBps(input.slippage));
+  if (slippage < 0n || slippage > 5000n) throw new Error('Invalid slippage.');
+  const deadline = Math.floor(Date.now() / 1000) + DEFAULT_DEADLINE_SECONDS;
   const operationIdentity = JSON.stringify(['swap', owner, sourceToken.address, input.amountIn, input.slippage, input.route]);
   const tronWeb = createTronWeb(privateKey);
   prepareTronWebForSigning(tronWeb, owner);
@@ -1173,14 +891,18 @@ export async function executeSwap(input: {
       message: 'Checking token approval...',
     });
 
-    const approvalTxid = await ensureApproval(
-      tronWeb,
-      owner,
-      sourceToken,
-      input.amountIn,
-      input.approvalFeeLimitSun || input.feeLimitSun || DEFAULT_FEE_LIMIT_SUN,
-      privateKey, input.feeApproval, operationIdentity
-    );
+    let approvalTxid: string | null = null;
+    if (!isNativeSwapToken(sourceToken)) {
+      const [allowance, recorded] = await Promise.all([
+        checkAllowance(tronWeb, owner, sourceToken, input.amountIn),
+        getRecordedTransfer(`operation:${owner}:swap:approval`),
+      ]);
+      if (recorded || !allowance.hasEnoughAllowance) {
+        if (!input.approvalFeeLimitSun && !recorded) throw new Error('Token allowance changed. Review the swap again.');
+        approvalTxid = await executeContractOperation({ tronWeb, privateKey, wallet: owner,
+          approval: input.feeApproval, identity: operationIdentity, stage: 'approval', ...approvalCall(sourceToken, amountInRaw) });
+      }
+    }
 
     if (approvalTxid) {
       report({
@@ -1203,11 +925,15 @@ export async function executeSwap(input: {
       });
     }
 
-    const amountInRaw = decimalToRaw(input.amountIn, sourceToken.decimals);
-    const slippageBps = BigInt(parseSlippageBps(input.slippage));
-    const expectedOutRaw = normalizeBigIntLike(input.route.expectedOutRaw);
-    const amountOutMinRaw = ((expectedOutRaw * (10_000n - slippageBps)) / 10_000n).toString();
-    const deadline = String(Math.floor(Date.now() / 1000) + DEFAULT_DEADLINE_SECONDS);
+    const unsignedPermit = isNativeSwapToken(sourceToken) ? null :
+      await permitMessage(tronWeb, owner, sourceToken.address, amountInRaw, deadline, !input.usesPermit);
+    if (Boolean(unsignedPermit) !== input.usesPermit) {
+      throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
+    }
+    const permit = unsignedPermit ? { ...unsignedPermit.message,
+      signature: tronWeb.trx._signTypedData(unsignedPermit.domain, PERMIT2_TYPES,
+        unsignedPermit.message, privateKey) as `0x${string}` } : undefined;
+    const call = buildUniversalCall(route, slippage, deadline, permit);
 
     report({
       step: 'swap-submitting',
@@ -1216,10 +942,7 @@ export async function executeSwap(input: {
 
     const txid = await executeContractOperation({ tronWeb, privateKey, wallet: owner,
       approval: input.feeApproval, identity: operationIdentity, stage: 'swap',
-      contractAddress: SMART_ROUTER_ADDRESS,
-      functionSelector: 'swapExactInput(address[],string[],uint256[],uint24[],(uint256,uint256,address,uint256))',
-      parameters: buildSwapFunctionParameters({ route: input.route, owner, amountInRaw, amountOutMinRaw, deadline }),
-      callValue: isNativeSwapToken(sourceToken) ? Number(amountInRaw) : 0 });
+      contractAddress: ROUTER, ...call });
 
     const normalizedTxid = String(txid || '');
 
@@ -1250,28 +973,6 @@ export async function executeSwap(input: {
   } catch (error) {
     throw new Error(extractErrorMessage(error));
   }
-}
-
-export async function executeFourteenSwap(input: {
-  route: SunioRoute;
-  amountIn: string;
-  slippage: string;
-  onProgress?: (progress: SwapExecutionProgress) => void;
-}): Promise<ExecuteSwapResult> {
-  return executeSwap({
-    route: input.route,
-    amountIn: input.amountIn,
-    slippage: input.slippage,
-    sourceToken: {
-      tokenId: FOURTEEN_CONTRACT,
-      symbol: FOURTEEN_SWAP_INPUT.symbol,
-      name: FOURTEEN_SWAP_INPUT.symbol,
-      logo: FOURTEEN_SWAP_INPUT.logo,
-      address: FOURTEEN_SWAP_INPUT.address,
-      decimals: 6,
-    },
-    onProgress: input.onProgress,
-  });
 }
 
 export async function getActiveSwapWallet(): Promise<WalletMeta | null> {

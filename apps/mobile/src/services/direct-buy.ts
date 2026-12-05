@@ -4,15 +4,10 @@ import {
   buildTrongridHeaders,
   TRONGRID_BASE_URL,
 } from '../config/tron';
-import { FOURTEEN_CONTRACT, getAccountResources } from './tron/api';
+import { FOURTEEN_CONTRACT } from './tron/api';
 import { getWalletPortfolio } from './wallet/portfolio';
 import {
   estimateContractCallResources,
-  getAvailableResource,
-  getResourceBurnSun,
-  getResourceShortfall,
-  getResourceUnitPricing,
-  normalizeResourceAmount,
   type ContractCallResourceEstimate,
 } from './wallet/resources';
 import {
@@ -35,8 +30,6 @@ const DEFAULT_PRICE_UPDATE_INTERVAL = 90 * 24 * 60 * 60;
 const DEFAULT_LOCK_DURATION = 14 * 24 * 60 * 60;
 const DEFAULT_ANNUAL_GROWTH_RATE = 1475;
 const DEFAULT_DIRECT_BUY_FEE_LIMIT_SUN = 120_000_000;
-const DEFAULT_DIRECT_BUY_ESTIMATED_ENERGY = 20_000;
-const DEFAULT_DIRECT_BUY_ESTIMATED_BANDWIDTH = 420;
 
 type FourteenContract = {
   tokenPrice: () => { call: () => Promise<unknown> };
@@ -133,11 +126,6 @@ export type DirectBuyPriceSnapshot = {
   annualGrowthRateBps: number;
   nextPriceUpdateAt: number;
 };
-
-export const DEFAULT_DIRECT_BUY_BURN_BUFFER_TRX =
-  (DEFAULT_DIRECT_BUY_ESTIMATED_ENERGY * 420 +
-    DEFAULT_DIRECT_BUY_ESTIMATED_BANDWIDTH * 1_000) /
-  SUN;
 
 type DirectBuyContractState = {
   contractOwner: string;
@@ -570,14 +558,12 @@ export async function loadDirectBuyPriceSnapshot(input: {
 
 async function estimateDirectBuyResources(input: {
   wallet: WalletMeta;
-  privateKey: string;
   contractAddress: string;
   amountTrx: number;
 }) {
-  const tronWeb = createTronWeb(input.privateKey);
+  const tronWeb = createTronWeb(undefined, input.wallet.address);
   return estimateContractCallResources({
     tronWeb,
-    privateKey: input.privateKey,
     ownerAddress: input.wallet.address,
     contractAddress: input.contractAddress,
     functionSelector: 'buyTokens()',
@@ -588,46 +574,18 @@ async function estimateDirectBuyResources(input: {
   });
 }
 
-async function buildFallbackDirectBuyResourceEstimate(input: {
-  wallet: WalletMeta;
-  privateKey: string;
-}): Promise<ContractCallResourceEstimate> {
-  const tronWeb = createTronWeb(input.privateKey);
-  const [available, pricing] = await Promise.all([
-    getAccountResources(input.wallet.address),
-    getResourceUnitPricing(tronWeb),
-  ]);
-
-  const estimatedEnergy = normalizeResourceAmount(DEFAULT_DIRECT_BUY_ESTIMATED_ENERGY);
-  const estimatedBandwidth = normalizeResourceAmount(DEFAULT_DIRECT_BUY_ESTIMATED_BANDWIDTH);
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
-
-  return {
-    available,
-    estimatedEnergy,
-    estimatedBandwidth,
-    energyShortfall,
-    bandwidthShortfall,
-    estimatedBurnSun,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-    recommendedFeeLimitSun: Math.max(
-      1_000_000,
-      Math.min(
-        DEFAULT_DIRECT_BUY_FEE_LIMIT_SUN,
-        Math.ceil(Math.max(estimatedBurnSun, 1_000_000) * 1.15)
-      )
-    ),
-  };
+export async function estimateMaxDirectBuyAmount(context: DirectBuyContext) {
+  const balanceSun = toSun(context.trxBalance);
+  let candidate = balanceSun;
+  // Re-check the actual amount to account for different contract paths.
+  for (let attempt = 0; attempt < 4 && candidate > 0; attempt++) {
+    const resources = await estimateDirectBuyResources({ wallet: context.wallet,
+      contractAddress: context.contractAddress, amountTrx: candidate / SUN });
+    const remaining = Math.max(0, balanceSun - resources.estimatedBurnSun);
+    if (candidate <= remaining) return candidate / SUN;
+    candidate = remaining;
+  }
+  throw new Error(translateNow('Unable to calculate transaction fee. Please try again.'));
 }
 
 export async function buildDirectBuyReview(input: {
@@ -644,40 +602,11 @@ export async function buildDirectBuyReview(input: {
   }
 
   const context = await loadDirectBuyContext(input.contractAddress);
-  const secret = await getWalletSecret(context.wallet.id);
-  let privateKey = normalizePrivateKey(secret?.privateKey || '');
-
-  if (!isValidPrivateKey(privateKey) && secret?.mnemonic) {
-    try {
-      const derived = TronWeb.fromMnemonic(String(secret.mnemonic).trim(), TRON_DERIVATION_PATH);
-      privateKey = normalizePrivateKey(derived?.privateKey || '');
-    } catch {}
-  }
-
-  if (!isValidPrivateKey(privateKey)) {
-    throw new Error(translateNow('Private key not found for this wallet.'));
-  }
-
-  let resources = await estimateDirectBuyResources({
+  const resources = await estimateDirectBuyResources({
     wallet: context.wallet,
-    privateKey,
     contractAddress: context.contractAddress,
     amountTrx: amountTrxValue,
-  }).catch(async (error) => {
-    console.warn('Direct buy resource estimate fallback:', error);
-    return buildFallbackDirectBuyResourceEstimate({
-      wallet: context.wallet,
-      privateKey,
-    });
   });
-
-  if (resources.estimatedEnergy <= 0) {
-    console.warn('Direct buy resource estimate returned zero energy; using fallback.');
-    resources = await buildFallbackDirectBuyResourceEstimate({
-      wallet: context.wallet,
-      privateKey,
-    });
-  }
 
   const trxBalanceSun = toSun(context.trxBalance);
   const requiredTrxSun = toSun(amountTrxValue) + resources.estimatedBurnSun;
