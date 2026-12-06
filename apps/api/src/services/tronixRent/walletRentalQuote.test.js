@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createWalletRentalOrder } = require('./walletRentalQuote');
+const { createWalletRentalOrder, selectWalletRentalQuote } = require('./walletRentalQuote');
 
 const request = { receiverAddress: 'TL4njPqwbSisctdtjMCRwW8vz7QacKoz4m', energyAmount: 130285, bandwidthAmount: 345 };
 
@@ -56,4 +56,41 @@ test('allows a valid 10 minute offer if the hour quote fails; no second order af
     createOrder: async (quoteId) => { opened.push(quoteId); throw new Error('order creation timed out'); }
   }), /order creation timed out/);
   assert.deepEqual(opened, ['q_600']);
+});
+
+test('auto routing asks TronixRent once for both deficits, with no wallet-selected duration', async () => {
+  const requested = [];
+  const opened = [];
+  const result = await createWalletRentalOrder(request, {
+    autoRoute: true,
+    quote: async (input) => { requested.push(input); return quote(600, '3000000'); },
+    createOrder: async (quoteId) => { opened.push(quoteId); return { orderId: 'ord_single' }; }
+  });
+  assert.deepEqual(requested, [{ ...request, walletAutoRoute: true }]);
+  assert.deepEqual(opened, ['q_600']);
+  assert.equal(result.quote.durationSeconds, 600);
+});
+
+test('auto routing rejects a quote that does not cover Bandwidth without opening an order', async () => {
+  let opens = 0;
+  await assert.rejects(createWalletRentalOrder(request, {
+    autoRoute: true,
+    quote: async () => quote(600, '3000000', { bandwidthAmount: 344 }),
+    createOrder: async () => { opens++; }
+  }), (error) => error.status === 503);
+  assert.equal(opens, 0);
+});
+
+test('preview selects the same auto route without reserving or opening an order', async () => {
+  let opens = 0;
+  const calls = [];
+  const result = await selectWalletRentalQuote(request, {
+    autoRoute: true,
+    quote: async (input) => { calls.push(input); return quote(600, '2900000'); },
+    createOrder: async () => { opens++; }
+  });
+  assert.deepEqual(calls, [{ ...request, walletAutoRoute: true }]);
+  assert.equal(result.amountSun, '2900000');
+  assert.equal(result.durationSeconds, 600);
+  assert.equal(opens, 0);
 });
