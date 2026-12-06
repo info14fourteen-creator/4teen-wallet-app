@@ -75,7 +75,15 @@ export class RentalDeliveryPendingError extends Error {
     super('Rental delivery is pending. Do not pay again.');
   }
 }
-export class RentalDeliveryFailedError extends Error {}
+export class RentalDeliveryFailedError extends Error {
+  constructor(readonly orderId: string, readonly status: 'paused' | 'failed' | 'refunding' | 'refunded') {
+    super(translateNow(status === 'paused'
+      ? 'Resource delivery is paused. The transfer was not sent. Do not pay again.'
+      : status === 'refunding' ? 'Rental refund is in progress. The transfer was not sent.'
+      : status === 'refunded' ? 'Rental payment was refunded. The transfer was not sent.'
+      : 'The paid rental could not be used. Check the original order.'));
+  }
+}
 
 // A saved hash is not proof of payment. The broker verifies it on-chain and
 // reports both delivery and the exact hash that was credited to this order.
@@ -101,9 +109,16 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote) {
       result.paymentAddress !== quote.paymentAddress || String(result.paymentAmountSun) !== quote.amountSun) {
     throw new Error(translateNow('Stored rental requires reconciliation'));
   }
-  if (result.paymentTxHash === saved.txId &&
-      (['refunding', 'refunded', 'failed'].includes(result.paymentStatus) || result.fulfillmentStatus === 'failed')) {
-    throw new RentalDeliveryFailedError(translateNow('The paid rental could not be used. Check the original order.'));
+  if (result.paymentTxHash === saved.txId) {
+    if (result.paymentStatus === 'refunding' || result.paymentStatus === 'refunded') {
+      throw new RentalDeliveryFailedError(quote.orderId, result.paymentStatus);
+    }
+    if (result.fulfillmentStatus !== 'completed' && result.fulfillmentPaused === true) {
+      throw new RentalDeliveryFailedError(quote.orderId, 'paused');
+    }
+    if (result.paymentStatus === 'failed' || result.fulfillmentStatus === 'failed') {
+      throw new RentalDeliveryFailedError(quote.orderId, 'failed');
+    }
   }
   if (result.paymentTxHash !== saved.txId || result.paymentStatus !== 'confirmed' || result.fulfillmentStatus !== 'completed' ||
       !(Number(result.energyAmount) >= Number(quote.energyQuantity)) ||

@@ -63,8 +63,9 @@ function harness() {
           state.delivered = state.ready && state.bandwidth >= 300;
           return { ok: true, json: async () => ({ ok: true, result: {
             orderId: 'order-1', receiverAddress: 'wallet', paymentAddress: 'broker',
-            paymentAmountSun: '2000000', paymentTxHash: state.foreignPayment ? 'd'.repeat(64) : state.confirms.at(-1)?.paymentTxId,
-            paymentStatus: state.failure === 'confirm' ? 'unpaid' : 'confirmed',
+            paymentAmountSun: '2000000', paymentTxHash: state.foreignPayment ? 'd'.repeat(64)
+              : state.paused && state.broadcasts ? 'a'.repeat(64) : state.confirms.at(-1)?.paymentTxId,
+            paymentStatus: state.paymentStatus ?? (state.failure === 'confirm' ? 'unpaid' : 'confirmed'),
             fulfillmentStatus: state.ready ? 'completed' : state.paused ? 'partial' : 'pending',
             fulfillmentPaused: state.paused === true, energyAmount: 60000, bandwidthAmount: state.bandwidth,
           } }) };
@@ -105,6 +106,20 @@ test('HTTP 202 with ok:true waits for actual delivery of both resources', async 
   h.state.bandwidth = 300;
   await h.restart().rentEnergyForPurpose(h.input);
   assert.equal(h.state.broadcasts, 1);
+});
+
+test('a matching paused order ends the wait on the first check with no repeat payment or transfer', async () => {
+  const h = harness();
+  h.state.ready = false;
+  h.state.paused = true;
+  const client = h.restart();
+  await assert.rejects(client.rentEnergyForPurpose(h.input), error =>
+    error instanceof client.RentalDeliveryFailedError && error.status === 'paused');
+  assert.equal(h.state.statusReads, 1);
+  assert.equal(h.state.confirms.length, 0, 'does not resubmit payment proof for a paused order');
+  assert.equal(h.state.broadcasts, 1, 'only the original simulated rental payment');
+  assert.equal(h.state.finalBroadcasts, 0);
+  assert.equal((await client.readRecordedRental(quote))?.txId, 'a'.repeat(64));
 });
 
 test('a new order cannot reuse an unresolved payment; a paused old order can be detached without another broadcast', async () => {

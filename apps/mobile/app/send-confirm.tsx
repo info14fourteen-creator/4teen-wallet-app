@@ -19,7 +19,7 @@ import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
-import { detachSettledTransferRental, RentalDeliveryPendingError } from '../src/services/energy-resale';
+import { detachSettledTransferRental, RentalDeliveryFailedError, RentalDeliveryPendingError, verifyDeliveredRental } from '../src/services/energy-resale';
 import { archiveUnsentTransfer, readOperationLedger } from '../src/services/wallet/operation-ledger';
 import { bandwidthRentalAfterPayment, practicalTransferRental, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
@@ -104,6 +104,7 @@ export default function SendConfirmScreen() {
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
   const [pendingTransfer, setPendingTransfer] = useState<{ recipient?: string } | null>(null);
+  const [rentalFailure, setRentalFailure] = useState<RentalDeliveryFailedError | null>(null);
   const [pricedEstimate, setPricedEstimate] = useState<SendAssetTransferEstimate | null>(null);
   const feeIsCurrent = estimate !== null && pricedEstimate === estimate;
   const operationFee = useOperationFee({ wallet: estimate && !estimate.token.isNative ? estimate.wallet.address : undefined,
@@ -129,6 +130,7 @@ export default function SendConfirmScreen() {
     try {
       setLoading(true);
       setErrorText('');
+      setRentalFailure(null);
       setEstimate(null);
       setPricedEstimate(null);
 
@@ -235,9 +237,9 @@ export default function SendConfirmScreen() {
     setChromeHidden(passcodeOpen);
   }, [passcodeOpen, setChromeHidden]);
 
-  const isApproveDisabled = sending || loading || !feeIsCurrent || !estimate || !!pendingTransfer || energyQuoteLoading || transactionFeeSun === null ||
+  const isApproveDisabled = sending || loading || !feeIsCurrent || !estimate || !!pendingTransfer || !!rentalFailure || energyQuoteLoading || transactionFeeSun === null ||
     (!estimate.token.isNative && !operationFee.plan);
-  const feeText = pendingTransfer ? '—' : !feeIsCurrent ? t('Calculating...') : estimate?.token.isNative
+  const feeText = pendingTransfer || rentalFailure ? '—' : !feeIsCurrent ? t('Calculating...') : estimate?.token.isNative
     ? (transactionFeeSun === null ? t('Calculating...') : `${formatTrxFromSunAmount(transactionFeeSun)} TRX`)
     : operationFee.plan
       ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
@@ -429,6 +431,13 @@ export default function SendConfirmScreen() {
       );
     } catch (error) {
       console.warn(error);
+      if (error instanceof RentalDeliveryFailedError) {
+        setPasscodeOpen(false);
+        setPasscodeEntryOpen(false);
+        setRentalFailure(error);
+        notice.showErrorNotice(error.message, 6000);
+        return;
+      }
       if (error instanceof RentalDeliveryPendingError) {
         notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
         return;
@@ -582,11 +591,25 @@ export default function SendConfirmScreen() {
 
     try {
       setRefreshing(true);
+      if (rentalFailure && estimate) {
+        const quote = await getPendingEnergyRentalQuote('send_transfer', estimate.wallet.address);
+        if (quote?.orderId === rentalFailure.orderId) {
+          try {
+            await verifyDeliveredRental(quote);
+          } catch (error) {
+            if (error instanceof RentalDeliveryFailedError) setRentalFailure(error);
+            else notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+            return;
+          }
+        }
+      }
       await load();
+    } catch {
+      notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
     } finally {
       setRefreshing(false);
     }
-  }, [load, sending]);
+  }, [estimate, load, notice, rentalFailure, sending, t]);
 
   if (loading && !estimate) {
     return <ScreenLoadingState label={t('Loading send confirmation...')} />;
@@ -674,12 +697,13 @@ export default function SendConfirmScreen() {
                 </View>
               </View>
 
-              {pendingTransfer ? (
+              {rentalFailure || pendingTransfer ? (
                 <View style={styles.detailCard}>
                   <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('A previous transfer needs confirmation. No new payment was sent.')}</Text>
+                    <Text accessibilityLiveRegion="polite" style={styles.detailLabel}>{rentalFailure?.message ||
+                      t('A previous transfer needs confirmation. No new payment was sent.')}</Text>
                   </View>
-                  {pendingTransfer.recipient ? <Text style={styles.detailLabel}>{pendingTransfer.recipient}</Text> : null}
+                  {pendingTransfer?.recipient ? <Text style={styles.detailLabel}>{pendingTransfer.recipient}</Text> : null}
                   <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} onPress={() => void handleRefresh()}>
                     <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>
                   </TouchableOpacity>
@@ -726,7 +750,7 @@ export default function SendConfirmScreen() {
                       {feeText}
                     </Text>
                   </View>
-                  {feeIsCurrent && !pendingTransfer && <OperationFeeDetails plan={operationFee.plan} nativeFeeSun={estimate.token.isNative ? transactionFeeSun : null} rowStyle={styles.detailRow}
+                  {feeIsCurrent && !pendingTransfer && !rentalFailure && <OperationFeeDetails plan={operationFee.plan} nativeFeeSun={estimate.token.isNative ? transactionFeeSun : null} rowStyle={styles.detailRow}
                     labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />}
 
                   <View style={styles.detailRow}>
