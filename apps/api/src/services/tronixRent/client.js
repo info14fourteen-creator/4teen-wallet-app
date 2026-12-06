@@ -106,9 +106,9 @@ function buildRequestError({ path, response, payload, raw }) {
   return error;
 }
 
-async function requestJsonOnce(path, options = {}) {
+async function requestJsonOnce(path, options = {}, { timeoutMs } = {}) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), normalizeTimeoutMs(env.TRONIX_RENT_TIMEOUT_MS));
+  const timeout = setTimeout(() => controller.abort(), normalizeTimeoutMs(timeoutMs ?? env.TRONIX_RENT_TIMEOUT_MS));
 
   try {
     const response = await undiciFetch(`${getBaseUrl()}${path}`, {
@@ -158,7 +158,7 @@ async function requestJsonOnce(path, options = {}) {
   }
 }
 
-async function requestJson(path, options = {}) {
+async function requestJson(path, options = {}, policy = {}) {
   if (!isEnabled()) {
     const error = new Error('TronixRent is disabled');
     error.status = 503;
@@ -166,12 +166,12 @@ async function requestJson(path, options = {}) {
     throw error;
   }
 
-  const attempts = normalizeRetryAttempts(env.TRONIX_RENT_429_RETRY_ATTEMPTS);
+  const attempts = policy.retryRateLimit === false ? 1 : normalizeRetryAttempts(env.TRONIX_RENT_429_RETRY_ATTEMPTS);
   let lastError = null;
 
   for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
-      return await requestJsonOnce(path, options);
+      return await requestJsonOnce(path, options, policy);
     } catch (error) {
       lastError = error;
 
@@ -204,7 +204,7 @@ async function createEnergyQuote({
   energyAmount,
   bandwidthAmount,
   durationSeconds
-}) {
+}, policy) {
   return requestJson('/v1/energy/quote', {
     method: 'POST',
     body: JSON.stringify({
@@ -213,14 +213,22 @@ async function createEnergyQuote({
       bandwidthAmount,
       durationSeconds
     })
-  });
+  }, policy);
 }
 
-async function createEnergyOrder(quoteId) {
+function createRealtimeEnergyQuote(request) {
+  return createEnergyQuote(request, { timeoutMs: 7_000, retryRateLimit: false });
+}
+
+async function createEnergyOrder(quoteId, policy) {
   return requestJson('/v1/energy/orders', {
     method: 'POST',
     body: JSON.stringify({ quoteId })
-  });
+  }, policy);
+}
+
+function createRealtimeEnergyOrder(quoteId) {
+  return createEnergyOrder(quoteId, { timeoutMs: 4_000, retryRateLimit: false });
 }
 
 async function createSenderEnergyOrder({
@@ -276,7 +284,9 @@ async function getDashboard({ force = false } = {}) {
 
 module.exports = {
   createEnergyQuote,
+  createRealtimeEnergyQuote,
   createEnergyOrder,
+  createRealtimeEnergyOrder,
   createFrontedEnergyOrder,
   createSenderEnergyOrder,
   getEnergyOrder,
