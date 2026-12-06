@@ -6,6 +6,7 @@ export type OperationFeeApproval = {
   purpose: EnergyResalePurpose;
   feeSun: number;
   maxFeeSun: number;
+  burnEstimateSun?: number;
   paymentSun: number;
   quote: EnergyResaleQuote | null;
   reuseRentalFromOperationId?: string;
@@ -28,6 +29,14 @@ export function operationFeeBreakdown(plan: OperationFeeApproval) {
     rentalSun,
     networkSun: remainingOperationFee(plan.feeSun, [rentalSun]),
     limitSun: money(plan.maxFeeSun),
+  };
+}
+
+export function operationFeeReview(plan: OperationFeeApproval) {
+  const burnEstimateSun = plan.burnEstimateSun ?? (plan.quote ? null : plan.feeSun);
+  return {
+    rentalTotalSun: plan.quote ? money(plan.feeSun) : null,
+    burnEstimateSun: burnEstimateSun === null ? null : money(burnEstimateSun),
   };
 }
 
@@ -60,13 +69,14 @@ export function calculateRentalMaximumSun(input: {
   return money(maximum);
 }
 
-export function calculateOperationFee(input: { burnSun: number; maxFeeSun?: number; rentalSun?: number; paymentSun?: number; executionFloorSun?: number }) {
+export function calculateOperationFee(input: { burnSun: number; maxFeeSun?: number; rentalSun?: number; paymentSun?: number; residualSun?: number; executionFloorSun?: number }) {
   const burnSun = money(input.burnSun);
   const rental = input.rentalSun === undefined ? null : money(input.rentalSun) + money(input.paymentSun ?? 0);
   if (rental !== null) money(rental);
   const executionFloor = money(input.executionFloorSun ?? 0);
   const maxFeeSun = money(input.maxFeeSun ?? Math.max(burnSun, rental === null ? 0 : rental + executionFloor));
-  const rent = rental !== null && rental > 0 && rental + executionFloor <= maxFeeSun;
+  const residual = money(input.residualSun ?? 0);
+  const rent = rental !== null && rental > 0 && rental + residual < burnSun && rental + executionFloor <= maxFeeSun;
   if (!rent && burnSun > maxFeeSun) throw new Error('Transaction fee exceeds its maximum');
   return { feeSun: rent ? rental! : burnSun, maxFeeSun, rent };
 }
