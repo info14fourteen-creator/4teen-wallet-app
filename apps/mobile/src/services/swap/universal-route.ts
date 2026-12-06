@@ -1,11 +1,13 @@
 import { TronWeb, utils } from 'tronweb';
 import { parseRouteAPIResponse, TradePlanner, type Permit2Signature } from '@sun-protocol/universal-router-sdk';
-import { simulationSucceeded } from '../wallet/tron-fee.ts';
+import { signedTransactionBandwidth, simulationSucceeded } from '../wallet/tron-fee.ts';
 export { simulationSucceeded } from '../wallet/tron-fee.ts';
 
 type RouteData = Parameters<typeof parseRouteAPIResponse>[0];
 export const UNIVERSAL_SWAP_SELECTOR = 'execute(bytes,bytes[],uint256)';
 export const MAX_SWAP_BANDWIDTH = 4096;
+// Leave a few bytes per step for the execution envelope and delegation rounding.
+const RENTAL_BANDWIDTH_HEADROOM_PER_STAGE = 12;
 export const PERMIT2_ADDRESS = 'TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9';
 export const TRX_ROUTE_ADDRESS = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
 export const PERMIT2_TYPES = {
@@ -40,6 +42,20 @@ export function buildUniversalCall(route: RouteData, slippage: bigint, deadline:
     { type: 'bytes', value: trade.commands }, { type: 'bytes[]', value: trade.inputs },
     { type: 'uint256', value: String(deadline) },
   ] };
+}
+
+type SwapCall = {
+  contractAddress: string; functionSelector: string; callValue: number;
+  parameters: NonNullable<Parameters<TronWeb['transactionBuilder']['triggerSmartContract']>[3]>;
+};
+
+export async function measureSwapBandwidth(tron: TronWeb, owner: string, call: SwapCall, feeLimit: number) {
+  const unsigned = await tron.transactionBuilder.triggerSmartContract(call.contractAddress, call.functionSelector,
+    { callValue: call.callValue, feeLimit }, call.parameters, owner);
+  if (!unsigned.result?.result) throw new Error('Unable to verify transaction Bandwidth.');
+  const bandwidth = signedTransactionBandwidth(unsigned.transaction?.raw_data_hex);
+  if (bandwidth > MAX_SWAP_BANDWIDTH) throw new Error('Swap exceeds transaction Bandwidth limit.');
+  return bandwidth;
 }
 
 export async function simulateSwapCall(tron: TronWeb, owner: string, call: {
@@ -105,9 +121,10 @@ export function encodeUniversalTrade(route: RouteData, slippageBips: bigint, per
 }
 
 type ResourceStage = { estimatedEnergy: number; estimatedBandwidth: number };
-export function resourceDeficits(stages: ResourceStage[], available: {
+type AvailableResources = {
   energy: number; staked: number; free: number;
-}, paymentBandwidth = 0) {
+};
+export function resourceDeficits(stages: ResourceStage[], available: AvailableResources, paymentBandwidth = 0) {
   const needs = stages.map(s => s.estimatedBandwidth);
   function burnBytes(staked: number, free: number) {
     let burned = 0;
@@ -130,6 +147,16 @@ export function resourceDeficits(stages: ResourceStage[], available: {
   while (burnBytes(staked + bandwidth, free) > 0) bandwidth++;
   const energy = Math.max(0, stages.reduce((sum, s) => sum + s.estimatedEnergy, 0) - available.energy);
   return { energy, bandwidth, burnBandwidth, paymentBurnBytes };
+}
+
+export function swapRentalDeficits(stages: ResourceStage[], available: AvailableResources, paymentBandwidth: number) {
+  const bare = resourceDeficits(stages, available);
+  if (!bare.energy && !bare.bandwidth) return bare;
+  const rental = resourceDeficits(stages.map(stage => ({
+    ...stage, estimatedBandwidth: stage.estimatedBandwidth + RENTAL_BANDWIDTH_HEADROOM_PER_STAGE,
+  })), available, paymentBandwidth);
+  // Only the new rental gets the cushion. Report direct burn from the actual envelopes.
+  return { ...rental, burnBandwidth: bare.burnBandwidth };
 }
 
 export function chooseNetRoute<T extends { minOutUsd: number; feeSun: number }>(routes: T[], trxUsd: number) {

@@ -26,7 +26,7 @@ import {
 } from '../wallet/resources';
 import { translateNow } from '../../i18n';
 import { SUNIO_UNIVERSAL_ROUTER_ADDRESS as ROUTER } from './disclosure';
-import { buildUniversalCall, chooseNetRoute, MAX_SWAP_BANDWIDTH, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, simulateSwapCall, simulationSucceeded, validateRoute } from './universal-route';
+import { buildUniversalCall, chooseNetRoute, MAX_SWAP_BANDWIDTH, measureSwapBandwidth, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, simulateSwapCall, simulationSucceeded, swapRentalDeficits, validateRoute } from './universal-route';
 import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
 import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental, verifySwapRentalCanBeClosed } from '../energy-resale';
 import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
@@ -34,7 +34,7 @@ import type { FourteenSwapDraft } from './draft';
 import { executeContractOperation } from '../wallet/contract-operation';
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
 import { rentalFallbackLimit, type OperationFeeApproval } from '../wallet/operation-fee';
-import { readSimulatedEnergy, signedTransactionBandwidth } from '../wallet/tron-fee';
+import { readSimulatedEnergy } from '../wallet/tron-fee';
 import { firstUsableRoutes, highestIndicativeOutput } from './indicative-quote';
 import { ConfirmationPendingError, pollTransactionReceipt } from '../wallet/confirmation-poll';
 import { isSwapSubmissionActive, SwapSubmissionPendingError } from './submission';
@@ -668,15 +668,13 @@ async function permitMessage(tronWeb: TronWeb, owner: string, source: string, am
   return preparePermit(source, amountRaw, ROUTER, BigInt('0x' + hex.slice(128)), deadline);
 }
 
-function estimateStage(result: Awaited<ReturnType<typeof simulateSwapCall>>, options: {
+function estimateStage(result: Awaited<ReturnType<typeof simulateSwapCall>>, estimatedBandwidth: number, options: {
   owner: string; energy: number; bandwidth: number;
   pricing: { energySun: number; bandwidthSun: number };
   provisionalEnergy?: number;
 }): ContractCallResourceEstimate {
   const estimatedEnergy = simulationSucceeded(result) ? readSimulatedEnergy(result) : options.provisionalEnergy;
   if (!estimatedEnergy || !Number.isSafeInteger(estimatedEnergy) || estimatedEnergy <= 0) throw new Error('Unable to simulate swap.');
-  const estimatedBandwidth = signedTransactionBandwidth(result.transaction?.raw_data_hex);
-  if (estimatedBandwidth > MAX_SWAP_BANDWIDTH) throw new Error('Swap exceeds transaction Bandwidth limit.');
   return {
     available: { address: options.owner, energyLimit: options.energy, energyUsed: 0,
       bandwidthLimit: options.bandwidth, bandwidthUsed: 0 },
@@ -769,8 +767,13 @@ export async function buildSwapReview(input: {
   const stageOptions = { ...available, bandwidth: available.free + available.staked, owner, pricing };
   // No signing at review time. For token-in trades, use an existing Permit2
   // allowance for simulation when possible; a fresh permit is signed only after user approval.
-  const approval = allowance.hasEnoughAllowance ? null :
-    estimateStage(await simulateSwapCall(tron, owner, approvalCall(source, amountRaw)), stageOptions);
+  const approval = allowance.hasEnoughAllowance ? null : await (async () => {
+    const call = approvalCall(source, amountRaw);
+    const [simulated, bandwidth] = await Promise.all([
+      simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, call, DEFAULT_FEE_LIMIT_SUN),
+    ]);
+    return estimateStage(simulated, bandwidth, stageOptions);
+  })();
   if (paidRental?.stages.approval && approval) {
     throw new Error(translateNow('Previous operation requires reconciliation.'));
   }
@@ -785,23 +788,21 @@ export async function buildSwapReview(input: {
     const batch = await Promise.allSettled(routes.slice(i, i + 3).map(async route => {
       const encoded = buildUniversalCall(route.apiRoute, slippage, deadline);
       const call = { ...encoded, contractAddress: ROUTER };
-      const simulated = await simulateSwapCall(tron, owner, call);
+      // For a fresh Permit2 use a same-length placeholder only to build
+      // the unsigned transaction. Never simulate or sign that placeholder.
+      const sizedCall = previewPermit ? { ...buildUniversalCall(route.apiRoute, slippage, deadline, previewPermit),
+        contractAddress: ROUTER } : call;
+      const [simulated, bandwidth] = await Promise.all([
+        simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, sizedCall, DEFAULT_FEE_LIMIT_SUN),
+      ]);
       const failed = !simulationSucceeded(simulated);
       if (failed && (!permit || !missingPermitAllowance(simulated))) throw new Error('Unable to simulate swap.');
       // A first-use Permit2 signature cannot be simulated accurately before approval.
       const provisional = failed || Boolean(previewPermit);
-      const swap = estimateStage(simulated, { ...stageOptions,
+      const swap = estimateStage(simulated, bandwidth, { ...stageOptions,
         provisionalEnergy: tokenIn ? Math.max(Number(simulated.energy_used ?? 0),
           (route.poolVersion.includes('v4') ? 270_000 : 115_000) + 45_000 * (route.path.length - 2)) : undefined });
-      if (previewPermit) {
-        // Build unsigned calldata including the permit to measure extra bytes.
-        const withPermit = buildUniversalCall(route.apiRoute, slippage, deadline, previewPermit);
-        const unsigned = await tron.transactionBuilder.triggerSmartContract(ROUTER,
-          withPermit.functionSelector, { feeLimit: DEFAULT_FEE_LIMIT_SUN }, withPermit.parameters, owner);
-        swap.estimatedBandwidth = signedTransactionBandwidth(unsigned.transaction?.raw_data_hex);
-        if (swap.estimatedBandwidth > MAX_SWAP_BANDWIDTH) throw new Error('Swap exceeds transaction Bandwidth limit.');
-        swap.estimatedEnergy += 32_000;
-      }
+      if (previewPermit) swap.estimatedEnergy += 32_000;
       const stages = approval ? [approval, swap] : [swap];
       const bare = resourceDeficits(stages, available);
       const burnSun = bare.energy * pricing.energySun + bare.burnBandwidth * pricing.bandwidthSun;
@@ -812,8 +813,7 @@ export async function buildSwapReview(input: {
           burnSun > rentalFallbackLimit(Number(paidRental.approval.quote?.amountSun ?? 0)))) {
         throw new Error(translateNow('The previous rental no longer covers this swap. No new payment was sent.'));
       }
-      const required = !paidRental && (bare.energy || bare.bandwidth) ?
-        resourceDeficits(stages, available, RENTAL_PAYMENT_BYTES) : bare;
+      const required = paidRental ? bare : swapRentalDeficits(stages, available, RENTAL_PAYMENT_BYTES);
       const key = `${required.energy}:${required.bandwidth}`;
       let rentalPrice = null;
       if (!paidRental && (required.energy || required.bandwidth)) {

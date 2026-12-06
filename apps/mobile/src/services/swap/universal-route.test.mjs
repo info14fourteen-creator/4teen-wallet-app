@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildUniversalCall, chooseNetRoute, resourceDeficits, validateRoute, encodeUniversalTrade, simulationSucceeded, preparePermit } from './universal-route.ts';
+import { buildUniversalCall, chooseNetRoute, resourceDeficits, swapRentalDeficits, measureSwapBandwidth, validateRoute, encodeUniversalTrade, simulationSucceeded, preparePermit } from './universal-route.ts';
 
 const trx = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
 const usdt = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
@@ -32,6 +32,43 @@ test('rental accounts for payment and for approval consuming staked Bandwidth fi
     { estimatedEnergy: 20000, estimatedBandwidth: 400 }, { estimatedEnergy: 95000, estimatedBandwidth: 650 },
   ], { energy: 25000, free: 600, staked: 0 }, 275),
   { energy: 90000, bandwidth: 1050, burnBandwidth: 650, paymentBurnBytes: 0 });
+});
+
+test('approve and swap fit after leasing Bandwidth once, without renting Energy twice', () => {
+  const stages = [
+    { estimatedEnergy: 99764, estimatedBandwidth: 345 },
+    { estimatedEnergy: 147000, estimatedBandwidth: 1371 },
+  ];
+  const available = { energy: 246778, free: 600, staked: 0 };
+  const required = swapRentalDeficits(stages, available, 350);
+  assert.deepEqual(required, { bandwidth: 1740, burnBandwidth: 1371, energy: 0, paymentBurnBytes: 0 });
+  assert.equal(resourceDeficits([stages[1]], {
+    energy: available.energy - stages[0].estimatedEnergy,
+    free: 250, staked: required.bandwidth - 1 - stages[0].estimatedBandwidth,
+  }).burnBandwidth, 0);
+  assert.equal(resourceDeficits([stages[1]], { energy: 147014, staked: 1366, free: 250 }).burnBandwidth, 1371);
+});
+
+test('Bandwidth reserve alone does not create a paid rental', () => {
+  const stages = [{ estimatedEnergy: 99764, estimatedBandwidth: 345 }];
+  assert.deepEqual(swapRentalDeficits(stages, { energy: 99764, staked: 345, free: 0 }, 350),
+    { bandwidth: 0, burnBandwidth: 0, energy: 0, paymentBurnBytes: 0 });
+});
+
+test('measure signed size from the real unsigned envelope, and reject an invalid build', async () => {
+  const call = { contractAddress: usdt, functionSelector: 'approve(address,uint256)', callValue: 0,
+    parameters: [{ type: 'address', value: trx }, { type: 'uint256', value: '22000000' }] };
+  const calls = [];
+  const tron = { transactionBuilder: { triggerSmartContract: async (...params) => {
+    calls.push(params);
+    return { result: { result: true }, transaction: { raw_data_hex: '11'.repeat(211) } };
+  } } };
+  assert.equal(await measureSwapBandwidth(tron, trx, call, 180_000_000), 345);
+  assert.deepEqual(calls, [[usdt, call.functionSelector, { callValue: 0, feeLimit: 180_000_000 },
+    call.parameters, trx]]);
+  await assert.rejects(measureSwapBandwidth({ transactionBuilder: {
+    triggerSmartContract: async () => ({ result: { result: false } }),
+  } }, trx, call, 180_000_000), /Unable to verify/);
 });
 
 test('TRON transport success does not mask a reverted transaction', () => {
