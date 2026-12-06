@@ -20,7 +20,7 @@ export function canDetachTransferRental(
   quote: Pick<EnergyResaleQuote, 'orderId' | 'wallet' | 'paymentAddress' | 'amountSun'>,
   order: { orderId?: unknown; receiverAddress?: unknown; paymentAddress?: unknown;
     paymentAmountSun?: unknown; paymentTxHash?: unknown; paymentStatus?: unknown;
-    fulfillmentStatus?: unknown; fulfillmentPaused?: unknown },
+    fulfillmentStatus?: unknown; fulfillmentPaused?: unknown; paymentFinality?: unknown },
   recordedHash: string | null,
 ) {
   if (!quote.orderId || order.orderId !== quote.orderId || order.receiverAddress !== quote.wallet ||
@@ -29,6 +29,7 @@ export function canDetachTransferRental(
     return !order.paymentTxHash && ['expired', 'cancelled'].includes(String(order.paymentStatus));
   }
   if (!/^[a-f0-9]{64}$/i.test(recordedHash) || order.paymentTxHash !== recordedHash) return false;
+  if (order.paymentStatus === 'failed' && order.fulfillmentStatus === 'failed' && order.paymentFinality === 'payment_absent') return true;
   if (order.paymentStatus === 'refunded') return true;
   return order.paymentStatus === 'confirmed' &&
     (order.fulfillmentStatus === 'completed' || order.fulfillmentPaused === true);

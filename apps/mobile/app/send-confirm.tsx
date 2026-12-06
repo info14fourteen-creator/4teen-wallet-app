@@ -19,7 +19,7 @@ import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
-import { detachSettledTransferRental, RentalDeliveryFailedError, RentalDeliveryPendingError, verifyDeliveredRental } from '../src/services/energy-resale';
+import { detachSettledTransferRental, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError, verifyDeliveredRental } from '../src/services/energy-resale';
 import { archiveUnsentTransfer, readOperationLedger } from '../src/services/wallet/operation-ledger';
 import { bandwidthRentalAfterPayment, practicalTransferRental, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
@@ -594,6 +594,12 @@ export default function SendConfirmScreen() {
       if (rentalFailure && estimate) {
         const quote = await getPendingEnergyRentalQuote('send_transfer', estimate.wallet.address);
         if (quote?.orderId === rentalFailure.orderId) {
+          if (rentalFailure.status === 'payment_absent' &&
+              await releaseAbsentRentalIntent('send_transfer', estimate.wallet.address, quote)) {
+            setRentalFailure(null);
+            await load();
+            return;
+          }
           try {
             await verifyDeliveredRental(quote);
           } catch (error) {

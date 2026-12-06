@@ -173,19 +173,25 @@ export async function archiveUnsentSwap(wallet: string, operationId: string, ord
   });
 }
 
-export async function archiveUnsentTransfer(wallet: string, orderId: string, onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
-  return serialize(wallet, 'send_transfer', async () => {
+export function archiveUnsentTransfer(wallet: string, orderId: string, onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
+  return archiveUnsentRental(wallet, 'send_transfer', orderId, onClose);
+}
+
+export async function archiveUnsentRental(wallet: string, purpose: ContractPurpose, orderId: string,
+  onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
+  return serialize(wallet, purpose, async () => {
     if (isExecutingContract(wallet)) return false;
     setExecutingContract(wallet, true);
     try {
-      const ledger = await readOperationLedger(wallet, 'send_transfer');
+      const ledger = await readOperationLedger(wallet, purpose);
       if (!ledger?.approval.quote || ledger.approval.quote.orderId !== orderId || !ledger.approval.operationId ||
-          Object.keys(ledger.stages).length || await getRecordedTransfer(`operation:${wallet}:send_transfer:execute`) ||
-          await getRecordedTransfer(`send:${wallet}`)) return false;
-      await storage.setItem(`operation-closed:v1:${wallet}:send_transfer:${ledger.approval.operationId}`, JSON.stringify(ledger));
+          Object.keys(ledger.stages).length || await readCompletedOperation(ledger.approval) ||
+          (await Promise.all(['execute','approval','swap'].map(stage => getRecordedTransfer(`operation:${wallet}:${purpose}:${stage}`)))).some(Boolean) ||
+          (purpose === 'send_transfer' && await getRecordedTransfer(`send:${wallet}`))) return false;
+      await storage.setItem(`operation-closed:v1:${wallet}:${purpose}:${ledger.approval.operationId}`, JSON.stringify(ledger));
       await storage.setItem(supersededKey(ledger.approval), ledger.intentId ?? ledger.approval.operationId);
       await onClose(ledger.approval.quote);
-      await storage.removeItem(key(wallet, 'send_transfer'));
+      await storage.removeItem(key(wallet, purpose));
       return true;
     } finally {
       setExecutingContract(wallet, false);

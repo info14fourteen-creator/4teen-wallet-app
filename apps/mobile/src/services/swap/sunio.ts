@@ -28,7 +28,7 @@ import { translateNow } from '../../i18n';
 import { SUNIO_UNIVERSAL_ROUTER_ADDRESS as ROUTER } from './disclosure';
 import { buildUniversalCall, chooseNetRoute, MAX_SWAP_BANDWIDTH, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, simulateSwapCall, simulationSucceeded, validateRoute } from './universal-route';
 import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
-import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental } from '../energy-resale';
+import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, releaseAbsentRentalIntent, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental } from '../energy-resale';
 import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
 import type { FourteenSwapDraft } from './draft';
 import { executeContractOperation } from '../wallet/contract-operation';
@@ -706,7 +706,8 @@ export async function buildSwapReview(input: {
   const amountRaw = decimalToRaw(amountIn, source.decimals);
   const slippage = BigInt(parseSlippageBps(input.slippage));
   if (BigInt(amountRaw) <= 0n || slippage < 0n || slippage > 5000n) throw new Error('Invalid swap amount or slippage.');
-  const pending = await getPendingEnergyRentalQuote('swap', owner);
+  let pending = await getPendingEnergyRentalQuote('swap', owner);
+  if (pending && await releaseAbsentRentalIntent('swap', owner, pending)) pending = null;
   await clearUnstartedOperationLedger(owner, 'swap', Boolean(pending));
   let paidRental: Awaited<ReturnType<typeof readRenewablePaidSwap>> = null;
   if (pending || await readOperationLedger(owner, 'swap')) {

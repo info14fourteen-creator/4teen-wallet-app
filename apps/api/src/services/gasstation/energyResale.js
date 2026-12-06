@@ -701,6 +701,7 @@ async function confirmTronixRentPayment({
   purpose,
   wallet,
   paymentTxid,
+  walletAdvanceRecoveryVersion,
   rentalOrderId,
   requiredEnergy,
   requiredBandwidth
@@ -754,7 +755,8 @@ async function confirmTronixRentPayment({
 
   const submitted = await submitTronixEnergyOrderPayment({
     orderId,
-    paymentTxHash: paymentTxid
+    paymentTxHash: paymentTxid,
+    walletAdvanceRecoveryVersion
   }).catch(async (error) => {
     if (Number(error?.status || 0) === 409) {
       return getTronixEnergyOrder(orderId);
@@ -895,6 +897,7 @@ async function confirmEnergyResalePayment({
   purpose,
   wallet,
   paymentTxid,
+  walletAdvanceRecoveryVersion,
   rentalOrderId,
   requiredEnergy,
   requiredBandwidth
@@ -926,6 +929,7 @@ async function confirmEnergyResalePayment({
       purpose: resolvedPurpose,
       wallet: resolvedWallet,
       paymentTxid: txid,
+      walletAdvanceRecoveryVersion,
       rentalOrderId,
       requiredEnergy,
       requiredBandwidth

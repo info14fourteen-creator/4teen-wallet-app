@@ -64,6 +64,11 @@ test('a partial rental is releasable only when the broker explicitly stopped it 
   assert.equal(canDetachTransferRental(quote, { ...order, fulfillmentPaused: true }, null), false);
   assert.equal(canDetachTransferRental(quote, { ...order, paymentTxHash: null, paymentStatus: 'expired', fulfillmentStatus: 'created' }, null), true);
   assert.equal(canDetachTransferRental(quote, { ...order, paymentTxHash: null, paymentStatus: 'unpaid' }, null), false);
+  const failed = { ...order, paymentStatus: 'failed', fulfillmentStatus: 'failed' };
+  assert.equal(canDetachTransferRental(quote, failed, hash), false);
+  assert.equal(canDetachTransferRental(quote, { ...failed, paymentFinality: 'payment_absent_provider_review' }, hash), false);
+  assert.equal(canDetachTransferRental(quote, { ...failed, paymentFinality: 'payment_absent' }, hash), true);
+  assert.equal(canDetachTransferRental(quote, { ...failed, paymentFinality: 'payment_absent', paymentTxHash: 'b'.repeat(64) }, hash), false);
 });
 
 test('the rental payment and the final send share the same bandwidth, not two fresh quotas', () => {

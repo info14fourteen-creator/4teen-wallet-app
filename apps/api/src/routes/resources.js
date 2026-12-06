@@ -177,6 +177,7 @@ router.post('/rental/confirm', async (req, res) => {
       purpose,
       wallet,
       paymentTxid: req.body?.paymentTxId || req.body?.paymentTxHash || req.body?.txid,
+      walletAdvanceRecoveryVersion: req.body?.walletAdvanceRecoveryVersion === 1 ? 1 : undefined,
       rentalOrderId:
         req.body?.rentalOrderId ||
         req.body?.orderId ||
