@@ -4,6 +4,7 @@ const {
   confirmEnergyResalePayment,
   getEnergyResaleStatus,
   getEnergyResalePackage,
+  previewWalletRental,
   isValidTronAddress,
   normalizePurpose,
   normalizeWallet
@@ -96,6 +97,19 @@ function readSlug(req) {
     req.query?.metadata?.slug
   );
 }
+
+router.post('/rental/preview', async (req, res) => {
+  try {
+    const result = await previewWalletRental({
+      wallet: normalizeWallet(req.body?.wallet),
+      requiredEnergy: req.body?.requiredEnergy,
+      requiredBandwidth: req.body?.requiredBandwidth,
+    });
+    return res.json({ ok: true, result });
+  } catch (error) {
+    return res.status(error.status || 500).json({ ok: false, error: error.message });
+  }
+});
 
 router.post('/rental/quote', async (req, res) => {
   try {
