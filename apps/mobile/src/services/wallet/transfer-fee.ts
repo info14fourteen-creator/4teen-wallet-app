@@ -70,17 +70,11 @@ export function contractRentalDeficit(input: {
   const free = input.available.bandwidthFreeAvailable ?? 0;
   const staked = input.available.bandwidthStakedAvailable ?? 0;
   const transfer = input.estimatedBandwidth;
-  const afterPayment = (delegated: number) => {
-    const stakedWithRental = staked + delegated;
-    const [remainingFree, remainingStaked] = stakedWithRental >= RENTAL_PAYMENT_BYTES
-      ? [free, stakedWithRental - RENTAL_PAYMENT_BYTES]
-      : free >= RENTAL_PAYMENT_BYTES ? [free - RENTAL_PAYMENT_BYTES, stakedWithRental] : [free, stakedWithRental];
-    return Math.max(remainingFree, remainingStaked);
-  };
-  // Resources can be delivered before the fee is final, so consider both execution orders.
-  const beforeDelivery = bandwidthRentalAfterPayment({ transferBytes: transfer, paymentBytes: RENTAL_PAYMENT_BYTES, free, staked });
-  let requiredBandwidth = Math.max(input.bandwidthShortfall, beforeDelivery);
-  while (afterPayment(requiredBandwidth) < transfer) requiredBandwidth++;
+  if (!Number.isSafeInteger(transfer) || transfer < 0 || transfer > 4096 ||
+      ![free, staked].every(value => Number.isSafeInteger(value) && value >= 0)) {
+    throw new Error('Unable to verify transaction Bandwidth.');
+  }
+  const requiredBandwidth = bandwidthRentalAfterPayment({ transferBytes: transfer, paymentBytes: RENTAL_PAYMENT_BYTES, free, staked });
   return { requiredEnergy: input.energyShortfall, requiredBandwidth };
 }
 
