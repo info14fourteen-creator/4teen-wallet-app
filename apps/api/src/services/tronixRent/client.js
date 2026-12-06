@@ -278,10 +278,11 @@ async function getEnergyOrder(orderId) {
   return requestJson(`/v1/energy/orders/${encodeURIComponent(orderId)}`);
 }
 
-async function submitEnergyOrderPayment({ orderId, paymentTxHash }) {
+async function submitEnergyOrderPayment({ orderId, paymentTxHash, walletAdvanceRecoveryVersion }) {
   return requestJson(`/v1/energy/orders/${encodeURIComponent(orderId)}/payment`, {
     method: 'POST',
-    body: JSON.stringify({ paymentTxHash })
+    body: JSON.stringify({ paymentTxHash,
+      ...(walletAdvanceRecoveryVersion === 1 ? { walletAdvanceRecoveryVersion: 1 } : {}) })
   });
 }
 
