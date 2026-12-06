@@ -48,6 +48,7 @@ import {
   executeSwap,
   restoreSavedSwapDraft,
   SavedSwapRentalError,
+  SwapFundingError,
   type FourteenSwapReview,
 } from '../../services/swap/sunio';
 import {
@@ -132,6 +133,7 @@ export default function SwapConfirmScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [review, setReview] = useState<FourteenSwapReview | null>(null);
   const [errorText, setErrorText] = useState('');
+  const [fundingError, setFundingError] = useState<SwapFundingError | null>(null);
   const [rentalPending, setRentalPending] = useState(false);
   const [savedRental, setSavedRental] = useState<SavedSwapRentalError | null>(null);
   const [recovering, setRecovering] = useState(false);
@@ -174,6 +176,7 @@ export default function SwapConfirmScreen() {
     try {
       setLoading(true);
       setErrorText('');
+      setFundingError(null);
       setSavedRental(null);
 
       const draft = await getFourteenSwapDraft();
@@ -202,6 +205,7 @@ export default function SwapConfirmScreen() {
         return;
       }
       setRentalPending(false);
+      if (error instanceof SwapFundingError) setFundingError(error);
       setErrorText(getSwapConfirmErrorText(error));
     } finally {
       setLoading(false);
@@ -651,6 +655,12 @@ export default function SwapConfirmScreen() {
           ) : errorText || !review ? (
             <View style={styles.errorWrap}>
               <Text style={styles.errorText}>{errorText || t('Unable to build swap review.')}</Text>
+              {fundingError ? (
+                <>
+                  <Text style={styles.noticeCardText}>{t('TRX Available')}: {formatOperationSun(fundingError.balanceSun)} TRX</Text>
+                  <Text style={styles.noticeCardText}>{t('TRX required (estimated)')}: {formatOperationSun(fundingError.requiredSun)} TRX</Text>
+                </>
+              ) : null}
               <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton}
                 disabled={loading || refreshing || submitting} onPress={() => void handleRefresh()}>
                 <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>

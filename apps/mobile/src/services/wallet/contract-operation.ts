@@ -120,7 +120,8 @@ export async function executeContractOperation(input: {
           : energyGap * pricing.energySun > (plan.maxExecutionBurnSun ?? 0)))
           throw new Error('Rented Energy is not ready. The operation has not been sent.');
         const remaining = remainingOperationFee(maximum, [saved.rentalReservedSun]);
-        const feeLimit = remaining - bandwidthReserveSun;
+        const feeLimit = Math.min(remaining - bandwidthReserveSun,
+          plan.purpose === 'swap' ? pricing.maxContractFeeSun ?? Infinity : Infinity);
         if (feeLimit < energy * pricing.energySun) {
           throw new Error('Remaining transaction budget is insufficient. Reconciliation required.');
         }

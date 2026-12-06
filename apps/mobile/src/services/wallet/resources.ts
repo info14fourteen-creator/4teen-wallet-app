@@ -9,6 +9,7 @@ const RESOURCE_PRICING_CACHE_TTL_MS = 2 * 60 * 1000;
 export type ResourceUnitPricing = {
   energySun: number;
   bandwidthSun: number;
+  maxContractFeeSun?: number;
   activation?: { bandwidthRate: number; creationSun: number; bandwidthSun: number };
 };
 
@@ -125,6 +126,7 @@ export async function getResourceUnitPricing(tronWeb: TronWeb): Promise<Resource
   const read = (key: string) => Number(parameters.find(item => item.key === key)?.value);
   const energySun = read('getEnergyFee');
   const bandwidthSun = read('getTransactionFee');
+  const maxContractFeeSun = read('getMaxFeeLimit');
   if (![energySun, bandwidthSun].every(price => Number.isSafeInteger(price) && price > 0)) {
     throw new Error(translateNow('TRON network fees are unavailable. Try again.'));
   }
@@ -134,6 +136,7 @@ export async function getResourceUnitPricing(tronWeb: TronWeb): Promise<Resource
     bandwidthSun: read('getCreateAccountFee'),
   };
   const value = { energySun, bandwidthSun,
+    maxContractFeeSun: Number.isSafeInteger(maxContractFeeSun) && maxContractFeeSun > 0 ? maxContractFeeSun : undefined,
     activation: Object.values(activation).every(price => Number.isSafeInteger(price) && price > 0) ? activation : undefined };
   resourceUnitPricingCache = { value, expiresAt: now + RESOURCE_PRICING_CACHE_TTL_MS };
   return value;

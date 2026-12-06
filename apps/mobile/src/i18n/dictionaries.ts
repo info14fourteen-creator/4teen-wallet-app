@@ -2085,6 +2085,7 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'No wallet available.': 'Нет доступного кошелька.',
     'Fingerprint': 'Отпечаток пальца',
     'TRX Available': 'TRX доступно',
+    'TRX required (estimated)': 'Нужно TRX (оценка)',
     'You have enough resources for this action. Extra burn is unlikely.':
       'У вас достаточно ресурсов для этого действия. Дополнительное сжигание маловероятно.',
     'No pending allocation rows.': 'Нет строк с ожидающим распределением.',

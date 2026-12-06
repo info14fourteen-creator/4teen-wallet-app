@@ -26,7 +26,7 @@ import {
 } from '../wallet/resources';
 import { translateNow } from '../../i18n';
 import { SUNIO_UNIVERSAL_ROUTER_ADDRESS as ROUTER } from './disclosure';
-import { buildUniversalCall, chooseNetRoute, MAX_SWAP_BANDWIDTH, measureSwapBandwidth, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, simulateSwapCall, simulationSucceeded, swapRentalDeficits, validateRoute } from './universal-route';
+import { buildUniversalCall, MAX_SWAP_BANDWIDTH, measureSwapBandwidth, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, selectFundedSwapRoute, simulateSwapCall, simulationSucceeded, swapRentalDeficits, validateRoute } from './universal-route';
 import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
 import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental, verifySwapRentalCanBeClosed } from '../energy-resale';
 import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
@@ -45,7 +45,6 @@ const ROUTER_URL = 'https://open.sun.io/apiv2/quote/swap/routerUniversal';
 // SUN's own SDK uses this mirror when the documented host is unavailable.
 const ROUTER_MIRROR = 'https://rot.endjgfsv.link/swap/routerUniversal';
 
-const DEFAULT_FEE_LIMIT_SUN = 180_000_000;
 const DEFAULT_SLIPPAGE_BPS = 300;
 const DEFAULT_DEADLINE_SECONDS = 60 * 5;
 const TRON_DERIVATION_PATH = "m/44'/195'/0'/0/0";
@@ -662,6 +661,12 @@ export class SavedSwapRentalError extends Error {
   }
 }
 
+export class SwapFundingError extends Error {
+  constructor(readonly requiredSun: number, readonly balanceSun: number) {
+    super(translateNow('Insufficient TRX balance.'));
+  }
+}
+
 export async function buildSwapReview(input: {
   amountIn: string; slippage: string; sourceToken: SwapTokenMeta; targetToken: SwapTokenMeta;
   preferredRouteId?: string; walletId?: string;
@@ -729,6 +734,10 @@ export async function buildSwapReview(input: {
     checkAllowance(createReadOnlyTronWeb(), owner, source, amountIn),
     getTrxUsdPrice(), tron.trx.getBalance(owner),
   ]);
+  // Use the widest fee_limit encoding the network allows, for sizing only.
+  // It adds no arbitrary Bandwidth margin and is never signed or broadcast.
+  const sizingFeeLimit = pricing.maxContractFeeSun;
+  if (sizingFeeLimit === undefined) throw new Error(translateNow('TRON network fees are unavailable. Try again.'));
   const available = {
     energy: Math.max(0, Number(balances.EnergyLimit || 0) - Number(balances.EnergyUsed || 0)),
     staked: Math.max(0, Number(balances.NetLimit || 0) - Number(balances.NetUsed || 0)),
@@ -740,7 +749,7 @@ export async function buildSwapReview(input: {
   const approval = allowance.hasEnoughAllowance ? null : await (async () => {
     const call = approvalCall(source, amountRaw);
     const [simulated, bandwidth] = await Promise.all([
-      simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, call, DEFAULT_FEE_LIMIT_SUN),
+      simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, call, sizingFeeLimit),
     ]);
     return estimateStage(simulated, bandwidth, stageOptions);
   })();
@@ -763,7 +772,7 @@ export async function buildSwapReview(input: {
       const sizedCall = previewPermit ? { ...buildUniversalCall(route.apiRoute, slippage, deadline, previewPermit),
         contractAddress: ROUTER } : call;
       const [simulated, bandwidth] = await Promise.all([
-        simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, sizedCall, DEFAULT_FEE_LIMIT_SUN),
+        simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, sizedCall, sizingFeeLimit),
       ]);
       const failed = !simulationSucceeded(simulated);
       if (failed && (!permit || !missingPermitAllowance(simulated))) throw new Error('Unable to simulate swap.');
@@ -796,29 +805,25 @@ export async function buildSwapReview(input: {
       const feeSun = rentalPrice ? rentalPrice.amountSun + paymentSun : burnSun;
       const maxFeeSun = (rentalPrice?.amountSun ?? 0) + paymentSun + stages.reduce((sum, stage) =>
         sum + Math.ceil(stage.estimatedEnergy * pricing.energySun * 1.15) + MAX_SWAP_BANDWIDTH * pricing.bandwidthSun, 0);
-      if (feeSun + encoded.callValue > trxBalance) {
-        throw new Error('Insufficient TRX balance.');
-      }
       return { route, swap, provisional, required, burnSun, rentalPrice, paymentSun, feeSun, maxFeeSun,
         minOutUsd: route.outUsd * Number(10000n - slippage) / 10000 };
     }));
     for (const result of batch) if (result.status === 'fulfilled') priced.push(result.value);
   }
-  const best = chooseNetRoute(priced, trxUsd);
+  const callValueSun = isNativeSwapToken(source) ? Number(amountRaw) : 0;
+  const { best, requiredSun } = selectFundedSwapRoute(priced, trxUsd, trxBalance, callValueSun);
   if (!best) {
     if (paidRental?.approval.operationId && paidRental.approval.quote?.orderId) {
       throw new SavedSwapRentalError(wallet.id, paidRental.approval.quote.orderId, paidRental.approval.operationId, false);
     }
+    if (requiredSun !== null && requiredSun > trxBalance) throw new SwapFundingError(requiredSun, trxBalance);
     throw new Error(translateNow('Unable to build swap review.'));
   }
   const now = Date.now();
   const offer = best.rentalPrice ? await lockSwapRental(owner, best.required.energy, best.required.bandwidth, best.rentalPrice) : null;
   const quote = paidRental?.approval.quote ?? (offer && Number(offer.amountSun) + best.paymentSun < best.burnSun ? offer : null);
   const selectedFee = quote && !paidRental ? Number(quote.amountSun) + best.paymentSun : best.burnSun;
-  if (selectedFee +
-      (isNativeSwapToken(source) ? Number(amountRaw) : 0) > trxBalance) {
-    throw new Error('Insufficient TRX balance.');
-  }
+  if (selectedFee + callValueSun > trxBalance) throw new SwapFundingError(selectedFee + callValueSun, trxBalance);
   const paidCost = paidRental?.rentalReservedSun ?? 0;
   const rentalFallbackSun = quote ? rentalFallbackLimit(Number(quote.amountSun)) : 0;
   const previouslySpent = Object.values(paidRental?.stages ?? {}).reduce((total, stage) => total + stage.feeSun, 0);

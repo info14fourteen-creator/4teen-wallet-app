@@ -6,8 +6,6 @@ export { simulationSucceeded } from '../wallet/tron-fee.ts';
 type RouteData = Parameters<typeof parseRouteAPIResponse>[0];
 export const UNIVERSAL_SWAP_SELECTOR = 'execute(bytes,bytes[],uint256)';
 export const MAX_SWAP_BANDWIDTH = 4096;
-// Leave a few bytes per step for the execution envelope and delegation rounding.
-const RENTAL_BANDWIDTH_HEADROOM_PER_STAGE = 12;
 export const PERMIT2_ADDRESS = 'TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9';
 export const TRX_ROUTE_ADDRESS = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
 export const PERMIT2_TYPES = {
@@ -152,11 +150,23 @@ export function resourceDeficits(stages: ResourceStage[], available: AvailableRe
 export function swapRentalDeficits(stages: ResourceStage[], available: AvailableResources, paymentBandwidth: number) {
   const bare = resourceDeficits(stages, available);
   if (!bare.energy && !bare.bandwidth) return bare;
-  const rental = resourceDeficits(stages.map(stage => ({
-    ...stage, estimatedBandwidth: stage.estimatedBandwidth + RENTAL_BANDWIDTH_HEADROOM_PER_STAGE,
-  })), available, paymentBandwidth);
-  // Only the new rental gets the cushion. Report direct burn from the actual envelopes.
+  const rental = resourceDeficits(stages, available, paymentBandwidth);
   return { ...rental, burnBandwidth: bare.burnBandwidth };
+}
+
+const validPricedRoute = (route: { minOutUsd: number; feeSun: number }) =>
+  Number.isFinite(route.minOutUsd) && route.minOutUsd > 0 &&
+  Number.isSafeInteger(route.feeSun) && route.feeSun >= 0;
+
+export function selectFundedSwapRoute<T extends { minOutUsd: number; feeSun: number }>(
+  routes: T[], trxUsd: number, balanceSun: number, callValueSun: number,
+) {
+  if (![balanceSun, callValueSun].every(value => Number.isSafeInteger(value) && value >= 0))
+    throw new Error('Unable to verify TRX balance.');
+  const valid = routes.filter(validPricedRoute);
+  const totals = valid.map(route => route.feeSun + callValueSun);
+  const best = chooseNetRoute(valid.filter((_, index) => totals[index] <= balanceSun), trxUsd);
+  return { best, requiredSun: totals.length ? Math.min(...totals) : null };
 }
 
 export function chooseNetRoute<T extends { minOutUsd: number; feeSun: number }>(routes: T[], trxUsd: number) {
@@ -164,8 +174,7 @@ export function chooseNetRoute<T extends { minOutUsd: number; feeSun: number }>(
   let best: T | null = null;
   let bestNet = -Infinity;
   for (const route of routes) {
-    if (!Number.isFinite(route.minOutUsd) || route.minOutUsd <= 0 ||
-        !Number.isSafeInteger(route.feeSun) || route.feeSun < 0) continue;
+    if (!validPricedRoute(route)) continue;
     const net = route.minOutUsd - route.feeSun / 1e6 * trxUsd;
     if (net > bestNet || (net === bestNet && route.feeSun < best!.feeSun)) {
       best = route;

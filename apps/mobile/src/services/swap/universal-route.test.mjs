@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildUniversalCall, chooseNetRoute, resourceDeficits, swapRentalDeficits, measureSwapBandwidth, validateRoute, encodeUniversalTrade, simulationSucceeded, preparePermit } from './universal-route.ts';
+import { buildUniversalCall, chooseNetRoute, selectFundedSwapRoute, resourceDeficits, swapRentalDeficits, measureSwapBandwidth, validateRoute, encodeUniversalTrade, simulationSucceeded, preparePermit } from './universal-route.ts';
 
 const trx = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
 const usdt = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
@@ -41,12 +41,27 @@ test('approve and swap fit after leasing Bandwidth once, without renting Energy 
   ];
   const available = { energy: 246778, free: 600, staked: 0 };
   const required = swapRentalDeficits(stages, available, 350);
-  assert.deepEqual(required, { bandwidth: 1740, burnBandwidth: 1371, energy: 0, paymentBurnBytes: 0 });
+  assert.deepEqual(required, { bandwidth: 1716, burnBandwidth: 1371, energy: 0, paymentBurnBytes: 0 });
   assert.equal(resourceDeficits([stages[1]], {
     energy: available.energy - stages[0].estimatedEnergy,
-    free: 250, staked: required.bandwidth - 1 - stages[0].estimatedBandwidth,
+    free: 250, staked: required.bandwidth - stages[0].estimatedBandwidth,
   }).burnBandwidth, 0);
   assert.equal(resourceDeficits([stages[1]], { energy: 147014, staked: 1366, free: 250 }).burnBandwidth, 1371);
+});
+
+test('report the cheapest required TRX if all valid Swap quotes exceed the balance', () => {
+  const direct = { id: 'V1', minOutUsd: 20.1, feeSun: 12_230_000 };
+  const routes = [direct, { id: 'V4', minOutUsd: 20.2, feeSun: 24_180_000 }];
+  assert.deepEqual(selectFundedSwapRoute(routes, 0.25, 9_641_259, 0), {
+    best: null, requiredSun: 12_230_000,
+  });
+  assert.equal(selectFundedSwapRoute(routes, 0.25, 12_230_000, 0).best, direct);
+  assert.deepEqual(selectFundedSwapRoute([direct], 0.25, 12_230_000, 1), {
+    best: null, requiredSun: 12_230_001,
+  });
+  assert.deepEqual(selectFundedSwapRoute([{ minOutUsd: NaN, feeSun: 0 }], 0.25, 12_230_000, 0), {
+    best: null, requiredSun: null,
+  });
 });
 
 test('Bandwidth reserve alone does not create a paid rental', () => {
