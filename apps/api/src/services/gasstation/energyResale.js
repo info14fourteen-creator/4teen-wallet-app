@@ -2,7 +2,7 @@ const env = require('../../config/env');
 const { pool } = require('../../db/pool');
 const { tronWeb } = require('../tron/client');
 const { readTrxPayment } = require('../tron/payments');
-const { createWalletRentalOrder } = require('../tronixRent/walletRentalQuote');
+const { createWalletRentalOrder, selectWalletRentalQuote } = require('../tronixRent/walletRentalQuote');
 const {
   quoteResourceRental,
   rentResourcesForWallet
@@ -297,6 +297,23 @@ function mapTronixOrderToPackage({ purpose, wallet, quote, order, requiredEnergy
     route: order?.route || quote?.route || null,
     included: order?.included || quote?.included || null
   };
+}
+
+async function previewWalletRental({ wallet, requiredEnergy, requiredBandwidth }) {
+  if (getEnergyRentalMode() !== 'tronix' || !isTronixRentEnabled() ||
+      env.TRONIX_RENT_PREFUNDED_WALLET !== 'true' || env.TRONIX_RENT_AUTO_ROUTE !== 'true') {
+    throw Object.assign(new Error('Managed wallet quote preview is unavailable'), { status: 404 });
+  }
+  if (!isValidTronAddress(wallet) || ![requiredEnergy, requiredBandwidth].every(n => Number.isSafeInteger(n) && n >= 0) ||
+      (!requiredEnergy && !requiredBandwidth)) {
+    throw Object.assign(new Error('Valid wallet and resource requirements are required'), { status: 400 });
+  }
+  const { normalizeTronixQuoteRequirements } = require('../tronixRent/quoteRequirements');
+  const quote = await selectWalletRentalQuote({
+    receiverAddress: wallet, ...normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth)
+  }, { quote: createTronixEnergyQuote, autoRoute: true });
+  return { receiverAddress: quote.receiverAddress, energyAmount: quote.energyAmount,
+    bandwidthAmount: quote.bandwidthAmount, amountSun: quote.amountSun, expiresAt: quote.expiresAt };
 }
 
 async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requiredBandwidth }) {
@@ -1136,6 +1153,7 @@ module.exports = {
   confirmEnergyResalePayment,
   getEnergyResaleStatus,
   getEnergyResalePackage,
+  previewWalletRental,
   isValidTronAddress,
   normalizePurpose,
   normalizeWallet
