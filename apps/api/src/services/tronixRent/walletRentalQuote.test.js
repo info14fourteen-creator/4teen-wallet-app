@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createWalletRentalOrder } = require('./walletRentalQuote');
+const { createWalletRentalOrder, selectWalletRentalQuote } = require('./walletRentalQuote');
 
 const request = { receiverAddress: 'TL4njPqwbSisctdtjMCRwW8vz7QacKoz4m', energyAmount: 130285, bandwidthAmount: 345 };
 
@@ -78,5 +78,19 @@ test('auto routing rejects a quote that does not cover Bandwidth without opening
     quote: async () => quote(600, '3000000', { bandwidthAmount: 344 }),
     createOrder: async () => { opens++; }
   }), (error) => error.status === 503);
+  assert.equal(opens, 0);
+});
+
+test('preview selects the same auto route without reserving or opening an order', async () => {
+  let opens = 0;
+  const calls = [];
+  const result = await selectWalletRentalQuote(request, {
+    autoRoute: true,
+    quote: async (input) => { calls.push(input); return quote(600, '2900000'); },
+    createOrder: async () => { opens++; }
+  });
+  assert.deepEqual(calls, [{ ...request, walletAutoRoute: true }]);
+  assert.equal(result.amountSun, '2900000');
+  assert.equal(result.durationSeconds, 600);
   assert.equal(opens, 0);
 });
