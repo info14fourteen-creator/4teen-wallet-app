@@ -1,0 +1,59 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createWalletRentalOrder } = require('./walletRentalQuote');
+
+const request = { receiverAddress: 'TL4njPqwbSisctdtjMCRwW8vz7QacKoz4m', energyAmount: 130285, bandwidthAmount: 345 };
+
+function quote(period, amountSun, overrides = {}) {
+  return {
+    quoteId: `q_${period}`, ready: true, receiverAddress: request.receiverAddress,
+    energyAmount: 130285, bandwidthAmount: 350, amountSun, durationSeconds: period,
+    expiresAt: new Date(Date.now() + 30_000).toISOString(), ...overrides
+  };
+}
+
+test('compares both terms for the same deficit and opens only the cheaper order', async () => {
+  const requested = [];
+  const opened = [];
+  const result = await createWalletRentalOrder(request, {
+    quote: async (input) => {
+      requested.push(input);
+      return input.durationSeconds === 600 ? quote(600, '3900000') : quote(3600, '3000000');
+    },
+    createOrder: async (quoteId) => { opened.push(quoteId); return { orderId: 'ord_1' }; }
+  });
+  assert.deepEqual(requested, [{ ...request, durationSeconds: 600 }, { ...request, durationSeconds: 3600 }]);
+  assert.deepEqual(opened, ['q_3600']);
+  assert.equal(result.quote.durationSeconds, 3600);
+});
+
+test('prefers 10 minutes at equal prices', async () => {
+  const result = await createWalletRentalOrder(request, {
+    quote: (input) => quote(input.durationSeconds, '3000000'),
+    createOrder: async (quoteId) => ({ orderId: quoteId })
+  });
+  assert.equal(result.order.orderId, 'q_600');
+});
+
+test('rejects incomplete or expired offers and does not create an order if both are invalid', async () => {
+  let opened = 0;
+  await assert.rejects(createWalletRentalOrder(request, {
+    quote: (input) => input.durationSeconds === 600
+      ? quote(600, '1000000', { bandwidthAmount: 344 })
+      : quote(3600, '3000000', { expiresAt: '2000-01-01T00:00:00Z' }),
+    createOrder: async () => { opened += 1; }
+  }), (error) => error.status === 503);
+  assert.equal(opened, 0);
+});
+
+test('allows a valid 10 minute offer if the hour quote fails; no second order after ambiguous creation', async () => {
+  const opened = [];
+  await assert.rejects(createWalletRentalOrder(request, {
+    quote: async (input) => {
+      if (input.durationSeconds === 3600) throw Object.assign(new Error('upstream 503'), { status: 503 });
+      return quote(600, '3300000');
+    },
+    createOrder: async (quoteId) => { opened.push(quoteId); throw new Error('order creation timed out'); }
+  }), /order creation timed out/);
+  assert.deepEqual(opened, ['q_600']);
+});

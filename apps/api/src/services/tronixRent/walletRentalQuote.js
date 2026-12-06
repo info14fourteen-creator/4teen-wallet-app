@@ -1,0 +1,35 @@
+const WALLET_RENTAL_TERMS = [600, 3600];
+
+function isUsableQuote(quote, request, minimumDuration, now) {
+  return quote?.ready === true && typeof quote.quoteId === 'string' && quote.quoteId.length > 0
+    && quote.receiverAddress === request.receiverAddress
+    && Number.isSafeInteger(quote.energyAmount) && quote.energyAmount >= request.energyAmount
+    && Number.isSafeInteger(quote.bandwidthAmount) && quote.bandwidthAmount >= request.bandwidthAmount
+    && WALLET_RENTAL_TERMS.includes(quote.durationSeconds) && quote.durationSeconds >= minimumDuration
+    && typeof quote.amountSun === 'string' && /^[1-9]\d*$/.test(quote.amountSun)
+    && Date.parse(quote.expiresAt) > now;
+}
+
+async function createWalletRentalOrder(request, { quote, createOrder }) {
+  const results = await Promise.allSettled(WALLET_RENTAL_TERMS.map(async (durationSeconds) => ({
+    durationSeconds,
+    offer: await quote({ ...request, durationSeconds })
+  })));
+  const now = Date.now();
+  const offers = results.flatMap((result) => result.status === 'fulfilled'
+    && isUsableQuote(result.value.offer, request, result.value.durationSeconds, now)
+    ? [result.value.offer] : []);
+  offers.sort((left, right) => {
+    const delta = BigInt(left.amountSun) - BigInt(right.amountSun);
+    return delta === 0n ? left.durationSeconds - right.durationSeconds : delta < 0n ? -1 : 1;
+  });
+  const winner = offers[0];
+  if (!winner) {
+    throw Object.assign(new Error('TronixRent has no current 10-minute or 1-hour quote for the requested resources'), { status: 503 });
+  }
+
+  // Open one order only. A timeout creating it cannot authorize a second order.
+  return { quote: winner, order: await createOrder(winner.quoteId) };
+}
+
+module.exports = { createWalletRentalOrder };

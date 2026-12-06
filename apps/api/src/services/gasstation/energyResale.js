@@ -2,13 +2,14 @@ const env = require('../../config/env');
 const { pool } = require('../../db/pool');
 const { tronWeb } = require('../tron/client');
 const { readTrxPayment } = require('../tron/payments');
+const { createWalletRentalOrder } = require('../tronixRent/walletRentalQuote');
 const {
   quoteResourceRental,
   rentResourcesForWallet
 } = require('./gasStation');
 const {
-  createEnergyQuote: createTronixEnergyQuote,
-  createEnergyOrder: createTronixEnergyOrder,
+  createRealtimeEnergyQuote: createTronixEnergyQuote,
+  createRealtimeEnergyOrder: createTronixEnergyOrder,
   getEnergyOrder: getTronixEnergyOrder,
   submitEnergyOrderPayment: submitTronixEnergyOrderPayment,
   isEnabled: isTronixRentEnabled
@@ -271,16 +272,6 @@ function assertTronixPaymentAddress(paymentAddress, operatorWallet) {
   return actual;
 }
 
-function getDefaultRentalDurationSeconds() {
-  const parsed = Number(env.TRONIX_RENT_DEFAULT_DURATION_SECONDS || 3600);
-
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return 3600;
-  }
-
-  return Math.floor(parsed);
-}
-
 function mapTronixStatus(order) {
   const paymentStatus = String(order?.paymentStatus || '').trim().toLowerCase();
   const fulfillmentStatus = String(order?.fulfillmentStatus || '').trim().toLowerCase();
@@ -341,13 +332,13 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
 
   const { normalizeTronixQuoteRequirements } = require('../tronixRent/quoteRequirements');
   const quoteRequirements = normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth);
-  const quote = await createTronixEnergyQuote({
+  const { quote, order } = await createWalletRentalOrder({
     receiverAddress: wallet,
-    energyAmount: quoteRequirements.energyAmount,
-    bandwidthAmount: quoteRequirements.bandwidthAmount,
-    durationSeconds: getDefaultRentalDurationSeconds()
+    ...quoteRequirements
+  }, {
+    quote: createTronixEnergyQuote,
+    createOrder: createTronixEnergyOrder
   });
-  const order = await createTronixEnergyOrder(quote.quoteId);
 
   return mapTronixOrderToPackage({
     purpose,
