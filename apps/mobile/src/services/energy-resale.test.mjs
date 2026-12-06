@@ -22,7 +22,7 @@ const quote = { purpose: 'send_transfer', mode: 'tronix', wallet: 'wallet', orde
   energyQuantity: 60000, bandwidthQuantity: 300 };
 function harness() {
   const values = new Map();
-  const state = { broadcasts: 0, finalBroadcasts: 0, delivered: false, failure: null, confirmationUnavailableUntilRead: 0, ready: true, bandwidth: 300, confirms: [], statusReads: 0, deliverAt: 0 };
+  const state = { broadcasts: 0, finalBroadcasts: 0, delivered: false, failure: null, confirmationUnavailableUntilRead: 0, ready: true, bandwidth: 300, confirms: [], statusReads: 0, deliverAt: 0, fulfillmentClosed: undefined };
   const storage = {
     getItem: async key => values.get(key) ?? null,
     setItem: async (key, value) => { values.set(key, value); },
@@ -67,7 +67,7 @@ function harness() {
               : state.paused && state.broadcasts ? 'a'.repeat(64) : state.statusReads >= state.confirmationUnavailableUntilRead ? state.confirms.at(-1)?.paymentTxId : undefined,
             paymentStatus: state.paymentStatus ?? (state.failure === 'confirm' ? 'unpaid' : 'confirmed'),
             fulfillmentStatus: state.ready ? 'completed' : state.paused ? 'partial' : 'pending',
-            fulfillmentPaused: state.paused === true, energyAmount: 60000, bandwidthAmount: state.bandwidth,
+            fulfillmentPaused: state.paused === true, fulfillmentClosed: state.fulfillmentClosed, energyAmount: 60000, bandwidthAmount: state.bandwidth,
           } }) };
         }
         if (url.includes('/confirm')) {
@@ -120,6 +120,39 @@ test('a matching paused order ends the wait on the first check with no repeat pa
   assert.equal(h.state.broadcasts, 1, 'only the original simulated rental payment');
   assert.equal(h.state.finalBroadcasts, 0);
   assert.equal((await client.readRecordedRental(quote))?.txId, 'a'.repeat(64));
+});
+
+test('an expired paid Swap can be closed locally without claiming delivery or paying again', async () => {
+  const h = harness();
+  const swapQuote = { ...quote, purpose: 'swap' };
+  h.state.ready = false;
+  h.state.paused = true;
+  h.state.fulfillmentClosed = 'resources_expired';
+  const client = h.restart();
+  await assert.rejects(client.rentEnergyForPurpose({ ...h.input, purpose: 'swap', quote: swapQuote }),
+    error => error instanceof client.RentalDeliveryFailedError && error.status === 'expired');
+  await assert.rejects(client.verifyDeliveredRental(swapQuote));
+  await client.verifySwapRentalCanBeClosed(swapQuote);
+  await client.detachDeliveredSwapRental('wallet', 'order-1');
+  assert.equal(await client.getPendingEnergyRentalQuote('swap', 'wallet'), null);
+  assert.equal((await client.readRecordedRental(swapQuote))?.txId, 'a'.repeat(64));
+  assert.equal(h.state.broadcasts, 1, 'only the original simulated rental payment');
+  assert.equal(h.state.finalBroadcasts, 0);
+});
+
+test('a generic pause or mismatched payment cannot unlock a paid Swap', async () => {
+  const h = harness();
+  const swapQuote = { ...quote, purpose: 'swap' };
+  h.state.ready = false;
+  h.state.paused = true;
+  const client = h.restart();
+  await assert.rejects(client.rentEnergyForPurpose({ ...h.input, purpose: 'swap', quote: swapQuote }));
+  await assert.rejects(client.verifySwapRentalCanBeClosed(swapQuote), /paused/);
+  h.state.fulfillmentClosed = 'resources_expired';
+  h.state.foreignPayment = true;
+  await assert.rejects(client.verifySwapRentalCanBeClosed(swapQuote), /pending|reconciliation/i);
+  assert.equal((await client.getPendingEnergyRentalQuote('swap', 'wallet')).orderId, 'order-1');
+  assert.equal(h.state.broadcasts, 1);
 });
 
 test('a new order cannot reuse an unresolved payment; a paused old order can be detached without another broadcast', async () => {

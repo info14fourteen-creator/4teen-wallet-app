@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
+import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
@@ -56,6 +57,7 @@ import {
 import { useWalletSession } from '../../wallet/wallet-session';
 import { completeEnergyRental, RentalDeliveryPendingError } from '../../services/energy-resale';
 import { ConfirmationPendingError } from '../../services/wallet/confirmation-poll';
+import { isSwapSubmissionActive, startSwapSubmission, SwapSubmissionPendingError } from '../../services/swap/submission';
 
 function decimalToRaw(amount: string, decimals: number) {
   const safe = String(amount || '').replace(',', '.').trim();
@@ -116,6 +118,10 @@ export default function SwapConfirmScreen() {
   const router = useRouter();
   const notice = useNotice();
   const confirmedNotice = useOperationNotice();
+  const focused = useIsFocused();
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
+  useEffect(() => () => { focusedRef.current = false; }, []);
   const { t } = useI18n();
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const contentBottomInset = useBottomInset();
@@ -139,7 +145,7 @@ export default function SwapConfirmScreen() {
   const feeText = review
     ? `${formatOperationSun(review.feeApproval.feeSun)} TRX`
     : t('Calculating...');
-  const inFlight = useRef(false);
+  const submission = useRef<ReturnType<typeof startSwapSubmission<void>>>(null);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
   const preserveNoticeOnExitRef = useRef(false);
@@ -150,7 +156,7 @@ export default function SwapConfirmScreen() {
   const approvalProcessing = !passcodeOpen && submitting;
   const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
-  const finishSwap = useCallback(async (wallet: string, token: string, txId: string) => {
+  const finishSwap = useCallback(async (wallet: string, token: string, txId: string, background = false) => {
     try {
       await completeEnergyRental('swap', wallet, txId);
     } catch (error) {
@@ -159,8 +165,10 @@ export default function SwapConfirmScreen() {
     clearWalletRuntimeCaches(wallet);
     triggerWalletDataRefresh();
     preserveNoticeOnExitRef.current = true;
-    confirmedNotice(t('Swap confirmed. {{token}} will appear in your wallet shortly.', { token }), '/wallet');
-  }, [confirmedNotice, t, triggerWalletDataRefresh]);
+    const message = t('Swap confirmed. {{token}} will appear in your wallet shortly.', { token });
+    if (background) notice.showSuccessNotice(message, 4500);
+    else confirmedNotice(message, '/wallet');
+  }, [confirmedNotice, notice, t, triggerWalletDataRefresh]);
 
   const load = useCallback(async () => {
     try {
@@ -189,7 +197,7 @@ export default function SwapConfirmScreen() {
         setSavedRental(error);
         return;
       }
-      if (error instanceof RentalDeliveryPendingError || error instanceof ConfirmationPendingError) {
+      if (error instanceof RentalDeliveryPendingError || error instanceof ConfirmationPendingError || error instanceof SwapSubmissionPendingError) {
         setRentalPending(true);
         return;
       }
@@ -291,20 +299,29 @@ export default function SwapConfirmScreen() {
     }
   }, [load]);
 
+  const leaveToWallet = useCallback(() => {
+    preserveNoticeOnExitRef.current = true;
+    if (focusedRef.current) router.replace('/wallet');
+  }, [router]);
+
+  const continueInBackground = useCallback(() => {
+    if (!submission.current?.sendToBackground()) leaveToWallet();
+  }, [leaveToWallet]);
+
   const performSwap = useCallback(async () => {
-    if (!review || inFlight.current) return;
+    if (!review || submission.current || !focusedRef.current) return;
+    if (isSwapSubmissionActive(review.wallet.address)) {
+      notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 4500);
+      leaveToWallet();
+      return;
+    }
     if (review.expiresAt <= Date.now()) {
       notice.showNeutralNotice(t('Transaction fee expired. Refresh before approval.'), 3200);
       await load();
       return;
     }
-    inFlight.current = true;
-
-    try {
-      setSubmitting(true);
-      setApprovalStatusTitle(t('Starting swap'));
-      setApprovalStatusMessage(t('Submitting your swap to the network...'));
-
+    const job = startSwapSubmission(review.wallet.address, async ({ isBackground }) => {
+      try {
       const result = await executeSwap({
         feeApproval: review.feeApproval,
         expiresAt: review.expiresAt,
@@ -317,11 +334,10 @@ export default function SwapConfirmScreen() {
         feeLimitSun: review.resources.swap?.recommendedFeeLimitSun,
         approvalFeeLimitSun: review.resources.approval?.recommendedFeeLimitSun,
         onProgress(progress) {
-          if (
+          if (!isBackground() && focusedRef.current && (
             progress.step === 'approval-submitted' ||
-            progress.step === 'swap-submitted' ||
-            progress.step === 'swap-confirmed'
-          ) {
+            progress.step === 'swap-submitted'
+          )) {
             notice.showNeutralNotice(progress.message, 2200);
           }
         },
@@ -403,29 +419,37 @@ export default function SwapConfirmScreen() {
       } catch (error) {
         console.warn('[4TEEN] Swap history refresh pending', error);
       }
-      await finishSwap(review.wallet.address, review.outputToken.symbol, result.txid);
-      setPasscodeEntryOpen(false);
-      setPasscodeOpen(false);
-    } catch (error) {
-      console.warn(error);
-      if (error instanceof RentalDeliveryPendingError || error instanceof ConfirmationPendingError) {
-        setRentalPending(true);
-        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 4500);
-        return;
+      await finishSwap(review.wallet.address, review.outputToken.symbol, result.txid, isBackground());
+      } catch (error) {
+        if (error instanceof RentalDeliveryPendingError || error instanceof ConfirmationPendingError) {
+          if (focusedRef.current && !isBackground()) setRentalPending(true);
+          notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 4500);
+          return;
+        }
+        const message = error instanceof Error ? error.message : t('Swap failed.');
+        if (focusedRef.current && !isBackground()) {
+          setReview(null);
+          setErrorText(message);
+        }
+        notice.showErrorNotice(message, 4500);
       }
-      if (review.feeApproval.quote && review.expiresAt <= Date.now()) {
-        notice.showNeutralNotice(t('Transaction fee expired. Refresh before approval.'), 4500);
-        await load();
-        return;
-      }
-      notice.showErrorNotice(error instanceof Error ? error.message : t('Swap failed.'), 3200);
+    }, leaveToWallet);
+    if (!job) return;
+    submission.current = job;
+    setSubmitting(true);
+    setApprovalStatusTitle(t('Starting swap'));
+    setApprovalStatusMessage(t('Submitting your swap to the network...'));
+    try {
+      await job.done;
     } finally {
-      inFlight.current = false;
-      setSubmitting(false);
-      setApprovalStatusTitle('');
-      setApprovalStatusMessage('');
+      submission.current = null;
+      if (focusedRef.current) {
+        setSubmitting(false);
+        setApprovalStatusTitle('');
+        setApprovalStatusMessage('');
+      }
     }
-  }, [finishSwap, load, notice, review, t]);
+  }, [finishSwap, leaveToWallet, load, notice, review, t]);
 
   const handlePasscodeSubmit = useCallback(async () => {
     if (submitting || passcodeDigits.length !== 6) return;
@@ -593,19 +617,23 @@ export default function SwapConfirmScreen() {
 
           {savedRental ? (
             <View style={styles.noticeCard}>
-              <Text style={styles.noticeCardText}>{t(savedRental.canResume
+              <Text style={styles.noticeCardText}>{t(savedRental.rentalExpired
+                ? 'The paid rental expired before the swap was sent. You can close this swap without paying again.'
+                : savedRental.signed ? 'Confirmation is pending. Do not send another payment.' : savedRental.canResume
                 ? 'The previous swap has a paid rental. Resume it without paying again, or close it if it was not sent.'
                 : 'The saved rental no longer covers this swap. No new payment was sent.')}</Text>
               {savedRental.canResume ? (
                 <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} disabled={recovering}
                   onPress={() => void restoreRentalSwap(savedRental)}>
-                  <Text style={styles.secondaryButtonText}>{t('Resume previous swap').toUpperCase()}</Text>
+                  <Text style={styles.secondaryButtonText}>{t(savedRental.signed ? 'Check status' : 'Resume previous swap').toUpperCase()}</Text>
                 </TouchableOpacity>
               ) : null}
-              <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} disabled={recovering}
-                onPress={() => confirmCloseUnsentSwap(savedRental)}>
-                <Text style={styles.secondaryButtonText}>{t('Close previous swap').toUpperCase()}</Text>
-              </TouchableOpacity>
+              {!savedRental.signed ? (
+                <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} disabled={recovering}
+                  onPress={() => confirmCloseUnsentSwap(savedRental)}>
+                  <Text style={styles.secondaryButtonText}>{t('Close previous swap').toUpperCase()}</Text>
+                </TouchableOpacity>
+              ) : null}
               {recovering ? <ActivityIndicator color={colors.accent} /> : null}
             </View>
           ) : rentalPending ? (
@@ -615,10 +643,7 @@ export default function SwapConfirmScreen() {
                 disabled={loading || refreshing || submitting} onPress={() => void handleRefresh()}>
                 <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>
               </TouchableOpacity>
-              <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton} onPress={() => {
-                preserveNoticeOnExitRef.current = true;
-                router.replace('/wallet');
-              }}>
+              <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton} onPress={continueInBackground}>
                 <Text style={styles.secondaryButtonText}>{t('Continue in background').toUpperCase()}</Text>
               </TouchableOpacity>
             </View>
@@ -684,11 +709,13 @@ export default function SwapConfirmScreen() {
                   styles.primaryButton,
                   (submitting || review.wallet.kind === 'watch-only') && styles.primaryButtonDisabled,
                 ]}
-                onPress={() => void handleApprove()}
-                disabled={submitting || refreshing || loading || review.wallet.kind === 'watch-only'}
+                onPress={submitting ? continueInBackground : () => void handleApprove()}
+                disabled={!submitting && (refreshing || loading || review.wallet.kind === 'watch-only')}
               >
                 {submitting ? (
-                  <ActivityIndicator color={colors.white} />
+                  <Text style={styles.primaryButtonText} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.78}>
+                    {t('Continue in background').toUpperCase()}
+                  </Text>
                 ) : (
                   <Text
                     style={styles.primaryButtonText}
@@ -785,7 +812,7 @@ export default function SwapConfirmScreen() {
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
                 onPress={() => {
-                  if (submitting || rentalPending) { preserveNoticeOnExitRef.current = true; router.replace('/wallet'); }
+                  if (submitting || rentalPending) continueInBackground();
                   else void handleReject();
                 }}
               >

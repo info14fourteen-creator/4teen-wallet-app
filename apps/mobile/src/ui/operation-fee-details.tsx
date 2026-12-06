@@ -16,6 +16,7 @@ export function OperationFeeDetails({ plan, nativeFeeSun, rowStyle, labelStyle, 
   };
   const rows = [
     rentalTotalSun === null ? null : { title: 'Resource rental', fee: rentalTotalSun },
+    plan?.rentalFallbackSun ? { title: 'Maximum extra network fee after rental', fee: plan.rentalFallbackSun } : null,
     burnEstimateSun === null ? null : { title: 'Estimated network fee', fee: burnEstimateSun }
   ];
   return <>{rows.map(row => row && <View key={row.title} style={rowStyle}>

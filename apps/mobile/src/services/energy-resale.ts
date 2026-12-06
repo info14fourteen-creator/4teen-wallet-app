@@ -76,11 +76,12 @@ export class RentalDeliveryPendingError extends Error {
   }
 }
 export class RentalDeliveryFailedError extends Error {
-  constructor(readonly orderId: string, readonly status: 'paused' | 'failed' | 'refunding' | 'refunded' | 'payment_absent') {
+  constructor(readonly orderId: string, readonly status: 'paused' | 'failed' | 'refunding' | 'refunded' | 'payment_absent' | 'expired') {
     super(translateNow(status === 'paused'
       ? 'Resource delivery is paused. The transfer was not sent. Do not pay again.'
       : status === 'refunding' ? 'Rental refund is in progress. The transfer was not sent.'
       : status === 'refunded' ? 'Rental payment was refunded. The transfer was not sent.'
+      : status === 'expired' ? 'The paid rental has expired. Do not pay again.'
       : status === 'payment_absent' ? 'The rental payment did not go through. Start the transaction again.'
       : 'The paid rental could not be used. Check the original order.'));
   }
@@ -111,6 +112,10 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote) {
     throw new Error(translateNow('Stored rental requires reconciliation'));
   }
   if (result.paymentTxHash === saved.txId) {
+    if (quote.purpose === 'swap' && result.paymentStatus === 'confirmed' && result.fulfillmentStatus === 'partial' &&
+        result.fulfillmentPaused === true && result.fulfillmentClosed === 'resources_expired') {
+      throw new RentalDeliveryFailedError(quote.orderId, 'expired');
+    }
     if (result.paymentStatus === 'failed' && result.fulfillmentStatus === 'failed') {
       if (result.paymentFinality === 'payment_absent') throw new RentalDeliveryFailedError(quote.orderId, 'payment_absent');
       if (result.paymentFinality === 'payment_absent_provider_review') throw new RentalDeliveryFailedError(quote.orderId, 'paused');
@@ -131,6 +136,17 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote) {
     throw new RentalDeliveryPendingError(quote.orderId);
   }
   return saved.txId;
+}
+
+// Terminal expiry allows a local close only. It never authorizes sending or a
+// replacement payment. The caller also checks that no final swap was signed.
+export async function verifySwapRentalCanBeClosed(quote: EnergyResaleQuote) {
+  if (quote.purpose !== 'swap') throw new Error('Stored rental requires reconciliation');
+  try {
+    await verifyDeliveredRental(quote);
+  } catch (error) {
+    if (!(error instanceof RentalDeliveryFailedError) || error.status !== 'expired') throw error;
+  }
 }
 
 // Only release the local slot. The original payment and provider record remain
