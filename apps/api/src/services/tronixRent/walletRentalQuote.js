@@ -10,7 +10,14 @@ function isUsableQuote(quote, request, minimumDuration, now) {
     && Date.parse(quote.expiresAt) > now;
 }
 
-async function createWalletRentalOrder(request, { quote, createOrder }) {
+async function createWalletRentalOrder(request, { quote, createOrder, autoRoute = false }) {
+  if (autoRoute) {
+    const selected = await quote({ ...request, walletAutoRoute: true });
+    if (!isUsableQuote(selected, request, WALLET_RENTAL_TERMS[0], Date.now())) {
+      throw Object.assign(new Error('TronixRent has no current quote covering both resource requirements'), { status: 503 });
+    }
+    return { quote: selected, order: await createOrder(selected.quoteId) };
+  }
   const results = await Promise.allSettled(WALLET_RENTAL_TERMS.map(async (durationSeconds) => ({
     durationSeconds,
     offer: await quote({ ...request, durationSeconds })
