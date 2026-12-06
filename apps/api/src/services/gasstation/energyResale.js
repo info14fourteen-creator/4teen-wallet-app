@@ -313,7 +313,8 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
     ...quoteRequirements
   }, {
     quote: createTronixEnergyQuote,
-    createOrder: createTronixEnergyOrder
+    createOrder: createTronixEnergyOrder,
+    autoRoute: env.TRONIX_RENT_PREFUNDED_WALLET === 'true' && env.TRONIX_RENT_AUTO_ROUTE === 'true'
   });
 
   return mapTronixOrderToPackage({
