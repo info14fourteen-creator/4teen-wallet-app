@@ -627,7 +627,7 @@ async function rentEnergyOnce(input: RentalInput) {
     } catch (error) {
       if (!(error instanceof RentalDeliveryPendingError)) throw error;
       if (attempt === 66) throw error;
-      if (attempt % 6 === 0) await registerRecordedRentalPayment(quote, input.metadata);
+      if (attempt < 4 || attempt % 6 === 0) await registerRecordedRentalPayment(quote, input.metadata);
       await wait(5000);
     }
   }
