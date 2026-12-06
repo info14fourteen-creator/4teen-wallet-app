@@ -57,3 +57,26 @@ test('allows a valid 10 minute offer if the hour quote fails; no second order af
   }), /order creation timed out/);
   assert.deepEqual(opened, ['q_600']);
 });
+
+test('auto routing asks TronixRent once for both deficits, with no wallet-selected duration', async () => {
+  const requested = [];
+  const opened = [];
+  const result = await createWalletRentalOrder(request, {
+    autoRoute: true,
+    quote: async (input) => { requested.push(input); return quote(600, '3000000'); },
+    createOrder: async (quoteId) => { opened.push(quoteId); return { orderId: 'ord_single' }; }
+  });
+  assert.deepEqual(requested, [{ ...request, walletAutoRoute: true }]);
+  assert.deepEqual(opened, ['q_600']);
+  assert.equal(result.quote.durationSeconds, 600);
+});
+
+test('auto routing rejects a quote that does not cover Bandwidth without opening an order', async () => {
+  let opens = 0;
+  await assert.rejects(createWalletRentalOrder(request, {
+    autoRoute: true,
+    quote: async () => quote(600, '3000000', { bandwidthAmount: 344 }),
+    createOrder: async () => { opens++; }
+  }), (error) => error.status === 503);
+  assert.equal(opens, 0);
+});
