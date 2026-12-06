@@ -76,11 +76,12 @@ export class RentalDeliveryPendingError extends Error {
   }
 }
 export class RentalDeliveryFailedError extends Error {
-  constructor(readonly orderId: string, readonly status: 'paused' | 'failed' | 'refunding' | 'refunded') {
+  constructor(readonly orderId: string, readonly status: 'paused' | 'failed' | 'refunding' | 'refunded' | 'payment_absent') {
     super(translateNow(status === 'paused'
       ? 'Resource delivery is paused. The transfer was not sent. Do not pay again.'
       : status === 'refunding' ? 'Rental refund is in progress. The transfer was not sent.'
       : status === 'refunded' ? 'Rental payment was refunded. The transfer was not sent.'
+      : status === 'payment_absent' ? 'The rental payment did not go through. Start the transaction again.'
       : 'The paid rental could not be used. Check the original order.'));
   }
 }
@@ -110,6 +111,10 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote) {
     throw new Error(translateNow('Stored rental requires reconciliation'));
   }
   if (result.paymentTxHash === saved.txId) {
+    if (result.paymentStatus === 'failed' && result.fulfillmentStatus === 'failed') {
+      if (result.paymentFinality === 'payment_absent') throw new RentalDeliveryFailedError(quote.orderId, 'payment_absent');
+      if (result.paymentFinality === 'payment_absent_provider_review') throw new RentalDeliveryFailedError(quote.orderId, 'paused');
+    }
     if (result.paymentStatus === 'refunding' || result.paymentStatus === 'refunded') {
       throw new RentalDeliveryFailedError(quote.orderId, result.paymentStatus);
     }
@@ -172,6 +177,7 @@ async function registerRecordedRentalPayment(quote: EnergyResaleQuote, metadata?
     requiredEnergy: quote.requiredEnergy,
     requiredBandwidth: quote.requiredBandwidth,
     waitForDelivery: false,
+    walletAdvanceRecoveryVersion: 1,
   }).catch(() => {}); // Ambiguous transport response: continue checking the original order.
 }
 
@@ -366,6 +372,7 @@ export async function confirmEnergyResalePayment(input: {
   metadata?: Record<string, unknown>;
   onProgress?: (progress: EnergyResaleProgress) => void;
   waitForDelivery?: boolean;
+  walletAdvanceRecoveryVersion?: 1;
 }): Promise<EnergyResaleConfirmation> {
   try {
     const payload = await fetchJsonAcrossApiOrigins<{
@@ -383,6 +390,7 @@ export async function confirmEnergyResalePayment(input: {
             purpose: input.purpose,
             wallet: input.wallet,
             paymentTxId: input.paymentTxId,
+            walletAdvanceRecoveryVersion: input.walletAdvanceRecoveryVersion,
             rentalOrderId: input.rentalOrderId,
             requiredEnergy: input.requiredEnergy,
             requiredBandwidth: input.requiredBandwidth,
@@ -531,6 +539,26 @@ export async function getPendingEnergyRentalQuote(purpose: EnergyResalePurpose, 
     throw new Error('Stored rental requires reconciliation');
   }
   return quote;
+}
+
+// Only an explicit, matching finality verdict can release a locally signed rental.
+// Never archive a pending provider outcome, a signed main transaction, or the original payment journal.
+export async function releaseAbsentRentalIntent(purpose: EnergyResalePurpose, wallet: string, quote: EnergyResaleQuote) {
+  if (quote.purpose !== purpose || quote.wallet !== wallet || !quote.orderId || rentalInflight.has(pendingRentalKey(purpose, wallet))) return false;
+  const saved = await readRecordedRental(quote);
+  if (!saved) return false;
+  const response = await fetchWithRentalTimeout(`https://tronix.rent/v1/energy/orders/${encodeURIComponent(quote.orderId)}`, {})
+    .catch(() => null);
+  if (!response?.ok) return false;
+  const payload = await readJson(response);
+  if (payload?.ok !== true || payload.result?.paymentFinality !== 'payment_absent' ||
+      !canDetachTransferRental(quote, payload.result, saved.txId)) return false;
+  const { archiveUnsentRental } = await import('./wallet/operation-ledger');
+  return archiveUnsentRental(wallet, purpose, quote.orderId, async () => {
+    const current = await getPendingEnergyRentalQuote(purpose, wallet);
+    if (current && current.orderId !== quote.orderId) throw new Error('Stored rental requires reconciliation');
+    if (current) await AsyncStorage.removeItem(pendingRentalKey(purpose, wallet));
+  });
 }
 
 export async function detachDeliveredSwapRental(wallet: string, orderId: string) {

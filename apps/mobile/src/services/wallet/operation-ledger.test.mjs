@@ -71,6 +71,22 @@ test('a detached transfer retains the old payment journal but releases only its 
   assert.ok(h.values.has('operation-closed:v1:wallet:send_transfer:old-id'));
 });
 
+test('a definitively absent rental can retire an unsent Buy but never an already signed Buy', async () => {
+  const h = harness();
+  const purpose = 'direct_buy';
+  const orderId = 'order-absent';
+  const key = `operation-fee:v1:wallet:${purpose}`;
+  const approval = { ...h.ledger.approval, purpose, quote: { orderId } };
+  h.values.set(key, JSON.stringify({ ...h.ledger, approval, rentalReservedSun: 100 }));
+  const recorded = `recorded-transfer:v1:operation:wallet:${purpose}:execute`;
+  h.values.set(recorded, '{"txId":"submitted"}');
+  assert.equal(await h.api.archiveUnsentRental('wallet', purpose, orderId, async () => assert.fail()), false);
+  h.values.delete(recorded);
+  assert.equal(await h.api.archiveUnsentRental('wallet', purpose, orderId, async q => assert.equal(q.orderId, orderId)), true);
+  assert.equal(await h.api.readOperationLedger('wallet', purpose), null);
+  assert.equal(await h.api.isSupersededOperation(approval), true);
+});
+
 test('BUY reconciles the original contract hash without authorizing another transaction', async () => {
   const h = harness();
   const hash = 'a'.repeat(64);

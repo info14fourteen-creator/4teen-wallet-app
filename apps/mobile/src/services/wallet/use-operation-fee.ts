@@ -5,7 +5,7 @@ import { estimateAssetTransfer } from './send';
 import { TRX_TOKEN_ID } from '../tron/api';
 import { calculateOperationFee, calculateRentalExecutionFloor, calculateRentalMaximumSun, type OperationFeeApproval } from './operation-fee';
 import { clearUnstartedOperationLedger, readOperationLedger } from './operation-ledger';
-import { getPendingEnergyRentalQuote } from '../energy-resale';
+import { getPendingEnergyRentalQuote, releaseAbsentRentalIntent } from '../energy-resale';
 import { calculateTransferFeeSun, matchesSavedTransferIntent, practicalTransferRental, readSavedTransferIntent } from './transfer-fee';
 
 type ResourceCost = { estimatedEnergy?: number; energyPriceSun?: number; bandwidthPriceSun?: number;
@@ -30,7 +30,8 @@ export function useOperationFee(input: {
     setPriced(null);
     if (!wallet || loading || burnSun === undefined) return;
     void (async () => {
-      const pendingRental = await getPendingEnergyRentalQuote(purpose, wallet);
+      let pendingRental = await getPendingEnergyRentalQuote(purpose, wallet);
+      if (pendingRental && purpose !== 'send_transfer' && await releaseAbsentRentalIntent(purpose, wallet, pendingRental)) pendingRental = null;
       await clearUnstartedOperationLedger(wallet, purpose, Boolean(pendingRental));
       const existing = await readOperationLedger(wallet, purpose);
       if (existing) {
