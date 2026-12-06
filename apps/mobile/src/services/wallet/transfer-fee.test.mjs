@@ -65,3 +65,12 @@ test('a partial rental is releasable only when the broker explicitly stopped it 
   assert.equal(canDetachTransferRental(quote, { ...order, paymentTxHash: null, paymentStatus: 'expired', fulfillmentStatus: 'created' }, null), true);
   assert.equal(canDetachTransferRental(quote, { ...order, paymentTxHash: null, paymentStatus: 'unpaid' }, null), false);
 });
+
+test('the rental payment and the final send share the same bandwidth, not two fresh quotas', () => {
+  const { bandwidthRentalAfterPayment } = load();
+  const args = { transferBytes: 345, paymentBytes: 268, free: 419, staked: 0 };
+  assert.equal(bandwidthRentalAfterPayment(args), 345);
+  assert.equal(bandwidthRentalAfterPayment({ ...args, free: 613 }), 0);
+  assert.equal(bandwidthRentalAfterPayment({ ...args, staked: 500, free: 150 }), 113);
+  assert.equal(bandwidthRentalAfterPayment({ ...args, free: 100 }), 345);
+});

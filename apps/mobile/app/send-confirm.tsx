@@ -21,7 +21,7 @@ import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay'
 import { useOperationNotice } from '../src/ui/use-operation-notice';
 import { detachSettledTransferRental, RentalDeliveryPendingError } from '../src/services/energy-resale';
 import { archiveUnsentTransfer, readOperationLedger } from '../src/services/wallet/operation-ledger';
-import { practicalTransferRental, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
+import { bandwidthRentalAfterPayment, practicalTransferRental, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import { useNavigationInsets } from '../src/ui/navigation';
@@ -36,6 +36,7 @@ import {
   clearWalletRuntimeCaches,
   prependTokenHistoryCacheItem,
   prependWalletHistoryCacheItem,
+  TRX_TOKEN_ID,
 } from '../src/services/tron/api';
 import {
   estimateAssetTransfer,
@@ -306,11 +307,25 @@ export default function SendConfirmScreen() {
     });
     async function quoteForCurrentTransfer() {
       if (!needed.energy && !needed.bandwidth) return null;
-      const quote = await getEnergyResaleQuote({ purpose: 'send_transfer', wallet: wallet.address,
-        requiredEnergy: needed.energy, requiredBandwidth: needed.bandwidth });
-      return quote?.mode === 'tronix' && quote.energyQuantity >= needed.energy &&
-        Number(quote.bandwidthQuantity ?? 0) >= needed.bandwidth &&
-        (needed.energy > 0 || quote.energyQuantity === 0) ? quote : null;
+      let requestedBandwidth = needed.bandwidth;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const quote = await getEnergyResaleQuote({ purpose: 'send_transfer', wallet: wallet.address,
+          requiredEnergy: needed.energy, requiredBandwidth: requestedBandwidth });
+        if (quote?.mode !== 'tronix' || quote.wallet !== wallet.address || !quote.orderId ||
+            quote.energyQuantity < needed.energy || Number(quote.bandwidthQuantity ?? 0) < requestedBandwidth ||
+            (needed.energy === 0 && quote.energyQuantity !== 0)) return null;
+        const payment = await estimateAssetTransfer({ tokenId: TRX_TOKEN_ID, toAddress: quote.paymentAddress,
+          amount: quote.amountTrx, expectedWalletAddress: wallet.address, expectedWalletId: wallet.id });
+        const requiredBandwidth = bandwidthRentalAfterPayment({
+          transferBytes: resources.estimatedBandwidth,
+          paymentBytes: payment.resources.estimatedBandwidth,
+          free: payment.resources.available.bandwidthFreeAvailable ?? 0,
+          staked: payment.resources.available.bandwidthStakedAvailable ?? 0,
+        });
+        if (Number(quote.bandwidthQuantity ?? 0) >= requiredBandwidth) return quote;
+        requestedBandwidth = requiredBandwidth;
+      }
+      return null;
     }
 
     return () => {

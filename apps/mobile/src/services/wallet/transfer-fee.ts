@@ -50,6 +50,16 @@ export function practicalTransferRental(input: {
   };
 }
 
+export function bandwidthRentalAfterPayment({ transferBytes, paymentBytes, free, staked }: {
+  transferBytes: number; paymentBytes: number; free: number; staked: number;
+}) {
+  // TRON chooses one quota per transaction. If neither covers the payment it
+  // burns TRX and preserves both quotas for the next transaction.
+  if (staked >= paymentBytes) staked -= paymentBytes;
+  else if (free >= paymentBytes) free -= paymentBytes;
+  return Math.max(free, staked) >= transferBytes ? 0 : Math.max(0, transferBytes - staked);
+}
+
 export function calculateTransferFeeSun(
   transferBurnSun: number,
   quote: Pick<EnergyResaleQuote, 'amountSun'> & Partial<Pick<EnergyResaleQuote, 'amountTrx'>> | null,
