@@ -30,7 +30,7 @@ export async function reconcilePreviousSend(input: {
   wallet: string;
   nextIdentity: string;
   readReceipt: (txId: string) => Promise<TransactionReceipt>;
-  finalize: (txId: string) => Promise<void>;
+  finalize: (txId: string, receipt: TransactionReceipt) => Promise<void>;
 }) {
   const key = `send:${input.wallet}`;
   const saved = await getRecordedTransfer(key);
@@ -46,7 +46,7 @@ export async function reconcilePreviousSend(input: {
       (await getRecordedTransfer(key))?.txId !== saved.txId) return 'pending';
   const outcome = receiptOutcome(receipt, saved.txId, previous[1] !== 'trx');
   if (outcome !== 'confirmed') return outcome;
-  await input.finalize(saved.txId);
+  await input.finalize(saved.txId, receipt);
   await acknowledgeRecordedTransfer(key, saved.txId);
   return 'confirmed';
 }

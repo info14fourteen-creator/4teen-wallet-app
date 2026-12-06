@@ -597,6 +597,17 @@ export async function completeEnergyRental(purpose: EnergyResalePurpose, wallet:
   return finishOperationLedger(wallet, purpose, txId, clear);
 }
 
+export async function reconcileConfirmedSendRental(wallet: string, txId: string,
+  receipt: Parameters<typeof import('./wallet/operation-ledger').reconcileConfirmedSendLedger>[2]) {
+  const { reconcileConfirmedSendLedger } = await import('./wallet/operation-ledger');
+  return reconcileConfirmedSendLedger(wallet, txId, receipt, async orderId => {
+    if (!orderId) return;
+    const pending = await getPendingEnergyRentalQuote('send_transfer', wallet);
+    if (pending?.orderId === orderId) await AsyncStorage.removeItem(pendingRentalKey('send_transfer', wallet));
+    // Keep the matching rental payment proof and never clear an unrelated lease.
+  });
+}
+
 type RentalInput = {
   maxPaymentNetworkFeeSun?: number;
   purpose: EnergyResalePurpose;

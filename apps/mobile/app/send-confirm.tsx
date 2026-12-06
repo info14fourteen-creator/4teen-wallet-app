@@ -52,6 +52,7 @@ import {
   getEnergyResaleQuote,
   getPendingEnergyRentalQuote,
   completeEnergyRental,
+  reconcileConfirmedSendRental,
   type EnergyResaleQuote,
 } from '../src/services/energy-resale';
 import {
@@ -148,33 +149,35 @@ export default function SendConfirmScreen() {
 
       const wallet = await getActiveWallet();
       const pending = wallet ? await getRecordedTransfer(`send:${wallet.address}`) : null;
-      if (historyTxId && pending?.txId !== historyTxId)
+      if (historyTxId && pending?.txId !== historyTxId) {
+        if (/^[a-f0-9]{64}$/i.test(historyTxId)) setPreviousTxId(historyTxId);
         throw new Error(t('Previous operation requires reconciliation.'));
+      }
       if (wallet && pending) {
         const identity = JSON.stringify([wallet.address, tokenId, address, amount]);
-        if (!historyTxId && pending.identity === identity && pending.context) {
-          setEstimate(pending.context as SendAssetTransferEstimate);
-          return;
-        }
+        const same = pending.identity === identity;
+        setPreviousTxId(pending.txId);
         const outcome = await reconcilePreviousSend({
-          wallet: wallet.address, nextIdentity: historyTxId ? '' : identity, readReceipt: readSolidTransferReceipt,
-          finalize: async txId => {
+          wallet: wallet.address, nextIdentity: historyTxId || same ? '' : identity, readReceipt: readSolidTransferReceipt,
+          finalize: async (txId, receipt) => {
             const ledger = await readOperationLedger(wallet.address, 'send_transfer');
-            if (ledger?.stages.execute?.txId === txId ||
-                (!ledger && await getPendingEnergyRentalQuote('send_transfer', wallet.address))) {
-              await completeEnergyRental('send_transfer', wallet.address, txId);
-            } else if (ledger) {
-              throw new Error(t('Previous operation requires reconciliation.'));
+            if (ledger) {
+              const record = await getRecordedTransfer(`operation:${wallet.address}:send_transfer:execute`);
+              const related = ledger.stages.execute?.txId === txId || record?.txId === txId;
+              if (related && !await reconcileConfirmedSendRental(wallet.address, txId, receipt)) {
+                throw new Error(t('A previous transfer needs confirmation. No new payment was sent.'));
+              }
             }
           },
         });
         if (outcome !== 'confirmed' && outcome !== 'none') {
-          setPreviousTxId(pending.txId);
           throw new Error(t('A previous transfer needs confirmation. No new payment was sent.'));
         }
+        setPreviousTxId(null);
         clearWalletRuntimeCaches(wallet.address);
-        if (historyTxId) {
-          confirmedNotice(t('{{operation}} confirmed on TRON.', { operation: t('Send') }), '/wallet');
+        if (historyTxId || same) {
+          if (outcome === 'confirmed')
+            confirmedNotice(t('{{operation}} confirmed on TRON.', { operation: t('Send') }), '/wallet');
           return;
         }
       }
@@ -448,8 +451,14 @@ export default function SendConfirmScreen() {
       });
       clearWalletRuntimeCaches(estimate.wallet.address);
       triggerWalletDataRefresh();
-      await completeEnergyRental('send_transfer', estimate.wallet.address, result.txId);
-      await acknowledgeRecordedTransfer(`send:${estimate.wallet.address}`, result.txId);
+      try {
+        // A direct TRX transfer never uses the separate token rental journal.
+        if (!estimate.token.isNative) await completeEnergyRental('send_transfer', estimate.wallet.address, result.txId);
+        await acknowledgeRecordedTransfer(`send:${estimate.wallet.address}`, result.txId);
+      } catch (cleanupError) {
+        // The transfer has already confirmed. Retain recovery state and report success.
+        console.warn('[4TEEN] Confirmed transfer cleanup pending', cleanupError);
+      }
       completed = true;
       preserveNoticeOnExitRef.current = true;
       confirmedNotice(

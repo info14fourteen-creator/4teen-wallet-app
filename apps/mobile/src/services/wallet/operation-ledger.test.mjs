@@ -117,6 +117,40 @@ test('BUY reconciles the original contract hash without authorizing another tran
   assert.equal(stage.feeSun, 8);
 });
 
+test('confirmed SEND receipt closes both records when the contract stage was never written', async () => {
+  const h = harness();
+  const hash = 'a'.repeat(64);
+  const stageKey = 'recorded-transfer:v1:operation:wallet:send_transfer:execute';
+  const outerKey = 'recorded-transfer:v1:send:wallet';
+  h.values.set(h.key, JSON.stringify({ ...h.ledger, rentalReservedSun: 100, approval: {
+    ...h.ledger.approval, quote: { orderId: 'paid-send' },
+  } }));
+  h.values.set(stageKey, JSON.stringify({ txId: hash }));
+  h.values.set(outerKey, JSON.stringify({ txId: hash }));
+  let cleared = 0;
+  const result = await h.api.reconcileConfirmedSendLedger('wallet', hash, {
+    id: hash, blockNumber: 42, receipt: { result: 'SUCCESS' }, fee: 8,
+  }, async orderId => { assert.equal(orderId, 'paid-send'); cleared++; });
+  assert.equal(result, true);
+  assert.equal(cleared, 1);
+  assert.equal(await h.api.readOperationLedger('wallet', 'send_transfer'), null);
+  assert.equal((await h.api.readCompletedOperation(h.ledger.approval)).stages.execute.feeSun, 8);
+  assert.ok(h.values.has(outerKey), 'the outer journal is acknowledged by the caller');
+});
+
+test('a SEND receipt never closes another rental or another stored hash', async () => {
+  const h = harness();
+  const hash = 'a'.repeat(64);
+  const stageKey = 'recorded-transfer:v1:operation:wallet:send_transfer:execute';
+  h.values.set(h.key, JSON.stringify({ ...h.ledger, rentalReservedSun: 100 }));
+  h.values.set(stageKey, JSON.stringify({ txId: 'b'.repeat(64) }));
+  const receipt = { id: hash, blockNumber: 42, receipt: { result: 'SUCCESS' } };
+  assert.equal(await h.api.reconcileConfirmedSendLedger('wallet', hash, receipt, async () => assert.fail()), false);
+  h.values.set(stageKey, JSON.stringify({ txId: hash }));
+  assert.equal(await h.api.reconcileConfirmedSendLedger('wallet', hash, { id: hash }, async () => assert.fail()), false);
+  assert.equal((await h.api.readOperationLedger('wallet', 'send_transfer')).rentalReservedSun, 100);
+});
+
 test('a paid Swap is renewed with the same order only if no contract stage has been signed', async () => {
   const h = harness();
   const purpose = 'swap';

@@ -96,6 +96,36 @@ export async function readPendingWalletOperations(wallet: string) {
 type ContractReceipt = { id?: string; blockNumber?: number; fee?: number; result?: string; receipt?: { result?: string } };
 type ContractPurpose = OperationFeeApproval['purpose'];
 
+export function reconcileConfirmedSendLedger(wallet: string, txId: string, receipt: ContractReceipt,
+  clearMatchingRental: (orderId?: string) => Promise<void>) {
+  return serialize(wallet, 'send_transfer', async () => {
+    const purpose = 'send_transfer';
+    const feeSun = Number(receipt.fee ?? 0);
+    if (!/^[a-f0-9]{64}$/i.test(txId) || receipt.id !== txId || !Number.isSafeInteger(receipt.blockNumber) ||
+        receipt.result === 'FAILED' || receipt.receipt?.result !== 'SUCCESS' ||
+        !Number.isSafeInteger(feeSun) || feeSun < 0 || isExecutingContract(wallet)) return false;
+    const ledger = await readOperationLedger(wallet, purpose);
+    const stageKey = `operation:${wallet}:${purpose}:execute`;
+    const record = await getRecordedTransfer(stageKey);
+    if (!ledger || (ledger.stages.execute?.txId ?? record?.txId) !== txId ||
+        (record && record.txId !== txId) || isExecutingContract(wallet)) return false;
+    setExecutingContract(wallet, true);
+    try {
+      const settled = { ...ledger, stages: { ...ledger.stages, execute: { txId, feeSun } } };
+      // Persist the confirmed stage first so an interrupted cleanup can retry safely.
+      await write(settled);
+      if (ledger.approval.operationId)
+        await storage.setItem(completedKey(ledger.approval), JSON.stringify(settled));
+      await clearMatchingRental(ledger.approval.quote?.orderId);
+      await acknowledgeRecordedTransfer(stageKey, txId);
+      await storage.removeItem(key(wallet, purpose));
+      return true;
+    } finally {
+      setExecutingContract(wallet, false);
+    }
+  });
+}
+
 export async function reconcileRecordedContract(
   wallet: string, purpose: ContractPurpose, readReceipt: (txId: string) => Promise<ContractReceipt>,
   options?: { stage?: 'approval'; matchesIntent?: (identity: string) => boolean },
