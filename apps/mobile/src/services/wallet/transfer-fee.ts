@@ -60,6 +60,30 @@ export function bandwidthRentalAfterPayment({ transferBytes, paymentBytes, free,
   return Math.max(free, staked) >= transferBytes ? 0 : Math.max(0, transferBytes - staked);
 }
 
+export const RENTAL_PAYMENT_BYTES = 350;
+
+export function contractRentalDeficit(input: {
+  energyShortfall: number; bandwidthShortfall: number; estimatedBandwidth: number;
+  available: { bandwidthFreeAvailable?: number; bandwidthStakedAvailable?: number };
+}) {
+  if (!input.energyShortfall && !input.bandwidthShortfall) return { requiredEnergy: 0, requiredBandwidth: 0 };
+  const free = input.available.bandwidthFreeAvailable ?? 0;
+  const staked = input.available.bandwidthStakedAvailable ?? 0;
+  const transfer = input.estimatedBandwidth;
+  const afterPayment = (delegated: number) => {
+    const stakedWithRental = staked + delegated;
+    const [remainingFree, remainingStaked] = stakedWithRental >= RENTAL_PAYMENT_BYTES
+      ? [free, stakedWithRental - RENTAL_PAYMENT_BYTES]
+      : free >= RENTAL_PAYMENT_BYTES ? [free - RENTAL_PAYMENT_BYTES, stakedWithRental] : [free, stakedWithRental];
+    return Math.max(remainingFree, remainingStaked);
+  };
+  // Resources can be delivered before the fee is final, so consider both execution orders.
+  const beforeDelivery = bandwidthRentalAfterPayment({ transferBytes: transfer, paymentBytes: RENTAL_PAYMENT_BYTES, free, staked });
+  let requiredBandwidth = Math.max(input.bandwidthShortfall, beforeDelivery);
+  while (afterPayment(requiredBandwidth) < transfer) requiredBandwidth++;
+  return { requiredEnergy: input.energyShortfall, requiredBandwidth };
+}
+
 export function calculateTransferFeeSun(
   transferBurnSun: number,
   quote: Pick<EnergyResaleQuote, 'amountSun'> & Partial<Pick<EnergyResaleQuote, 'amountTrx'>> | null,
