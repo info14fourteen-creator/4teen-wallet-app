@@ -303,6 +303,26 @@ async function fetchJsonAcrossApiOrigins<T>(
   throw lastError instanceof Error ? lastError : new Error(translateNow('4TEEN API is unavailable'));
 }
 
+export async function getManagedSwapRentalPreview(wallet: string, requiredEnergy: number, requiredBandwidth: number) {
+  const path = '/resources/rental/preview';
+  try {
+    const payload = await fetchJsonAcrossApiOrigins<{ result?: {
+      quoteId: string; receiverAddress: string; energyAmount: number; bandwidthAmount: number;
+      amountSun: string; expiresAt: string;
+    } }>(path, baseUrl => ({
+      url: buildApiUrl(path).replace(API_BASE_URL, baseUrl.replace(/\/+$/, '')),
+      options: { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ wallet, requiredEnergy, requiredBandwidth }) },
+    }));
+    return payload.result ?? null;
+  } catch (error) {
+    if (error instanceof EnergyResaleApiError && [404, 503].includes(error.status)) {
+      return error.status === 404 ? undefined : null;
+    }
+    throw error;
+  }
+}
+
 export async function getEnergyResaleQuote(input: {
   purpose: EnergyResalePurpose;
   wallet: string;
