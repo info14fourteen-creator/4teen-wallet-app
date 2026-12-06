@@ -1803,6 +1803,7 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Ambassador registration': 'Регистрация амбассадора',
     'Ambassador withdrawal': 'Вывод наград амбассадора',
     'Continue in background': 'Продолжить в фоне',
+    'Maximum extra network fee after rental': 'Максимальная доплата сети после аренды',
     'Rental delivered. Reopen the original operation to continue.': 'Ресурсы доставлены. Откройте исходную операцию, чтобы продолжить.',
     'BUY sent. Waiting for network confirmation.': 'Покупка отправлена. Ждём подтверждения сети.',
     'Confirmation is pending. Do not send another payment.': 'Ждём подтверждения. Не отправляйте повторный платёж.',

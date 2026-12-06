@@ -141,6 +141,35 @@ test('incomplete Energy delivery stops the final transaction after one rental pa
   assert.equal(s.state.buys, 1);
   assert.equal(s.state.sends, 0);
 });
+
+test('a small Energy shortfall proceeds only within the separately approved fallback', async () => {
+  const s = scenario();
+  s.state.deliveredEnergy = 978;
+  s.input.approval = { ...s.input.approval, purpose: 'swap', rentalFallbackSun: 50 };
+  await s.executeContractOperation({ ...s.input, stage: 'swap' });
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+});
+
+test('a one-byte Bandwidth gap cannot authorize a full Bandwidth charge above the approved fallback', async () => {
+  const s = scenario();
+  s.state.deliveredBandwidth = 299;
+  s.input.approval = { ...s.input.approval, purpose: 'swap', rentalFallbackSun: 50 };
+  await assert.rejects(s.executeContractOperation({ ...s.input, stage: 'swap' }), /Bandwidth/);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 0);
+});
+
+test('a resource shortfall above 5% blocks a swap even if the approved fallback could pay for it', async () => {
+  const s = scenario();
+  s.state.deliveredEnergy = 940;
+  s.input.approval = { ...s.input.approval, purpose: 'swap', rentalFallbackSun: 100 };
+  s.input.approval.quote = { ...s.input.approval.quote, amountSun: '3000' };
+  s.input.approval.feeSun = 3100;
+  await assert.rejects(s.executeContractOperation({ ...s.input, stage: 'swap' }), /Energy/);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 0);
+});
 test('incomplete Bandwidth delivery stops the final transaction after one rental payment', async () => {
   const s = scenario(); s.state.deliveredBandwidth = 100;
   await assert.rejects(s.executeContractOperation(s.input), /Bandwidth/);

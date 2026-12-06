@@ -11,7 +11,12 @@ export type OperationFeeApproval = {
   quote: EnergyResaleQuote | null;
   reuseRentalFromOperationId?: string;
   maxExecutionBurnSun?: number;
+  rentalFallbackSun?: number;
 };
+
+export function rentalFallbackLimit(rentalSun: number) {
+  return Math.floor(money(rentalSun) / 20);
+}
 
 function money(value: number) {
   if (!Number.isSafeInteger(value) || value < 0) throw new Error('Transaction fee is unavailable. Refresh before approval.');

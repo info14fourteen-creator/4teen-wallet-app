@@ -3,7 +3,7 @@ import { rentEnergyForPurpose, getPendingEnergyRentalQuote, verifyDeliveredRenta
 import { getRecordedTransfer, runRecordedTransfer } from './recorded-transfer';
 import { waitForTransferConfirmation } from './send';
 import { getResourceUnitPricing, estimateSignedTransactionBandwidth } from './resources';
-import { remainingOperationFee, type OperationFeeApproval } from './operation-fee';
+import { remainingOperationFee, rentalFallbackLimit, type OperationFeeApproval } from './operation-fee';
 import { clearUnstartedOperationLedger, isExecutingContract, isSupersededOperation, readCompletedOperation, readOperationLedger, renewPaidSwapApproval, setExecutingContract, writeOperationLedger } from './operation-ledger';
 import { MAX_SWAP_BANDWIDTH, simulateSwapCall } from '../swap/universal-route';
 import { bandwidthCost, readSimulatedEnergy, simulateContractEnergy } from './tron-fee';
@@ -108,7 +108,14 @@ export async function executeContractOperation(input: {
           bandwidthStakedAvailable: Math.max(0, Number(resources.NetLimit || 0) - Number(resources.NetUsed || 0)),
         };
         if (![availableEnergy, ...Object.values(quotas)].every(Number.isSafeInteger)) throw new Error('Unable to verify available resources.');
-        if (saved.rentalReservedSun && Math.max(0, energy - availableEnergy) * pricing.energySun > (plan.maxExecutionBurnSun ?? 0))
+        const energyGap = Math.max(0, energy - availableEnergy);
+        const priorExecutionBurn = Object.values(saved.stages).reduce((sum, s) => sum + s.feeSun, 0);
+        const fallback = plan.purpose === 'swap' && plan.quote && saved.rentalReservedSun &&
+          Number.isSafeInteger(plan.rentalFallbackSun) && Number(plan.rentalFallbackSun) > 0
+          ? Math.max(0, Math.min(Number(plan.rentalFallbackSun), rentalFallbackLimit(Number(plan.quote.amountSun))) - priorExecutionBurn)
+          : 0;
+        if (saved.rentalReservedSun && energyGap > 0 &&
+            (energyGap > Math.floor(energy / 20) || energyGap * pricing.energySun > fallback))
           throw new Error('Rented Energy is not ready. The operation has not been sent.');
         const remaining = remainingOperationFee(maximum, [saved.rentalReservedSun]);
         const feeLimit = remaining - bandwidthReserveSun;
@@ -125,13 +132,16 @@ export async function executeContractOperation(input: {
           throw new Error('Transaction bandwidth exceeds the approved budget.');
         }
         const bandwidth = bandwidthCost(expectedBandwidth, quotas, pricing.bandwidthSun);
-        if (saved.rentalReservedSun && bandwidth.shortfall) {
+        const bandwidthGap = Math.max(0, expectedBandwidth -
+          Math.max(quotas.bandwidthFreeAvailable, quotas.bandwidthStakedAvailable));
+        if (saved.rentalReservedSun && bandwidth.shortfall &&
+            (bandwidthGap > Math.floor(expectedBandwidth / 20) ||
+              bandwidth.burnSun + energyGap * pricing.energySun > fallback)) {
           throw new Error('Rented Bandwidth is not ready. The operation has not been sent.');
         }
-        const expectedBurn = Math.max(0, energy - availableEnergy) * pricing.energySun + bandwidth.burnSun;
+        const expectedBurn = energyGap * pricing.energySun + bandwidth.burnSun;
         const approvedBurn = plan.maxExecutionBurnSun ?? (!plan.quote ? plan.feeSun : undefined);
-        const priorExecutionBurn = plan.quote ? 0 : Object.values(saved.stages).reduce((sum, s) => sum + s.feeSun, 0);
-        if (approvedBurn !== undefined && priorExecutionBurn + expectedBurn > approvedBurn) {
+        if (approvedBurn !== undefined && (plan.quote ? 0 : priorExecutionBurn) + expectedBurn > approvedBurn) {
           throw new Error('Transaction fee changed. Refresh and confirm the new amount.');
         }
         const cash = saved.rentalReservedSun ? Number(await input.tronWeb.trx.getBalance(input.wallet)) : balance;
