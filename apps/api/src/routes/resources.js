@@ -132,8 +132,8 @@ router.post('/rental/quote', async (req, res) => {
 
     const packageConfig = await getEnergyResalePackage(purpose, {
       wallet,
-      requiredEnergy: req.body?.requiredEnergy || req.body?.energyShortfall,
-      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall,
+      requiredEnergy: req.body?.requiredEnergy ?? req.body?.energyShortfall,
+      requiredBandwidth: req.body?.requiredBandwidth ?? req.body?.bandwidthShortfall,
       previewQuoteId: purpose === 'swap' && /^q_[\da-f-]{36}$/i.test(req.body?.previewQuoteId || '')
         ? req.body.previewQuoteId : undefined
     });
@@ -182,8 +182,8 @@ router.post('/rental/confirm', async (req, res) => {
         req.body?.orderId ||
         req.body?.tronixOrderId ||
         req.body?.metadata?.rentalOrderId,
-      requiredEnergy: req.body?.requiredEnergy || req.body?.energyShortfall,
-      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall
+      requiredEnergy: req.body?.requiredEnergy ?? req.body?.energyShortfall,
+      requiredBandwidth: req.body?.requiredBandwidth ?? req.body?.bandwidthShortfall
     });
 
     if (result?.pending) {
