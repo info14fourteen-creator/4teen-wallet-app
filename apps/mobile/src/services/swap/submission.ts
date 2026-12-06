@@ -1,7 +1,5 @@
-// The approved job outlives its review screen, but only one may run per wallet.
-// This is an in-process guard; the durable transaction journals still govern retries.
-const activeWallets = new Set<string>();
-const REVIEW_WAIT_MS = 3000;
+import { isApprovedOperationActive, startApprovedOperation } from '../wallet/approved-operation.ts';
+
 export class SwapSubmissionPendingError extends Error {}
 
 export function getSwapSubmissionErrorKey(message: string) {
@@ -21,33 +19,14 @@ export function getSwapSubmissionErrorKey(message: string) {
   return null;
 }
 
-type SubmissionContext = { isBackground: () => boolean };
-
 export function isSwapSubmissionActive(wallet: string) {
-  return activeWallets.has(wallet);
+  return isApprovedOperationActive(wallet, 'swap');
 }
 
 export function startSwapSubmission<T>(
   wallet: string,
-  run: (context: SubmissionContext) => T | Promise<T>,
+  run: (context: { isBackground: () => boolean; sendToBackground: () => boolean }) => T | Promise<T>,
   onBackground: () => void,
 ) {
-  if (isSwapSubmissionActive(wallet)) return null;
-  activeWallets.add(wallet);
-  let background = false;
-  let settled = false;
-  const sendToBackground = () => {
-    if (settled || background) return false;
-    background = true;
-    clearTimeout(timer);
-    onBackground();
-    return true;
-  };
-  const timer = setTimeout(sendToBackground, REVIEW_WAIT_MS);
-  const done = Promise.resolve().then(() => run({ isBackground: () => background })).finally(() => {
-    settled = true;
-    clearTimeout(timer);
-    activeWallets.delete(wallet);
-  });
-  return { done, sendToBackground };
+  return startApprovedOperation(wallet, 'swap', run, onBackground);
 }

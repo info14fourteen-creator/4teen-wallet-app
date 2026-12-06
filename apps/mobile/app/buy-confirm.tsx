@@ -20,6 +20,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
 import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
@@ -44,7 +45,7 @@ import { getDirectBuyDraft } from '../src/services/direct-buy-draft';
 import { getBiometricsEnabled, verifyPasscode } from '../src/security/local-auth';
 import { useWalletSession } from '../src/wallet/wallet-session';
 import { getActiveWallet } from '../src/services/wallet/storage';
-import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
+import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
 import { clearWalletRuntimeCaches, FOURTEEN_LOGO, TRX_LOGO } from '../src/services/tron/api';
 import { submitReferralAttribution } from '../src/services/referral';
 import { waitForBuyerAmbassadorBinding } from '../src/services/ambassador';
@@ -163,6 +164,7 @@ function AndroidBuyConfirmScreen() {
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'buy' | 'rent'>('buy');
   const preserveNoticeOnExitRef = useRef(false);
+  const { runApproved, continueApproved } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
   const burnWarningShownRef = useRef(false);
   useChromeLoading(loading || refreshing);
 
@@ -179,7 +181,7 @@ function AndroidBuyConfirmScreen() {
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
   const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
-  const finishBuy = useCallback(async (txId: string, wallet: string) => {
+  const finishBuy = useCallback(async (txId: string, wallet: string, isBackground: () => boolean = () => false) => {
     try {
       // Journal cleanup must not turn a confirmed on-chain purchase into a failure.
       await completeEnergyRental('direct_buy', wallet, txId);
@@ -189,7 +191,7 @@ function AndroidBuyConfirmScreen() {
     clearWalletRuntimeCaches(wallet);
     triggerWalletDataRefresh();
     preserveNoticeOnExitRef.current = true;
-    confirmedNotice(t('BUY confirmed.'), '/wallet');
+    confirmedNotice(txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Buy') }), '/wallet', isBackground());
     void submitReferralAttribution({ txHash: txId, buyerWallet: wallet }).catch(() => {});
     void waitForBuyerAmbassadorBinding({ buyerWallet: wallet }).catch(() => {});
   }, [confirmedNotice, t, triggerWalletDataRefresh]);
@@ -397,7 +399,9 @@ function AndroidBuyConfirmScreen() {
     }
   }, [energyQuote, energyRenting, load, notice, review, t]);
 
-  const performBuy = useCallback(async () => {
+  const executeBuy = useCallback(async ({ isBackground, sendToBackground }: {
+    isBackground: () => boolean; sendToBackground: () => boolean;
+  }) => {
     if (!review || submitting || awaitingReceipt || buyInFlight.current) return;
     buyInFlight.current = true;
 
@@ -415,7 +419,7 @@ function AndroidBuyConfirmScreen() {
 
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
-      await finishBuy(nextReceipt.txId, nextReceipt.wallet.address);
+      await finishBuy(nextReceipt.txId, nextReceipt.wallet.address, isBackground);
     } catch (error) {
       if (error instanceof RentalDeliveryPendingError) {
         notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
@@ -424,12 +428,14 @@ function AndroidBuyConfirmScreen() {
       if (error instanceof ConfirmationPendingError) {
         setAwaitingReceipt(true);
         setErrorText('');
-        notice.showNeutralNotice(t('BUY sent. Waiting for network confirmation.'), 4500);
+        sendToBackground();
         return;
       }
       const message = error instanceof Error ? error.message : t('Direct buy failed.');
       setErrorText(message);
-      notice.showErrorNotice(message, 3400);
+      if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Buy') }));
+      else notice.showNotice({ type: 'error', message: t(message), duration: 3400, persistOnRouteChange: true });
     } finally {
       buyInFlight.current = false;
       setSubmitting(false);
@@ -437,6 +443,14 @@ function AndroidBuyConfirmScreen() {
       setApprovalStatusMessage('');
     }
   }, [operationFee.approved, awaitingReceipt, finishBuy, notice, review, submitting, t]);
+
+  const performBuy = useCallback(async (mode: 'buy' | 'rent' = 'buy') => {
+    if (!review || submitting || awaitingReceipt || buyInFlight.current) return;
+    await runApproved(review.wallet.address, 'direct_buy', async context => {
+      if (mode === 'rent' && !await performRentEnergy()) return;
+      await executeBuy(context);
+    });
+  }, [awaitingReceipt, executeBuy, performRentEnergy, review, runApproved, submitting]);
 
   const closeApprovalAuth = useCallback(() => {
     setPasscodeOpen(false);
@@ -482,17 +496,10 @@ function AndroidBuyConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (mode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performBuy();
-        }
-      } else {
-        await performBuy();
-      }
+      await performBuy(mode);
     } catch {
     }
-  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performBuy, performRentEnergy, t]);
+  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performBuy, t]);
 
   const openApprovalAuth = useCallback((mode: 'buy' | 'rent', preferPasscode = false) => {
     setPendingApprovalMode(mode);
@@ -562,15 +569,7 @@ function AndroidBuyConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (pendingApprovalMode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performBuy();
-        }
-        return;
-      }
-
-      await performBuy();
+      await performBuy(pendingApprovalMode);
     };
 
     void run();
@@ -578,7 +577,7 @@ function AndroidBuyConfirmScreen() {
     return () => {
       cancelled = true;
     };
-  }, [energyRenting, passcodeDigits, pendingApprovalMode, performBuy, performRentEnergy, submitting, t]);
+  }, [energyRenting, passcodeDigits, pendingApprovalMode, performBuy, submitting, t]);
 
   if (loading && !awaitingReceipt) {
     return <ScreenLoadingState label={t('Loading buy confirmation...')} />;
@@ -779,6 +778,7 @@ function AndroidBuyConfirmScreen() {
                 style={styles.rejectButton}
                 onPress={() => {
                   if (submitting || energyRenting || awaitingReceipt) {
+                    if (continueApproved()) return;
                     preserveNoticeOnExitRef.current = true;
                     router.replace('/wallet');
                   } else goBackOrReplace(router, { fallback: '/buy' });

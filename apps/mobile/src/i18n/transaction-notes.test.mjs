@@ -39,6 +39,28 @@ function loadModule(url) {
 
 const { dictionaries } = loadModule(new URL('./dictionaries.ts', import.meta.url));
 const { translateNow, getLanguageOptions } = loadModule(new URL('./index.tsx', import.meta.url));
+test('operation success, failure, and pending notices are localized in every app language', () => {
+  const keys = ['{{operation}} confirmed on TRON.', '{{operation}} failed on TRON.',
+    'Confirmation is pending. Do not send another payment.', 'Continue in background',
+    'Rental delivered. Reopen the original operation to continue.',
+    'The paid rental could not be used. Check the original order.',
+    'Operation: Send', 'Operation: Buy', 'Operation: Swap', 'Operation: Ambassador registration',
+    'Operation: Ambassador withdrawal', 'Operation: Liquidity', 'Operation: Token approval'];
+  const missing = [];
+  for (const { code } of getLanguageOptions()) {
+    if (code !== 'en') for (const key of keys)
+      if (!Object.hasOwn(dictionaries[code], key)) missing.push(`${code}: ${key}`);
+    const params = { operation: code === 'en' ? 'Ambassador withdrawal' :
+      translateNow('Operation: Ambassador withdrawal', undefined, code) };
+    const success = translateNow(keys[0], params, code);
+    const failure = translateNow(keys[1], params, code);
+    assert.notEqual(success, failure, code);
+    assert.ok(success.includes(params.operation) && failure.includes(params.operation), code);
+    assert.ok(!success.includes('{{') && !failure.includes('{{'), code);
+    if (code !== 'en') assert.notEqual(success, `${params.operation} confirmed on TRON.`, code);
+  }
+  assert.deepEqual(missing, []);
+});
 test('publication copy preserves brands and uses linked buyers consistently', () => {
   for (const code of languages) {
     for (const brand of ['Telegram', 'Instagram', 'Facebook', 'YouTube', 'X']) {

@@ -14,7 +14,11 @@ const txId = '1'.repeat(64), owner = 'wallet';
 
 test('all contract purposes need a successful receipt; payment and token approval never count as the final Swap', () => {
   assert.equal(finalReceiptTarget(owner, 'rental:wallet:order', '', txId), null);
-  assert.equal(finalReceiptTarget(owner, 'operation:wallet:swap:approval', '', txId), null);
+  const approval = finalReceiptTarget(owner, 'operation:wallet:swap:approval', '', txId);
+  assert.ok(approval, 'track the token approval for late rejects');
+  assert.equal(approval.stage, 'approval');
+  assert.equal(getFinalReceiptOutcome({ id: txId, blockNumber: 3, receipt: { result: 'REVERT' } }, approval), 'failed');
+  assert.equal(getFinalReceiptOutcome({ id: txId, blockNumber: 3, receipt: { result: 'SUCCESS' } }, approval), 'intermediate');
   for (const purpose of operationPurposes) {
     const stage = purpose === 'swap' ? 'swap' : 'execute';
     const target = finalReceiptTarget(owner, `operation:wallet:${purpose}:${stage}`, '', txId);

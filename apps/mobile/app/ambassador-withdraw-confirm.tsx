@@ -21,8 +21,9 @@ import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
-import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
+import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
 import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import useChromeLoading from '../src/ui/use-chrome-loading';
@@ -90,6 +91,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'withdraw' | 'rent'>('withdraw');
   const preserveNoticeOnExitRef = useRef(false);
+  const { runApproved, continueApproved } = useApprovedOperationReview('/ambassador-program', preserveNoticeOnExitRef);
   const burnWarningShownRef = useRef(false);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
 
@@ -271,7 +273,9 @@ export default function AmbassadorWithdrawConfirmScreen() {
     }
   }, [energyQuote, energyRenting, load, notice, review, t]);
 
-  const performWithdraw = useCallback(async () => {
+  const executeWithdraw = useCallback(async ({ isBackground, sendToBackground }: {
+    isBackground: () => boolean; sendToBackground: () => boolean;
+  }) => {
     if (!review || submitting) return;
 
     try {
@@ -286,23 +290,35 @@ export default function AmbassadorWithdrawConfirmScreen() {
       setPasscodeDigits('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
-      confirmedNotice(t('Withdrawal sent: {{tx}}', { tx: `${receipt.txId.slice(0, 10)}...` }), '/ambassador-program');
+      confirmedNotice(receipt.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador withdrawal') }), '/ambassador-program', isBackground());
     } catch (error) {
       console.warn(error);
-      if (error instanceof ConfirmationPendingError || error instanceof RentalDeliveryPendingError) {
+      if (error instanceof ConfirmationPendingError) {
+        sendToBackground();
+        return;
+      }
+      if (error instanceof RentalDeliveryPendingError) {
         notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
         return;
       }
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Ambassador withdrawal failed.'),
-        3400
-      );
+      if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Ambassador withdrawal') }));
+      else notice.showNotice({ type: 'error', message: error instanceof Error ? t(error.message) : t('Ambassador withdrawal failed.'),
+        duration: 3400, persistOnRouteChange: true });
     } finally {
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
   }, [operationFee.approved, confirmedNotice, notice, review, submitting, t, triggerWalletDataRefresh]);
+
+  const performWithdraw = useCallback(async (mode: 'withdraw' | 'rent' = 'withdraw') => {
+    if (!review || submitting) return;
+    await runApproved(review.wallet.address, 'ambassador_withdraw', async context => {
+      if (mode === 'rent' && !await performRentEnergy()) return;
+      await executeWithdraw(context);
+    });
+  }, [executeWithdraw, performRentEnergy, review, runApproved, submitting]);
 
   const handlePasscodeSubmit = useCallback(async () => {
     if (submitting || energyRenting || passcodeDigits.length !== 6) return;
@@ -321,21 +337,13 @@ export default function AmbassadorWithdrawConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (pendingApprovalMode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performWithdraw();
-        }
-        return;
-      }
-
-      await performWithdraw();
+      await performWithdraw(pendingApprovalMode);
     } catch (error) {
       console.warn(error);
       setPasscodeError(t('Failed to verify passcode.'));
       setPasscodeDigits('');
     }
-  }, [energyRenting, passcodeDigits, pendingApprovalMode, performRentEnergy, performWithdraw, submitting, t]);
+  }, [energyRenting, passcodeDigits, pendingApprovalMode, performWithdraw, submitting, t]);
 
   useEffect(() => {
     if (passcodeOpen && passcodeDigits.length === 6) {
@@ -408,19 +416,11 @@ export default function AmbassadorWithdrawConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (mode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performWithdraw();
-        }
-        return;
-      }
-
-      await performWithdraw();
+      await performWithdraw(mode);
     } catch (error) {
       console.warn(error);
     }
-  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performRentEnergy, performWithdraw, t]);
+  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performWithdraw, t]);
 
   const openApprovalAuth = useCallback((mode: 'withdraw' | 'rent', preferPasscode = false) => {
     setPendingApprovalMode(mode);
@@ -557,6 +557,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
 
               <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton} onPress={() => {
                 if (submitting || energyRenting) {
+                  if (continueApproved()) return;
                   preserveNoticeOnExitRef.current = true;
                   router.replace('/ambassador-program');
                 } else handleReject();

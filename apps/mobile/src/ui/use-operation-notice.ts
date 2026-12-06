@@ -10,12 +10,8 @@ export function useOperationNotice() {
   useEffect(() => () => { currentFocus.current = false; }, []);
   const router = useRouter();
   const notice = useNotice();
-  return useCallback((message: string, destination: '/wallet' | '/liquidity-controller' | '/ambassador-program') => {
-    if (!currentFocus.current) {
-      notice.showSuccessNotice(message, 4500);
-      return;
-    }
-    notice.showNoticeOnRoute(destination, { type: 'success', message, duration: 4500 });
-    router.replace(destination);
+  return useCallback((txId: string, message: string, destination: '/wallet' | '/liquidity-controller' | '/ambassador-program', background = false) => {
+    notice.showOperationResult(txId, 'success', message);
+    if (!background && currentFocus.current) router.replace(destination);
   }, [notice, router]);
 }

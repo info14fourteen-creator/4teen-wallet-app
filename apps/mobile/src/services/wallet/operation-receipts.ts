@@ -5,7 +5,7 @@ export const operationPurposes = [
   'send_transfer', 'direct_buy', 'swap', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute',
 ] as const satisfies readonly EnergyResalePurpose[];
 
-type FinalReceipt = { wallet: string; purpose: EnergyResalePurpose; txId: string; contract: boolean };
+type FinalReceipt = { wallet: string; purpose: EnergyResalePurpose; txId: string; contract: boolean; stage?: 'approval' };
 
 export function finalReceiptTarget(wallet: string, journal: string, identity: string, txId: string): FinalReceipt | null {
   if (!/^[a-f0-9]{64}$/i.test(txId)) return null;
@@ -16,6 +16,7 @@ export function finalReceiptTarget(wallet: string, journal: string, identity: st
       return { wallet, purpose: 'send_transfer', txId, contract: token !== 'trx' };
     } catch { return null; }
   }
+  if (journal === `operation:${wallet}:swap:approval`) return { wallet, purpose: 'swap', txId, contract: true, stage: 'approval' };
   for (const purpose of operationPurposes) {
     if (journal === `operation:${wallet}:${purpose}:${purpose === 'swap' ? 'swap' : 'execute'}`) {
       return { wallet, purpose, txId, contract: true };
@@ -25,5 +26,7 @@ export function finalReceiptTarget(wallet: string, journal: string, identity: st
 }
 
 export function getFinalReceiptOutcome(info: TransactionReceipt, target: FinalReceipt) {
-  return receiptOutcome(info, target.txId, target.contract);
+  const outcome = receiptOutcome(info, target.txId, target.contract);
+  // Confirmed approval grants an allowance; it never means the swap succeeded.
+  return target.stage === 'approval' && outcome === 'confirmed' ? 'intermediate' : outcome;
 }

@@ -1350,6 +1350,10 @@ export async function withdrawAmbassadorRewards(feeApproval?: OperationFeeApprov
       wallet: wallet.address,
       txid: txId,
     }),
+  }).catch(() => {
+    // The backend indexes an already confirmed on-chain withdrawal. A failed
+    // indexer request must not report that the withdrawal itself failed.
+    console.warn('[4TEEN] Confirmed ambassador withdrawal history sync pending');
   });
 
   ambassadorMemoryCache.delete(wallet.address);

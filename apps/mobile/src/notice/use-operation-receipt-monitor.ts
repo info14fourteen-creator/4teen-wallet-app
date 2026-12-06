@@ -10,6 +10,7 @@ import { clearWalletRuntimeCaches } from '../services/tron/api';
 import { listWallets } from '../services/wallet/storage';
 import { isExecutingContract } from '../services/wallet/operation-ledger';
 import { getRecordedTransfer, isRecordedTransferActive } from '../services/wallet/recorded-transfer';
+import { isApprovedOperationActive } from '../services/wallet/approved-operation';
 import { finalReceiptTarget, getFinalReceiptOutcome, operationPurposes } from '../services/wallet/operation-receipts';
 import { useWalletSession } from '../wallet/wallet-session';
 
@@ -19,9 +20,9 @@ const screenForPurpose = {
   liquidity_execute: '/liquidity-confirm',
 } as const;
 const operationLabels = {
-  send_transfer: 'Send', direct_buy: 'Buy', swap: 'Swap',
-  ambassador_registration: 'Ambassador registration', ambassador_withdraw: 'Ambassador withdrawal',
-  liquidity_execute: 'Liquidity',
+  send_transfer: 'Operation: Send', direct_buy: 'Operation: Buy', swap: 'Operation: Swap',
+  ambassador_registration: 'Operation: Ambassador registration', ambassador_withdraw: 'Operation: Ambassador withdrawal',
+  liquidity_execute: 'Operation: Liquidity',
 } as const;
 
 const journalPrefix = 'recorded-transfer:v1:';
@@ -55,7 +56,7 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
             const saved = await getRecordedTransfer(journal).catch(() => null);
             if (!saved) continue;
             const target = finalReceiptTarget(wallet.address, journal, saved.identity, saved.txId);
-            if (!target) continue;
+            if (!target || isApprovedOperationActive(wallet.address, target.purpose)) continue;
             // BUY and Swap have their own receipt/quote recovery while visible.
             if ((target.purpose === 'direct_buy' || target.purpose === 'swap') && path.current === screenForPurpose[target.purpose]) continue;
             if (target.purpose === 'send_transfer' && journal.startsWith('operation:') &&
@@ -63,10 +64,11 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
             const seen = `seen-final-receipt:v1:${wallet.address}:${target.txId}`;
             if (await storage.getItem(seen)) continue;
             const receipt = await readSolidTransferReceipt(target.txId).catch(() => null);
-            if (!allowed() || !receipt || (await getRecordedTransfer(journal).catch(() => null))?.txId !== target.txId) continue;
+            if (!allowed() || !receipt || isApprovedOperationActive(wallet.address, target.purpose) ||
+                (await getRecordedTransfer(journal).catch(() => null))?.txId !== target.txId) continue;
             if ((target.purpose === 'direct_buy' || target.purpose === 'swap') && path.current === screenForPurpose[target.purpose]) continue;
             const outcome = getFinalReceiptOutcome(receipt, target);
-            if (outcome === 'pending') continue;
+            if (outcome === 'pending' || outcome === 'intermediate') continue;
             await storage.setItem(seen, outcome);
             if (!allowed()) {
               if (!isLocalDeletionInProgress()) await storage.removeItem(seen);
@@ -74,15 +76,15 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
             }
             clearWalletRuntimeCaches(wallet.address);
             triggerWalletDataRefresh();
-            const operation = t(operationLabels[target.purpose]);
-            if (outcome === 'failed') notice.showErrorNotice(t('{{operation}} failed on TRON.', { operation }), 4500);
-            else notice.showSuccessNotice(t('{{operation}} confirmed on TRON.', { operation }), 4500);
+            const operation = t(target.stage === 'approval' ? 'Operation: Token approval' : operationLabels[target.purpose]);
+            notice.showOperationResult(target.txId, outcome === 'failed' ? 'error' : 'success',
+              t(outcome === 'failed' ? '{{operation}} failed on TRON.' : '{{operation}} confirmed on TRON.', { operation }));
             return; // Give each result its own notice instead of replacing it immediately.
           }
           if (!all.some(journal => journal.startsWith(`rental:${wallet.address}:`))) continue;
           for (const purpose of operationPurposes) {
             if (!allowed() || isExecutingContract(wallet.address) || isRecordedTransferActive(`send:${wallet.address}`)) break;
-            if (path.current === screenForPurpose[purpose]) continue;
+            if (path.current === screenForPurpose[purpose] || isApprovedOperationActive(wallet.address, purpose)) continue;
             const quote = await getPendingEnergyRentalQuote(purpose, wallet.address).catch(() => null);
             if (!quote?.orderId || !await readRecordedRental(quote).catch(() => null)) continue;
             const seen = `seen-rental-outcome:v1:${wallet.address}:${quote.orderId}`;
@@ -90,15 +92,17 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
             const outcome = await verifyDeliveredRental(quote).then(
               () => 'delivered', error => error instanceof RentalDeliveryFailedError ? 'failed' : null,
             );
-            if (!allowed() || !outcome || isExecutingContract(wallet.address) ||
+            if (!allowed() || !outcome || isExecutingContract(wallet.address) || isApprovedOperationActive(wallet.address, purpose) ||
                 (await getPendingEnergyRentalQuote(purpose, wallet.address).catch(() => null))?.orderId !== quote.orderId) continue;
             await storage.setItem(seen, outcome);
             if (!allowed()) {
               if (!isLocalDeletionInProgress()) await storage.removeItem(seen);
               return;
             }
-            if (outcome === 'delivered') notice.showNeutralNotice(t('Rental delivered. Reopen the original operation to continue.'), 5000);
-            else notice.showErrorNotice(t('The paid rental could not be used. Check the original order.'), 5000);
+            if (outcome === 'failed') notice.showOperationResult(`rental:${quote.orderId}`, 'error',
+              t('The paid rental could not be used. Check the original order.'));
+            else notice.showNotice({ type: 'neutral', duration: 5000, persistOnRouteChange: true,
+              message: t('Rental delivered. Reopen the original operation to continue.') });
             return;
           }
         }

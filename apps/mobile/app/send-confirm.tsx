@@ -19,6 +19,7 @@ import { Image } from 'expo-image';
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
 import { detachSettledTransferRental, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError, verifyDeliveredRental } from '../src/services/energy-resale';
 import { archiveUnsentTransfer, readOperationLedger } from '../src/services/wallet/operation-ledger';
@@ -45,7 +46,7 @@ import {
   type SendAssetTransferEstimate,
 } from '../src/services/wallet/send';
 import { sendWithResources } from '../src/services/wallet/resource-transfer';
-import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
+import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
 import { acknowledgeRecordedTransfer, getRecordedTransfer, reconcilePreviousSend } from '../src/services/wallet/recorded-transfer';
 import { getActiveWallet } from '../src/services/wallet/storage';
 import {
@@ -128,6 +129,7 @@ export default function SendConfirmScreen() {
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'send' | 'rent'>('send');
   const burnWarningShownRef = useRef(false);
   const preserveNoticeOnExitRef = useRef(false);
+  const { runApproved, continueApproved } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
 
   useChromeLoading(loading || refreshing);
@@ -177,7 +179,7 @@ export default function SendConfirmScreen() {
         clearWalletRuntimeCaches(wallet.address);
         if (historyTxId || same) {
           if (outcome === 'confirmed')
-            confirmedNotice(t('{{operation}} confirmed on TRON.', { operation: t('Send') }), '/wallet');
+            confirmedNotice(pending.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet');
           return;
         }
       }
@@ -374,7 +376,9 @@ export default function SendConfirmScreen() {
     goBackOrReplace(router, { fallback: '/send' });
   }, [notice, router, sending, t]);
 
-  const performSend = useCallback(async () => {
+  const executeApprovedSend = useCallback(async ({ isBackground, sendToBackground }: {
+    isBackground: () => boolean; sendToBackground: () => boolean;
+  }) => {
     if (!estimate || sendLock.current || approvedFeeRef.current === null) return;
     sendLock.current = true;
     let completed = false;
@@ -410,45 +414,50 @@ export default function SendConfirmScreen() {
       setPasscodeOpen(false);
       setPasscodeDigits('');
       setPasscodeError('');
-      await rememberRecentRecipient({
-        name: contactName || estimate.recipientAddress,
-        address: estimate.recipientAddress,
-      });
-      const optimisticAmountFormatted = estimate.token.amount;
-      await prependWalletHistoryCacheItem(estimate.wallet.address, {
-        id: `${estimate.token.tokenId}:${result.txId}:SEND:${estimate.token.amountRaw}`,
-        txHash: result.txId,
-        type: 'OUT',
-        displayType: 'SEND',
-        amountRaw: estimate.token.amountRaw,
-        amountFormatted: optimisticAmountFormatted,
-        timestamp: Date.now(),
-        from: estimate.wallet.address,
-        to: estimate.recipientAddress,
-        counterpartyAddress: estimate.recipientAddress,
-        counterpartyLabel: contactName || estimate.recipientAddress,
-        isKnownContact: Boolean(contactName),
-        tronscanUrl: result.explorerUrl,
-        tokenId: estimate.token.tokenId,
-        tokenName: estimate.token.name,
-        tokenSymbol: estimate.token.symbol,
-        tokenLogo: estimate.token.logo || undefined,
-      });
-      await prependTokenHistoryCacheItem(estimate.wallet.address, estimate.token.tokenId, {
-        id: result.txId,
-        txHash: result.txId,
-        type: 'OUT',
-        displayType: 'SEND',
-        amountRaw: estimate.token.amountRaw,
-        amountFormatted: optimisticAmountFormatted,
-        timestamp: Date.now(),
-        from: estimate.wallet.address,
-        to: estimate.recipientAddress,
-        counterpartyAddress: estimate.recipientAddress,
-        counterpartyLabel: contactName || estimate.recipientAddress,
-        isKnownContact: Boolean(contactName),
-        tronscanUrl: result.explorerUrl,
-      });
+      try {
+        await rememberRecentRecipient({
+          name: contactName || estimate.recipientAddress,
+          address: estimate.recipientAddress,
+        });
+        const optimisticAmountFormatted = estimate.token.amount;
+        await prependWalletHistoryCacheItem(estimate.wallet.address, {
+          id: `${estimate.token.tokenId}:${result.txId}:SEND:${estimate.token.amountRaw}`,
+          txHash: result.txId,
+          type: 'OUT',
+          displayType: 'SEND',
+          amountRaw: estimate.token.amountRaw,
+          amountFormatted: optimisticAmountFormatted,
+          timestamp: Date.now(),
+          from: estimate.wallet.address,
+          to: estimate.recipientAddress,
+          counterpartyAddress: estimate.recipientAddress,
+          counterpartyLabel: contactName || estimate.recipientAddress,
+          isKnownContact: Boolean(contactName),
+          tronscanUrl: result.explorerUrl,
+          tokenId: estimate.token.tokenId,
+          tokenName: estimate.token.name,
+          tokenSymbol: estimate.token.symbol,
+          tokenLogo: estimate.token.logo || undefined,
+        });
+        await prependTokenHistoryCacheItem(estimate.wallet.address, estimate.token.tokenId, {
+          id: result.txId,
+          txHash: result.txId,
+          type: 'OUT',
+          displayType: 'SEND',
+          amountRaw: estimate.token.amountRaw,
+          amountFormatted: optimisticAmountFormatted,
+          timestamp: Date.now(),
+          from: estimate.wallet.address,
+          to: estimate.recipientAddress,
+          counterpartyAddress: estimate.recipientAddress,
+          counterpartyLabel: contactName || estimate.recipientAddress,
+          isKnownContact: Boolean(contactName),
+          tronscanUrl: result.explorerUrl,
+        });
+      } catch (cacheError) {
+        // A local history error is not a failure of an already confirmed transfer.
+        console.warn('[4TEEN] Confirmed transfer history refresh pending', cacheError);
+      }
       clearWalletRuntimeCaches(estimate.wallet.address);
       triggerWalletDataRefresh();
       try {
@@ -461,19 +470,14 @@ export default function SendConfirmScreen() {
       }
       completed = true;
       preserveNoticeOnExitRef.current = true;
-      confirmedNotice(
-        t('{{token}} sent. It will appear in history shortly.', {
-          token: estimate.token.symbol,
-        }),
-        '/wallet'
-      );
+      confirmedNotice(result.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', isBackground());
     } catch (error) {
       console.warn(error);
       if (error instanceof RentalDeliveryFailedError) {
         setPasscodeOpen(false);
         setPasscodeEntryOpen(false);
         setRentalFailure(error);
-        notice.showErrorNotice(error.message, 6000);
+        notice.showOperationResult(`rental:${error.orderId}`, 'error', t('The paid rental could not be used. Check the original order.'));
         return;
       }
       if (error instanceof RentalDeliveryPendingError) {
@@ -482,23 +486,26 @@ export default function SendConfirmScreen() {
       }
       if (error instanceof ConfirmationPendingError) {
         setPasscodeOpen(false);
-        preserveNoticeOnExitRef.current = true;
-        notice.showNoticeOnRoute('/wallet', { type: 'neutral',
-          message: t('Transfer submitted. Confirmation is pending; check history before sending again.'), duration: 5000 });
-        router.replace('/wallet');
+        // The app-wide receipt monitor will publish the confirmed or failed result.
+        sendToBackground();
         return;
       }
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Transaction broadcast failed.'),
-        3200
-      );
+      if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Send') }));
+      else notice.showNotice({ type: 'error', message: error instanceof Error ? t(error.message) : t('Transaction broadcast failed.'),
+        duration: 3200, persistOnRouteChange: true });
     } finally {
       sendLock.current = completed;
       setSending(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
-  }, [operationFee.approved, confirmedNotice, contactName, energyQuote, estimate, notice, router, t, triggerWalletDataRefresh]);
+  }, [operationFee.approved, confirmedNotice, contactName, energyQuote, estimate, notice, t, triggerWalletDataRefresh]);
+
+  const performSend = useCallback(async () => {
+    if (!estimate || sendLock.current || approvedFeeRef.current === null) return;
+    await runApproved(estimate.wallet.address, 'send_transfer', executeApprovedSend);
+  }, [estimate, executeApprovedSend, runApproved]);
 
   const handlePasscodeSubmit = useCallback(async () => {
     if ((sending || energyRenting) || passcodeDigits.length !== 6) return;
@@ -820,7 +827,11 @@ export default function SendConfirmScreen() {
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
                 onPress={() => {
-                  if (sending || energyRenting) { preserveNoticeOnExitRef.current = true; router.replace('/wallet'); }
+                  if (sending || energyRenting) {
+                    if (continueApproved()) return;
+                    preserveNoticeOnExitRef.current = true;
+                    router.replace('/wallet');
+                  }
                   else void handleReject();
                 }}
               >

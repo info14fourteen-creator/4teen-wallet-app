@@ -21,8 +21,9 @@ import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
-import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
+import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
 import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import { SendIcon } from '../src/ui/ui-icons';
@@ -111,6 +112,7 @@ export default function AmbassadorConfirmScreen() {
   const burnWarningShownRef = useRef(false);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const preserveNoticeOnExitRef = useRef(false);
+  const { runApproved, continueApproved } = useApprovedOperationReview('/ambassador-program', preserveNoticeOnExitRef);
 
   useChromeLoading(loading || refreshing);
 
@@ -320,7 +322,9 @@ export default function AmbassadorConfirmScreen() {
     }
   }, [energyQuote, energyRenting, load, notice, requestedSlug, review, t]);
 
-  const performRegistration = useCallback(async () => {
+  const executeRegistration = useCallback(async ({ isBackground, sendToBackground }: {
+    isBackground: () => boolean; sendToBackground: () => boolean;
+  }) => {
     if (!review || submitting) return;
 
     try {
@@ -339,24 +343,36 @@ export default function AmbassadorConfirmScreen() {
       setPasscodeError('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
-      confirmedNotice(t('Ambassador registered: {{slug}}', { slug: receipt.slug }), '/ambassador-program');
+      confirmedNotice(receipt.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador registration') }), '/ambassador-program', isBackground());
       await completeEnergyRental('ambassador_registration', review.wallet.address, receipt.txId).catch(console.warn);
     } catch (error) {
       console.warn(error);
-      if (error instanceof ConfirmationPendingError || error instanceof RentalDeliveryPendingError) {
+      if (error instanceof ConfirmationPendingError) {
+        sendToBackground();
+        return;
+      }
+      if (error instanceof RentalDeliveryPendingError) {
         notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
         return;
       }
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Ambassador registration failed.'),
-        3400
-      );
+      if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Ambassador registration') }));
+      else notice.showNotice({ type: 'error', message: error instanceof Error ? t(error.message) : t('Ambassador registration failed.'),
+        duration: 3400, persistOnRouteChange: true });
     } finally {
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
   }, [operationFee.approved, confirmedNotice, notice, requestedSlug, review, submitting, t, triggerWalletDataRefresh]);
+
+  const performRegistration = useCallback(async (mode: RegistrationApprovalMode = 'burn') => {
+    if (!review || submitting) return;
+    await runApproved(review.wallet.address, 'ambassador_registration', async context => {
+      if (mode === 'rent' && !await performRentEnergy()) return;
+      await executeRegistration(context);
+    });
+  }, [executeRegistration, performRentEnergy, review, runApproved, submitting]);
 
   const handlePasscodeSubmit = useCallback(async () => {
     if (submitting || energyRenting || passcodeDigits.length !== 6) return;
@@ -375,15 +391,7 @@ export default function AmbassadorConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (pendingApprovalMode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performRegistration();
-        }
-        return;
-      }
-
-      await performRegistration();
+      await performRegistration(pendingApprovalMode);
     } catch (error) {
       console.warn(error);
       setPasscodeError(t('Failed to verify passcode.'));
@@ -394,7 +402,6 @@ export default function AmbassadorConfirmScreen() {
     passcodeDigits,
     pendingApprovalMode,
     performRegistration,
-    performRentEnergy,
     submitting,
     t,
   ]);
@@ -467,19 +474,11 @@ export default function AmbassadorConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (mode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performRegistration();
-        }
-        return;
-      }
-
-      await performRegistration();
+      await performRegistration(mode);
     } catch (error) {
       console.warn(error);
     }
-  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performRegistration, performRentEnergy, t]);
+  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performRegistration, t]);
 
   const openApprovalAuth = useCallback((mode: RegistrationApprovalMode, preferPasscode = false) => {
     setPendingApprovalMode(mode);
@@ -618,7 +617,11 @@ export default function AmbassadorConfirmScreen() {
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
                 onPress={() => {
-                  if (submitting || energyRenting) { preserveNoticeOnExitRef.current = true; router.replace('/ambassador-program'); }
+                  if (submitting || energyRenting) {
+                    if (continueApproved()) return;
+                    preserveNoticeOnExitRef.current = true;
+                    router.replace('/ambassador-program');
+                  }
                   else void handleReject();
                 }}
               >

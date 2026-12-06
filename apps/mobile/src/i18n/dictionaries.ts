@@ -5,6 +5,7 @@ import { PROTOCOL_READONLY_SLICES } from './protocol-readonly-slices';
 import { IOS_EXCHANGE_INFO_SLICES } from './ios-exchange-info-slices';
 import { WALLET_DELETION_SLICES } from './wallet-deletion-slices';
 import { TRANSACTION_NOTES_SLICES } from './transaction-notes-slices';
+import { OPERATION_NOTICE_COPY } from './operation-notice-copy';
 import {
   PROTOCOL_SLICE_AR,
   PROTOCOL_SLICE_DE,
@@ -5096,4 +5097,12 @@ for (const [language, ceiling] of Object.entries(feeCeilings)) {
 
 for (const [language, copy] of Object.entries(CONFIRMATION_COPY)) {
   Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+for (const [language, copy] of Object.entries(OPERATION_NOTICE_COPY)) {
+  const code = language as AppLanguageCode;
+  dictionaries[code] ??= {};
+  for (const [key, value] of Object.entries(copy)) {
+    dictionaries[code]![key] = code === 'en' ? value.replace(/^Operation: /, '') : value;
+  }
 }

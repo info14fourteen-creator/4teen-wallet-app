@@ -7,7 +7,13 @@ export class ConfirmationPendingError extends Error {
 }
 
 export type TransactionReceipt = { id?: string; blockNumber?: number; fee?: number; result?: string; receipt?: { result?: string } };
-export class TransactionFailedError extends Error {}
+export class TransactionFailedError extends Error {
+  readonly txId: string;
+  constructor(txId: string, reason?: string) {
+    super(`Transaction failed: ${reason ?? 'FAILED'} (${txId})`);
+    this.txId = txId;
+  }
+}
 
 export function receiptOutcome(info: TransactionReceipt, txId: string, requireContractSuccess: boolean) {
   if (info.id !== txId || !Number.isSafeInteger(info.blockNumber)) return 'pending';
@@ -39,7 +45,7 @@ export async function pollTransactionReceipt(input: {
         }),
       ]);
       const outcome = receiptOutcome(info, input.txId, Boolean(input.requireContractSuccess));
-      if (outcome === 'failed') throw new TransactionFailedError(`Transaction failed: ${info.receipt?.result || info.result} (${input.txId})`);
+      if (outcome === 'failed') throw new TransactionFailedError(input.txId, info.receipt?.result || info.result);
       if (outcome === 'confirmed') return info;
     } catch (error) {
       if (error instanceof TransactionFailedError) throw error;

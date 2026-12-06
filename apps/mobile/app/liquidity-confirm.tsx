@@ -20,8 +20,9 @@ import { Image } from 'expo-image';
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
-import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
+import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
 import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
@@ -36,7 +37,6 @@ import { clearWalletRuntimeCaches, FOURTEEN_LOGO } from '../src/services/tron/ap
 import {
   executeLiquidityController,
   estimateLiquidityControllerExecution,
-  shortLiquidityTx,
   type LiquidityExecutionReview,
 } from '../src/services/liquidity-controller';
 import {
@@ -93,6 +93,7 @@ export default function LiquidityConfirmScreen() {
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'execute' | 'rent'>('execute');
   const preserveNoticeOnExitRef = useRef(false);
+  const { runApproved, continueApproved } = useApprovedOperationReview('/liquidity-controller', preserveNoticeOnExitRef);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const burnWarningShownRef = useRef(false);
 
@@ -277,7 +278,9 @@ export default function LiquidityConfirmScreen() {
     }
   }, [energyQuote, energyRenting, load, notice, review, t]);
 
-  const performLiquidityExecution = useCallback(async () => {
+  const executeLiquidityExecution = useCallback(async ({ isBackground, sendToBackground }: {
+    isBackground: () => boolean; sendToBackground: () => boolean;
+  }) => {
     if (!review || submitting) return;
 
     try {
@@ -295,23 +298,35 @@ export default function LiquidityConfirmScreen() {
       setPasscodeDigits('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
-      confirmedNotice(t('Liquidity trigger sent: {{tx}}', { tx: shortLiquidityTx(receipt.txId) }), '/liquidity-controller');
+      confirmedNotice(receipt.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Liquidity') }), '/liquidity-controller', isBackground());
     } catch (error) {
       console.warn(error);
-      if (error instanceof ConfirmationPendingError || error instanceof RentalDeliveryPendingError) {
+      if (error instanceof ConfirmationPendingError) {
+        sendToBackground();
+        return;
+      }
+      if (error instanceof RentalDeliveryPendingError) {
         notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
         return;
       }
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Liquidity execution failed.'),
-        3200
-      );
+      if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Liquidity') }));
+      else notice.showNotice({ type: 'error', message: error instanceof Error ? t(error.message) : t('Liquidity execution failed.'),
+        duration: 3200, persistOnRouteChange: true });
     } finally {
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
   }, [operationFee.approved, confirmedNotice, notice, review, submitting, triggerWalletDataRefresh, t]);
+
+  const performLiquidityExecution = useCallback(async (mode: 'execute' | 'rent' = 'execute') => {
+    if (!review || submitting) return;
+    await runApproved(review.wallet.address, 'liquidity_execute', async context => {
+      if (mode === 'rent' && !await performRentEnergy()) return;
+      await executeLiquidityExecution(context);
+    });
+  }, [executeLiquidityExecution, performRentEnergy, review, runApproved, submitting]);
 
   const handlePasscodeSubmit = useCallback(async () => {
     if (submitting || energyRenting || passcodeDigits.length !== 6) return;
@@ -330,15 +345,7 @@ export default function LiquidityConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (pendingApprovalMode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performLiquidityExecution();
-        }
-        return;
-      }
-
-      await performLiquidityExecution();
+      await performLiquidityExecution(pendingApprovalMode);
     } catch (error) {
       console.warn(error);
       setPasscodeError(t('Failed to verify passcode.'));
@@ -349,7 +356,6 @@ export default function LiquidityConfirmScreen() {
     passcodeDigits,
     pendingApprovalMode,
     performLiquidityExecution,
-    performRentEnergy,
     submitting,
     t,
   ]);
@@ -422,19 +428,11 @@ export default function LiquidityConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (mode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performLiquidityExecution();
-        }
-        return;
-      }
-
-      await performLiquidityExecution();
+      await performLiquidityExecution(mode);
     } catch (error) {
       console.warn(error);
     }
-  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performLiquidityExecution, performRentEnergy, t]);
+  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performLiquidityExecution, t]);
 
   const openApprovalAuth = useCallback((mode: 'execute' | 'rent', preferPasscode = false) => {
     setPendingApprovalMode(mode);
@@ -612,7 +610,11 @@ export default function LiquidityConfirmScreen() {
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
                 onPress={() => {
-                  if (submitting || energyRenting) { preserveNoticeOnExitRef.current = true; router.replace('/liquidity-controller'); }
+                  if (submitting || energyRenting) {
+                    if (continueApproved()) return;
+                    preserveNoticeOnExitRef.current = true;
+                    router.replace('/liquidity-controller');
+                  }
                   else void handleReject();
                 }}
               >

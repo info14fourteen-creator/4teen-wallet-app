@@ -58,7 +58,8 @@ import {
 } from '../../security/local-auth';
 import { useWalletSession } from '../../wallet/wallet-session';
 import { completeEnergyRental, RentalDeliveryPendingError } from '../../services/energy-resale';
-import { ConfirmationPendingError } from '../../services/wallet/confirmation-poll';
+import { ConfirmationPendingError, TransactionFailedError } from '../../services/wallet/confirmation-poll';
+import { getRecordedTransfer } from '../../services/wallet/recorded-transfer';
 import { SwapEnergyRequoteError } from '../../services/wallet/contract-operation';
 import { isSwapSubmissionActive, startSwapSubmission, SwapSubmissionPendingError } from '../../services/swap/submission';
 
@@ -163,7 +164,7 @@ export default function SwapConfirmScreen() {
   const approvalProcessing = !passcodeOpen && submitting;
   const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
-  const finishSwap = useCallback(async (wallet: string, token: string, txId: string, background = false) => {
+  const finishSwap = useCallback(async (wallet: string, txId: string, isBackground: () => boolean = () => false) => {
     try {
       await completeEnergyRental('swap', wallet, txId);
     } catch (error) {
@@ -172,10 +173,9 @@ export default function SwapConfirmScreen() {
     clearWalletRuntimeCaches(wallet);
     triggerWalletDataRefresh();
     preserveNoticeOnExitRef.current = true;
-    const message = t('Swap confirmed. {{token}} will appear in your wallet shortly.', { token });
-    if (background) notice.showSuccessNotice(message, 4500);
-    else confirmedNotice(message, '/wallet');
-  }, [confirmedNotice, notice, t, triggerWalletDataRefresh]);
+    const message = t('{{operation}} confirmed on TRON.', { operation: t('Operation: Swap') });
+    confirmedNotice(txId, message, '/wallet', isBackground());
+  }, [confirmedNotice, t, triggerWalletDataRefresh]);
 
   const load = useCallback(async () => {
     try {
@@ -195,7 +195,7 @@ export default function SwapConfirmScreen() {
         throw new Error(t('Previous operation requires reconciliation.'));
       const confirmed = await confirmRecordedSwap(draft);
       if (confirmed) {
-        await finishSwap(confirmed.wallet.address, draft.targetToken.symbol, confirmed.txId);
+        await finishSwap(confirmed.wallet.address, confirmed.txId);
         return;
       }
 
@@ -315,7 +315,10 @@ export default function SwapConfirmScreen() {
 
   const leaveToWallet = useCallback(() => {
     preserveNoticeOnExitRef.current = true;
-    if (focusedRef.current) router.replace('/wallet');
+    if (focusedRef.current) {
+      focusedRef.current = false;
+      router.replace('/wallet');
+    }
   }, [router]);
 
   const continueInBackground = useCallback(() => {
@@ -335,7 +338,7 @@ export default function SwapConfirmScreen() {
       return;
     }
     let needsRequote = false;
-    const job = startSwapSubmission(review.wallet.address, async ({ isBackground }) => {
+    const job = startSwapSubmission(review.wallet.address, async ({ isBackground, sendToBackground }) => {
       try {
       const result = await executeSwap({
         feeApproval: review.feeApproval,
@@ -349,17 +352,7 @@ export default function SwapConfirmScreen() {
         feeLimitSun: review.resources.swap?.recommendedFeeLimitSun,
         approvalFeeLimitSun: review.resources.approval?.recommendedFeeLimitSun,
         onProgress(progress) {
-          if (progress.step === 'rental-waiting') {
-            notice.showStickyNotice(t('Rental payment sent. Waiting for Energy and Bandwidth…'));
-          } else if (progress.step === 'rental-ready') {
-            notice.showNeutralNotice(t('Energy is live. Starting swap...'), 3500);
-          }
-          if (!isBackground() && focusedRef.current && (
-            progress.step === 'approval-submitted' ||
-            progress.step === 'swap-submitted'
-          )) {
-            notice.showNeutralNotice(progress.message, 2200);
-          }
+          if (!isBackground() && focusedRef.current) setApprovalStatusMessage(progress.message);
         },
       });
 
@@ -439,25 +432,38 @@ export default function SwapConfirmScreen() {
       } catch (error) {
         console.warn('[4TEEN] Swap history refresh pending', error);
       }
-      await finishSwap(review.wallet.address, review.outputToken.symbol, result.txid, isBackground());
+      await finishSwap(review.wallet.address, result.txid, isBackground);
       } catch (error) {
         if (error instanceof SwapEnergyRequoteError) {
           if (focusedRef.current && !isBackground()) needsRequote = true;
           else notice.showNeutralNotice(t('Swap resources changed. Review the updated fee. No rental payment was sent.'), 4500);
           return;
         }
-        if (error instanceof RentalDeliveryPendingError || error instanceof ConfirmationPendingError) {
+        if (error instanceof ConfirmationPendingError) {
+          sendToBackground();
+          // A token approval is not the swap; retain its resumable state.
+          notice.showNotice({ type: 'neutral', message: t('Confirmation is pending. Do not send another payment.'),
+            duration: 3000, persistOnRouteChange: true });
+          return;
+        }
+        if (error instanceof RentalDeliveryPendingError) {
           if (focusedRef.current && !isBackground()) setRentalPending(true);
           notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 4500);
           return;
         }
-        const message = error instanceof Error ? error.message : t('Swap failed.');
+        if (error instanceof TransactionFailedError) {
+          const approval = await getRecordedTransfer(`operation:${review.wallet.address}:swap:approval`).catch(() => null);
+          const operation = t(approval?.txId === error.txId ? 'Operation: Token approval' : 'Operation: Swap');
+          notice.showOperationResult(error.txId, 'error', t('{{operation}} failed on TRON.', { operation }));
+          sendToBackground();
+          return;
+        }
+        const message = error instanceof Error ? t(error.message) : t('Swap failed.');
         if (focusedRef.current && !isBackground()) {
           setReview(null);
           setErrorText(message);
-        } else {
-          notice.showErrorNotice(message, 4500);
         }
+        notice.showNotice({ type: 'error', message, duration: 4500, persistOnRouteChange: true });
       }
     }, leaveToWallet);
     if (!job) return;
@@ -469,11 +475,9 @@ export default function SwapConfirmScreen() {
       await job.done;
     } finally {
       submission.current = null;
-      if (focusedRef.current) {
-        setSubmitting(false);
-        setApprovalStatusTitle('');
-        setApprovalStatusMessage('');
-      }
+      setSubmitting(false);
+      setApprovalStatusTitle('');
+      setApprovalStatusMessage('');
     }
     // Rebuild only after the active submission lock is released. The new
     // review never retries the send or the rental payment.

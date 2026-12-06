@@ -36,7 +36,7 @@ import { getRecordedTransfer } from '../wallet/recorded-transfer';
 import { rentalFallbackLimit, type OperationFeeApproval } from '../wallet/operation-fee';
 import { readSimulatedEnergy } from '../wallet/tron-fee';
 import { firstUsableRoutes, highestIndicativeOutput } from './indicative-quote';
-import { ConfirmationPendingError, pollTransactionReceipt } from '../wallet/confirmation-poll';
+import { ConfirmationPendingError, pollTransactionReceipt, TransactionFailedError } from '../wallet/confirmation-poll';
 import { getSwapSubmissionErrorKey, isSwapSubmissionActive, SwapSubmissionPendingError } from './submission';
 
 const TRX_CONTRACT = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
@@ -1048,7 +1048,7 @@ export async function executeSwap(input: {
       });
       throw error;
     }
-    if (error instanceof ConfirmationPendingError || error instanceof RentalDeliveryPendingError ||
+    if (error instanceof ConfirmationPendingError || error instanceof TransactionFailedError || error instanceof RentalDeliveryPendingError ||
         error instanceof RentalDeliveryFailedError) throw error;
     throw new Error(extractErrorMessage(error));
   }

@@ -28,6 +28,7 @@ import {
   NAV_HEADER_TOP_PADDING,
   NAV_HEADER_DROP_OFFSET,
 } from '../ui/navigation.constants';
+import { createOperationNoticeQueue } from './operation-notice-queue';
 
 type NoticeType = 'neutral' | 'success' | 'error' | 'update';
 type NoticeDismissMode = 'auto' | 'sticky' | 'ack';
@@ -43,6 +44,7 @@ type NoticeOptions = {
   duration?: number;
   dismissMode?: NoticeDismissMode;
   actions?: NoticeAction[];
+  persistOnRouteChange?: boolean;
 };
 
 type InternalNotice = {
@@ -56,6 +58,7 @@ type InternalNotice = {
 
 type NoticeContextValue = {
   showNotice: (options: NoticeOptions) => void;
+  showOperationResult: (key: string, type: 'success' | 'error', message: string) => void;
   hideNotice: () => void;
   showSuccessNotice: (message: string, duration?: number) => void;
   showErrorNotice: (message: string, duration?: number) => void;
@@ -136,6 +139,9 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const animatedNoticeIdRef = useRef<number | null>(null);
   const recentNoticeKeysRef = useRef<Map<string, number>>(new Map());
   const routeNotice = useRef<{ pathname: string; options: NoticeOptions } | null>(null);
+  const persistOnRouteChange = useRef(false);
+  const operationQueue = useRef(createOperationNoticeQueue<NoticeOptions>());
+  const advanceResult = useRef<(key: string) => void>(() => {});
   const noticeRevision = useRef(0);
 
   const opacity = useRef(new Animated.Value(0)).current;
@@ -197,6 +203,8 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   }, [opacity, translateY]);
 
   const hideNotice = useCallback(() => {
+    persistOnRouteChange.current = false;
+    const resultKey = operationQueue.current.active;
     const revision = ++noticeRevision.current;
     clearHideTimer();
     stopBorderProgress();
@@ -207,10 +215,12 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
       setNotice(null);
       setBoxSize({ width: 0, height: 0 });
       setMessageLineCount(0);
+      if (resultKey) advanceResult.current(resultKey);
     });
   }, [animateOut, clearHideTimer, stopBorderProgress]);
 
-  const showNotice = useCallback((input: NoticeOptions) => {
+  const showNotice = useCallback((input: NoticeOptions, resultKey?: string) => {
+    if (operationQueue.current.active && !resultKey) return;
     const dedupeKey = buildNoticeDedupeKey(input);
     const now = Date.now();
 
@@ -222,10 +232,11 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
 
     const lastSeenAt = recentNoticeKeysRef.current.get(dedupeKey);
 
-    if (lastSeenAt && now - lastSeenAt < NOTICE_DEDUPE_WINDOW_MS) {
+    if (!resultKey && lastSeenAt && now - lastSeenAt < NOTICE_DEDUPE_WINDOW_MS) {
       return;
     }
     noticeRevision.current += 1;
+    persistOnRouteChange.current = input.persistOnRouteChange === true;
 
     clearHideTimer();
     stopBorderProgress();
@@ -242,7 +253,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
         current.message === prepared.message &&
         areActionsEquivalent(current.actions, prepared.actions);
 
-      if (currentIsEquivalent) {
+      if (currentIsEquivalent && !resultKey) {
         recentNoticeKeysRef.current.set(dedupeKey, now);
         return current;
       }
@@ -281,6 +292,15 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     });
   }, [clearHideTimer, opacity, stopBorderProgress, translateY]);
 
+  advanceResult.current = key => {
+    const next = operationQueue.current.finish(key);
+    if (next) showNotice(next.value, next.key);
+  };
+  const showOperationResult = useCallback((key: string, type: 'success' | 'error', message: string) => {
+    const item = operationQueue.current.enqueue(key, { type, message, duration: 4500, persistOnRouteChange: true });
+    if (item) showNotice(item.value, item.key);
+  }, [showNotice]);
+
   const showNoticeOnRoute = useCallback((pathname: string, options: NoticeOptions) => {
     routeNotice.current = { pathname, options };
   }, []);
@@ -289,7 +309,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     const queued = routeNotice.current;
     routeNotice.current = null;
     if (queued?.pathname === pathname) showNotice(queued.options);
-    else hideNotice();
+    else if (!persistOnRouteChange.current || pathname === '/unlock') hideNotice();
   }, [hideNotice, showNotice]);
 
   const borderPerimeter = useMemo(
@@ -370,6 +390,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<NoticeContextValue>(() => ({
     showNotice,
+    showOperationResult,
     hideNotice,
     showNoticeOnRoute,
     onRouteChange,
@@ -385,7 +406,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
       showNotice({ type, message, dismissMode: 'sticky' }),
     showAckNotice: (message, actions, type = 'neutral') =>
       showNotice({ type, message, dismissMode: 'ack', actions }),
-  }), [hideNotice, onRouteChange, showNotice, showNoticeOnRoute]);
+  }), [hideNotice, onRouteChange, showNotice, showNoticeOnRoute, showOperationResult]);
 
   const borderGlowColor =
     notice?.type === 'success'
