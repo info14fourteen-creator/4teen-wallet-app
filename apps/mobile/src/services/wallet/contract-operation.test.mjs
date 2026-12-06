@@ -41,7 +41,7 @@ function scenario() {
   const deps = {
     '../energy-resale': { getPendingEnergyRentalQuote: async () => state.pending,
       verifyDeliveredRental: async () => { if (!state.pending || state.deliveryFails) throw Error('Delivery pending'); },
-      rentEnergyForPurpose: async () => { if (!state.pending) state.buys++; state.pending = quote; if(state.deliveryFails) throw Error('Delivery pending'); } },
+      rentEnergyForPurpose: async ({ quote: activeQuote }) => { if (!state.pending) state.buys++; state.pending = activeQuote; if(state.deliveryFails) throw Error('Delivery pending'); } },
     './recorded-transfer': recorded, './operation-ledger': ledger, './operation-fee': fee, './confirmation-poll': confirmationPoll,
     '../swap/universal-route': { MAX_SWAP_BANDWIDTH: 4096,
       simulateSwapCall: async () => ({ result: { result: !state.constantFails }, energy_used: state.energy,
@@ -209,7 +209,7 @@ test('different operation cannot reuse a paid or pending intent', async () => {
   assert.equal(s.state.sends,1);
 });
 test('swap stages consume the same budget, not a fresh ceiling per call', async () => {
-  const s=scenario(); s.input.approval.quote=null; s.input.approval.maxFeeSun=5000;
+  const s=scenario(); s.input.approval.quote=null; s.input.approval.maxFeeSun=5000; s.input.approval.feeSun=5000;
   s.state.fee=2500;
   await s.executeContractOperation({...s.input,stage:'approval'});
   await assert.rejects(s.executeContractOperation({...s.input,stage:'swap'}),/budget/);
@@ -242,4 +242,51 @@ test('swap cannot buy a rental if paying it would leave too little TRX for call 
   s.state.balance = 1500;
   await assert.rejects(s.executeContractOperation({ ...s.input, stage: 'swap' }), /balance/);
   assert.equal(s.state.buys, 0);
+});
+
+for (const [purpose, selector] of [
+  ['direct_buy', 'buyTokens()'],
+  ['ambassador_registration', 'register(string)'],
+  ['ambassador_withdraw', 'withdraw()'],
+  ['liquidity_execute', 'execute()'],
+]) {
+  test(`${purpose}: wait for Energy and Bandwidth, then resume the same approved order`, async () => {
+    const s = scenario();
+    const approval = { ...s.input.approval, purpose, quote: { ...s.input.approval.quote, purpose } };
+    const input = { ...s.input, approval, identity: purpose, functionSelector: selector };
+    s.state.deliveryFails = true;
+    await assert.rejects(s.executeContractOperation(input), /Delivery pending/);
+    assert.equal(s.state.sends, 0);
+    s.state.deliveryFails = false;
+    s.state.deliveredBandwidth = 299;
+    await assert.rejects(s.restart().executeContractOperation(input), /Bandwidth/);
+    assert.equal(s.state.sends, 0);
+    s.state.deliveredBandwidth = 300;
+    await s.restart().executeContractOperation(input);
+    assert.equal(s.state.buys, 1);
+    assert.equal(s.state.sends, 1);
+  });
+}
+
+test('first-use Swap waits for both resources and does not pay a second time for the swap after approve', async () => {
+  const s = scenario();
+  const quote = { ...s.input.approval.quote, purpose: 'swap', energyQuantity: 2000 };
+  const approval = { ...s.input.approval, purpose: 'swap', quote, maxFeeSun: 15000 };
+  const common = { ...s.input, approval, identity: 'new-swap' };
+  s.state.deliveryFails = true;
+  await assert.rejects(s.executeContractOperation({ ...common, stage: 'approval' }), /Delivery pending/);
+  assert.equal(s.state.sends, 0);
+  s.state.deliveryFails = false;
+  await s.restart().executeContractOperation({ ...common, stage: 'approval' });
+  await s.restart().executeContractOperation({ ...common, stage: 'swap' });
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 2);
+});
+
+test('an increase above the approved network-burn estimate cannot sign or send a direct Buy', async () => {
+  const s = scenario();
+  const approval = { ...s.input.approval, quote: null, feeSun: 1000, paymentSun: 0 };
+  await assert.rejects(s.executeContractOperation({ ...s.input, approval }), /fee changed/);
+  assert.equal(s.state.buys, 0);
+  assert.equal(s.state.sends, 0);
 });
