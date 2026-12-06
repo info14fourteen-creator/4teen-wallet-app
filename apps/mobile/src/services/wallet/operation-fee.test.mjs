@@ -72,3 +72,19 @@ test('review compares rental with estimated network burn, never with the signing
   assert.deepEqual(JSON.parse(JSON.stringify(operationFeeReview(plan))), { rentalTotalSun: 4200000, burnEstimateSun: 6500000 });
   assert.deepEqual(JSON.parse(JSON.stringify(operationFeeReview({ ...plan, quote:null, feeSun:6500000 }))), { rentalTotalSun:null, burnEstimateSun:6500000 });
 });
+
+test('contract rent accounts for Bandwidth used by the rental payment', () => {
+  const { contractRentalDeficit } = load();
+  const available = { bandwidthFreeAvailable: 400, bandwidthStakedAvailable: 100 };
+  assert.deepEqual(JSON.parse(JSON.stringify(contractRentalDeficit({
+    energyShortfall: 1, bandwidthShortfall: 0, estimatedBandwidth: 300, available,
+  }))), { requiredEnergy: 1, requiredBandwidth: 200 });
+  assert.deepEqual(JSON.parse(JSON.stringify(contractRentalDeficit({
+    energyShortfall: 0, bandwidthShortfall: 0, estimatedBandwidth: 300, available,
+  }))), { requiredEnergy: 0, requiredBandwidth: 0 });
+  assert.deepEqual(JSON.parse(JSON.stringify(contractRentalDeficit({
+    energyShortfall: 0, bandwidthShortfall: 200, estimatedBandwidth: 300, available: {
+      bandwidthFreeAvailable: 100, bandwidthStakedAvailable: 100,
+    },
+  }))), { requiredEnergy: 0, requiredBandwidth: 200 });
+});
