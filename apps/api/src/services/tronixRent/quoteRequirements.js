@@ -9,4 +9,15 @@ function normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth) {
   };
 }
 
-module.exports = { normalizeTronixQuoteRequirements };
+function resolveWalletResourceRequirement(primary, alias, fallback) {
+  const raw = primary ?? alias;
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const number = Number(raw);
+  if ((typeof raw !== 'string' && typeof raw !== 'number') ||
+      !Number.isFinite(number) || number < 0 || !Number.isSafeInteger(Math.ceil(number))) {
+    throw Object.assign(new Error('Invalid wallet resource requirement'), { status: 400 });
+  }
+  return Math.ceil(number);
+}
+
+module.exports = { normalizeTronixQuoteRequirements, resolveWalletResourceRequirement };

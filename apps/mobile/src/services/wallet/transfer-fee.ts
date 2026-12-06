@@ -60,6 +60,24 @@ export function bandwidthRentalAfterPayment({ transferBytes, paymentBytes, free,
   return Math.max(free, staked) >= transferBytes ? 0 : Math.max(0, transferBytes - staked);
 }
 
+export const RENTAL_PAYMENT_BYTES = 350;
+
+export function contractRentalDeficit(input: {
+  energyShortfall: number; bandwidthShortfall: number; estimatedBandwidth: number;
+  available: { bandwidthFreeAvailable?: number; bandwidthStakedAvailable?: number };
+}) {
+  if (!input.energyShortfall && !input.bandwidthShortfall) return { requiredEnergy: 0, requiredBandwidth: 0 };
+  const free = input.available.bandwidthFreeAvailable ?? 0;
+  const staked = input.available.bandwidthStakedAvailable ?? 0;
+  const transfer = input.estimatedBandwidth;
+  if (!Number.isSafeInteger(transfer) || transfer < 0 || transfer > 4096 ||
+      ![free, staked].every(value => Number.isSafeInteger(value) && value >= 0)) {
+    throw new Error('Unable to verify transaction Bandwidth.');
+  }
+  const requiredBandwidth = bandwidthRentalAfterPayment({ transferBytes: transfer, paymentBytes: RENTAL_PAYMENT_BYTES, free, staked });
+  return { requiredEnergy: input.energyShortfall, requiredBandwidth };
+}
+
 export function calculateTransferFeeSun(
   transferBurnSun: number,
   quote: Pick<EnergyResaleQuote, 'amountSun'> & Partial<Pick<EnergyResaleQuote, 'amountTrx'>> | null,

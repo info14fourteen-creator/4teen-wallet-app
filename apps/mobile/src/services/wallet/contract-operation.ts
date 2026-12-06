@@ -129,7 +129,9 @@ export async function executeContractOperation(input: {
           throw new Error('Rented Bandwidth is not ready. The operation has not been sent.');
         }
         const expectedBurn = Math.max(0, energy - availableEnergy) * pricing.energySun + bandwidth.burnSun;
-        if (plan.maxExecutionBurnSun !== undefined && expectedBurn > plan.maxExecutionBurnSun) {
+        const approvedBurn = plan.maxExecutionBurnSun ?? (!plan.quote ? plan.feeSun : undefined);
+        const priorExecutionBurn = plan.quote ? 0 : Object.values(saved.stages).reduce((sum, s) => sum + s.feeSun, 0);
+        if (approvedBurn !== undefined && priorExecutionBurn + expectedBurn > approvedBurn) {
           throw new Error('Transaction fee changed. Refresh and confirm the new amount.');
         }
         const cash = saved.rentalReservedSun ? Number(await input.tronWeb.trx.getBalance(input.wallet)) : balance;

@@ -62,18 +62,18 @@ export function useOperationFee(input: {
         ? calculateRentalMaximumSun({ rentalSun: Number(quote.amountSun), paymentSun,
             stages: parts.map(part => part || {}) })
         : Math.max(burnSun, Math.ceil(fullBurn * 1.15));
-      const calculated = calculateOperationFee({ burnSun, maxFeeSun,
-        executionFloorSun,
-        rentalSun: quote ? Number(quote.amountSun) : undefined, paymentSun });
-      const residual = purpose === 'send_transfer' && calculated.rent && Number(quote?.energyQuantity ?? 0) === 0
+      const residual = purpose === 'send_transfer' && quote && Number(quote.energyQuantity ?? 0) === 0
         ? practicalTransferRental({
           energyShortfall: resources?.energyShortfall ?? 0, energyPriceSun: resources?.energyPriceSun ?? 0,
           estimatedBandwidth: resources?.estimatedBandwidth ?? 0, bandwidthShortfall: resources?.bandwidthShortfall ?? 0,
           bandwidthStakedAvailable: resources?.available?.bandwidthStakedAvailable ?? 0,
         }).uncoveredEnergySun : 0;
-      if (!cancelled) setPriced({ resources, quote, plan: { operationId: randomUUID(), wallet, purpose, feeSun: calculated.feeSun + residual,
-        maxFeeSun: calculated.maxFeeSun, paymentSun, quote: calculated.rent ? quote : null,
-        maxExecutionBurnSun: purpose === 'send_transfer' ? (calculated.rent ? residual : calculated.feeSun) : undefined } });
+      const calculated = calculateOperationFee({ burnSun, maxFeeSun, executionFloorSun, residualSun: residual,
+        rentalSun: quote ? Number(quote.amountSun) : undefined, paymentSun });
+      if (!cancelled) setPriced({ resources, quote, plan: { operationId: randomUUID(), wallet, purpose,
+        feeSun: calculated.feeSun + (calculated.rent ? residual : 0), burnEstimateSun: burnSun,
+        maxFeeSun: calculated.rent ? calculated.maxFeeSun : Math.max(burnSun, Math.ceil(fullBurn * 1.15)), paymentSun: calculated.rent ? paymentSun : 0, quote: calculated.rent ? quote : null,
+        maxExecutionBurnSun: !calculated.rent ? burnSun : purpose === 'send_transfer' ? residual : undefined } });
     })().catch(() => { if (!cancelled) setPriced(null); });
     return () => { cancelled = true; };
   }, [wallet, walletId, purpose, burnSun, quote, loading, resources, tokenId, recipient, amountRaw, input.freshTransferOnly]);

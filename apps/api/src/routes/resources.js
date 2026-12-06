@@ -4,6 +4,7 @@ const {
   confirmEnergyResalePayment,
   getEnergyResaleStatus,
   getEnergyResalePackage,
+  previewWalletRental,
   isValidTronAddress,
   normalizePurpose,
   normalizeWallet
@@ -97,6 +98,19 @@ function readSlug(req) {
   );
 }
 
+router.post('/rental/preview', async (req, res) => {
+  try {
+    const result = await previewWalletRental({
+      wallet: normalizeWallet(req.body?.wallet),
+      requiredEnergy: req.body?.requiredEnergy,
+      requiredBandwidth: req.body?.requiredBandwidth,
+    });
+    return res.json({ ok: true, result });
+  } catch (error) {
+    return res.status(error.status || 500).json({ ok: false, error: error.message });
+  }
+});
+
 router.post('/rental/quote', async (req, res) => {
   try {
     const purpose = normalizePurpose(req.body?.purpose);
@@ -118,8 +132,10 @@ router.post('/rental/quote', async (req, res) => {
 
     const packageConfig = await getEnergyResalePackage(purpose, {
       wallet,
-      requiredEnergy: req.body?.requiredEnergy || req.body?.energyShortfall,
-      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall
+      requiredEnergy: req.body?.requiredEnergy ?? req.body?.energyShortfall,
+      requiredBandwidth: req.body?.requiredBandwidth ?? req.body?.bandwidthShortfall,
+      previewQuoteId: purpose === 'swap' && /^q_[\da-f-]{36}$/i.test(req.body?.previewQuoteId || '')
+        ? req.body.previewQuoteId : undefined
     });
 
     return res.json({
@@ -166,8 +182,8 @@ router.post('/rental/confirm', async (req, res) => {
         req.body?.orderId ||
         req.body?.tronixOrderId ||
         req.body?.metadata?.rentalOrderId,
-      requiredEnergy: req.body?.requiredEnergy || req.body?.energyShortfall,
-      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall
+      requiredEnergy: req.body?.requiredEnergy ?? req.body?.energyShortfall,
+      requiredBandwidth: req.body?.requiredBandwidth ?? req.body?.bandwidthShortfall
     });
 
     if (result?.pending) {

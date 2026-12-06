@@ -16,12 +16,13 @@ test('displayed rental fee includes payment bandwidth while maximum is a total c
   assert.deepEqual(JSON.parse(JSON.stringify(calculateOperationFee({ burnSun: 12000000, rentalSun: 4000000, paymentSun: 300000 }))),
     { feeSun: 4300000, maxFeeSun: 12000000, rent: true });
 });
-test('unavailable rental falls back while a live quote remains preferred even if dearer', () => {
+test('direct network execution is chosen when it costs no more than the rental', () => {
   const { calculateOperationFee } = load();
   assert.equal(calculateOperationFee({ burnSun: 12000000 }).rent, false);
   const preferred = calculateOperationFee({ burnSun: 12000000, rentalSun: 13000000, paymentSun: 0 });
-  assert.equal(preferred.rent, true);
-  assert.equal(preferred.feeSun, 13000000);
+  assert.equal(preferred.rent, false);
+  assert.equal(preferred.feeSun, 12000000);
+  assert.equal(calculateOperationFee({ burnSun: 12000000, rentalSun: 11900000, paymentSun: 100000 }).rent, false);
 });
 test('invalid amounts cannot become an approvable zero fee', () => {
   const { calculateOperationFee } = load();
@@ -63,4 +64,31 @@ test('display preserves every SUN of the approved ceiling', () => {
   const { formatOperationSun } = load();
   assert.equal(formatOperationSun(12000123), '12.000123');
   assert.equal(formatOperationSun(4000000), '4');
+});
+
+test('review compares rental with estimated network burn, never with the signing safety limit', () => {
+  const { operationFeeReview } = load();
+  const plan = { quote: { amountSun: '3900000' }, feeSun: 4200000, burnEstimateSun: 6500000, maxFeeSun: 22780000 };
+  assert.deepEqual(JSON.parse(JSON.stringify(operationFeeReview(plan))), { rentalTotalSun: 4200000, burnEstimateSun: 6500000 });
+  assert.deepEqual(JSON.parse(JSON.stringify(operationFeeReview({ ...plan, quote:null, feeSun:6500000 }))), { rentalTotalSun:null, burnEstimateSun:6500000 });
+});
+
+test('contract rent accounts for Bandwidth used by the rental payment', () => {
+  const module = { exports: {} };
+  vm.runInNewContext(ts.transpileModule(readFileSync(new URL('./transfer-fee.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, { module, exports: module.exports });
+  const { contractRentalDeficit } = module.exports;
+  const available = { bandwidthFreeAvailable: 400, bandwidthStakedAvailable: 100 };
+  assert.deepEqual(JSON.parse(JSON.stringify(contractRentalDeficit({
+    energyShortfall: 1, bandwidthShortfall: 0, estimatedBandwidth: 300, available,
+  }))), { requiredEnergy: 1, requiredBandwidth: 200 });
+  assert.deepEqual(JSON.parse(JSON.stringify(contractRentalDeficit({
+    energyShortfall: 0, bandwidthShortfall: 0, estimatedBandwidth: 300, available,
+  }))), { requiredEnergy: 0, requiredBandwidth: 0 });
+  assert.deepEqual(JSON.parse(JSON.stringify(contractRentalDeficit({
+    energyShortfall: 0, bandwidthShortfall: 200, estimatedBandwidth: 300, available: {
+      bandwidthFreeAvailable: 100, bandwidthStakedAvailable: 100,
+    },
+  }))), { requiredEnergy: 0, requiredBandwidth: 200 });
 });

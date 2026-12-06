@@ -1,6 +1,7 @@
 import { formatOperationSun } from '../src/services/wallet/operation-fee';
 import { OperationFeeDetails } from '../src/ui/operation-fee-details';
 import { useOperationFee } from '../src/services/wallet/use-operation-fee';
+import { contractRentalDeficit } from '../src/services/wallet/transfer-fee';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -342,9 +343,7 @@ function AndroidBuyConfirmScreen() {
     getEnergyResaleQuote({
       purpose: 'direct_buy',
       wallet: review.wallet.address,
-      requiredEnergy: review.resources.energyShortfall,
-      requiredBandwidth:
-        review.resources.bandwidthShortfall,
+      ...contractRentalDeficit(review.resources),
     }).then((quote) => {
       if (!cancelled) setEnergyQuote(quote);
     }).finally(() => {

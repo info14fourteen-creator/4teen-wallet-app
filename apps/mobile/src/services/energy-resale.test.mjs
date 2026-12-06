@@ -22,7 +22,7 @@ const quote = { purpose: 'send_transfer', mode: 'tronix', wallet: 'wallet', orde
   energyQuantity: 60000, bandwidthQuantity: 300 };
 function harness() {
   const values = new Map();
-  const state = { broadcasts: 0, finalBroadcasts: 0, delivered: false, failure: null, ready: true, bandwidth: 300, confirms: [], statusReads: 0, deliverAt: 0 };
+  const state = { broadcasts: 0, finalBroadcasts: 0, delivered: false, failure: null, confirmationUnavailableUntilRead: 0, ready: true, bandwidth: 300, confirms: [], statusReads: 0, deliverAt: 0 };
   const storage = {
     getItem: async key => values.get(key) ?? null,
     setItem: async (key, value) => { values.set(key, value); },
@@ -64,7 +64,7 @@ function harness() {
           return { ok: true, json: async () => ({ ok: true, result: {
             orderId: 'order-1', receiverAddress: 'wallet', paymentAddress: 'broker',
             paymentAmountSun: '2000000', paymentTxHash: state.foreignPayment ? 'd'.repeat(64)
-              : state.paused && state.broadcasts ? 'a'.repeat(64) : state.confirms.at(-1)?.paymentTxId,
+              : state.paused && state.broadcasts ? 'a'.repeat(64) : state.statusReads >= state.confirmationUnavailableUntilRead ? state.confirms.at(-1)?.paymentTxId : undefined,
             paymentStatus: state.paymentStatus ?? (state.failure === 'confirm' ? 'unpaid' : 'confirmed'),
             fulfillmentStatus: state.ready ? 'completed' : state.paused ? 'partial' : 'pending',
             fulfillmentPaused: state.paused === true, energyAmount: 60000, bandwidthAmount: state.bandwidth,
@@ -221,4 +221,15 @@ test('full transfer workflow survives delivery timeout and final broadcast respo
   assert.equal(result.txId, 'b'.repeat(64));
   assert.equal(h.state.broadcasts, 1);
   assert.equal(h.state.finalBroadcasts, 1);
+});
+
+test('newly broadcast payments retry registration during the first few status checks', async () => {
+  const h = harness();
+  h.state.confirmationUnavailableUntilRead = 3;
+  h.state.ready = false;
+  h.state.deliverAt = 4;
+  await h.restart().rentEnergyForPurpose(h.input);
+  assert.equal(h.state.broadcasts, 1);
+  assert.ok(h.state.confirms.length >= 2);
+  assert.ok(h.state.confirms.every(p => p.rentalOrderId === 'order-1' && p.paymentTxId === 'a'.repeat(64)));
 });

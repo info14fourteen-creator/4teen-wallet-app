@@ -204,7 +204,8 @@ async function createEnergyQuote({
   energyAmount,
   bandwidthAmount,
   durationSeconds,
-  walletPrefunded
+  walletPrefunded,
+  walletAutoRoute
 }, policy) {
   return requestJson('/v1/energy/quote', {
     method: 'POST',
@@ -213,7 +214,8 @@ async function createEnergyQuote({
       energyAmount,
       bandwidthAmount,
       durationSeconds,
-      ...(walletPrefunded === true ? { walletPrefunded: true } : {})
+      ...(walletPrefunded === true ? { walletPrefunded: true } : {}),
+      ...(walletAutoRoute === true ? { walletAutoRoute: true } : {})
     })
   }, policy);
 }
