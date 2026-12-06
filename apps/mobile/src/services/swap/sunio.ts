@@ -28,7 +28,7 @@ import { translateNow } from '../../i18n';
 import { SUNIO_UNIVERSAL_ROUTER_ADDRESS as ROUTER } from './disclosure';
 import { buildUniversalCall, chooseNetRoute, MAX_SWAP_BANDWIDTH, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, simulateSwapCall, simulationSucceeded, validateRoute } from './universal-route';
 import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
-import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, releaseAbsentRentalIntent, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental } from '../energy-resale';
+import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental, verifySwapRentalCanBeClosed } from '../energy-resale';
 import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
 import type { FourteenSwapDraft } from './draft';
 import { executeContractOperation } from '../wallet/contract-operation';
@@ -688,7 +688,8 @@ function estimateStage(result: Awaited<ReturnType<typeof simulateSwapCall>>, opt
 }
 
 export class SavedSwapRentalError extends Error {
-  constructor(readonly walletId: string, readonly orderId: string, readonly operationId: string, readonly canResume: boolean) {
+  constructor(readonly walletId: string, readonly orderId: string, readonly operationId: string,
+      readonly canResume: boolean, readonly rentalExpired = false) {
     super('Previous swap has a paid rental.');
   }
 }
@@ -718,13 +719,31 @@ export async function buildSwapReview(input: {
         !await readRecordedRental(existing.approval.quote)) {
       throw new Error(translateNow('Previous operation requires reconciliation.'));
     }
+    const finalTxId = existing.stages.swap?.txId ?? (await getRecordedTransfer(`operation:${owner}:swap:swap`))?.txId;
+    if (finalTxId) throw new ConfirmationPendingError(finalTxId);
+    const savedRentalError = (canResume: boolean, expired = false) =>
+      new SavedSwapRentalError(wallet.id, existing.approval.quote!.orderId!, existing.approval.operationId!, canResume, expired);
     const matchesIntent = (identity: string) => matchesPaidSwapIntent(identity, {
       wallet: owner, source: source.address, targetTokenId: target.tokenId, amount: amountIn, slippage: input.slippage,
     });
     if (!matchesIntent(existing.identity) && existing.approval.operationId) {
-      throw new SavedSwapRentalError(wallet.id, existing.approval.quote.orderId!, existing.approval.operationId, true);
+      try {
+        await verifyDeliveredRental(existing.approval.quote);
+      } catch (error) {
+        if (error instanceof RentalDeliveryFailedError && error.status === 'expired') {
+          throw savedRentalError(false, true);
+        }
+      }
+      throw savedRentalError(true);
     }
-    await reconcilePaidRental(existing.approval.quote);
+    try {
+      await reconcilePaidRental(existing.approval.quote);
+    } catch (error) {
+      if (error instanceof RentalDeliveryFailedError && error.status === 'expired' && existing.approval.operationId) {
+        throw savedRentalError(false, true);
+      }
+      throw error;
+    }
     if (!existing.stages.approval) {
       await reconcileRecordedContract(owner, 'swap', hash => readSwapReceipt(hash), { stage: 'approval', matchesIntent });
     }
@@ -1061,9 +1080,9 @@ export async function restoreSavedSwapDraft(input: SavedSwapRentalError): Promis
 
 export async function closeDeliveredSwapRental(input: SavedSwapRentalError) {
   const { wallet, quote } = await readSavedRental(input);
-  if (isExecutingContract(wallet.address)) throw new Error(translateNow('Previous operation requires reconciliation.'));
+  if (isExecutingContract(wallet.address) || isSwapSubmissionActive(wallet.address)) throw new Error(translateNow('Previous operation requires reconciliation.'));
   // This is only a read-back of the already paid order; no sign, refund or payment.
-  await verifyDeliveredRental(quote);
+  await verifySwapRentalCanBeClosed(quote);
   await reconcileRecordedContract(wallet.address, 'swap', readSwapReceipt, { stage: 'approval' });
   if (!await archiveUnsentSwap(wallet.address, input.operationId, input.orderId,
       () => detachDeliveredSwapRental(wallet.address, input.orderId))) {

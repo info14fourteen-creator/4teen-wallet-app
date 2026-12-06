@@ -617,7 +617,9 @@ export default function SwapConfirmScreen() {
 
           {savedRental ? (
             <View style={styles.noticeCard}>
-              <Text style={styles.noticeCardText}>{t(savedRental.canResume
+              <Text style={styles.noticeCardText}>{t(savedRental.rentalExpired
+                ? 'The paid rental expired before the swap was sent. You can close this swap without paying again.'
+                : savedRental.canResume
                 ? 'The previous swap has a paid rental. Resume it without paying again, or close it if it was not sent.'
                 : 'The saved rental no longer covers this swap. No new payment was sent.')}</Text>
               {savedRental.canResume ? (

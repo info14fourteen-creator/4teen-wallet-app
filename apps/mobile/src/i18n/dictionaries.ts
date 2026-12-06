@@ -1803,6 +1803,9 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Ambassador registration': 'Регистрация амбассадора',
     'Ambassador withdrawal': 'Вывод наград амбассадора',
     'Continue in background': 'Продолжить в фоне',
+    'The paid rental has expired. Do not pay again.': 'Оплаченная аренда истекла. Не оплачивайте её повторно.',
+    'The paid rental expired before the swap was sent. You can close this swap without paying again.':
+      'Аренда истекла до отправки обмена. Этот обмен можно закрыть без новой оплаты.',
     'Maximum extra network fee after rental': 'Максимальная доплата сети после аренды',
     'Rental delivered. Reopen the original operation to continue.': 'Ресурсы доставлены. Откройте исходную операцию, чтобы продолжить.',
     'BUY sent. Waiting for network confirmation.': 'Покупка отправлена. Ждём подтверждения сети.',
