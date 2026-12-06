@@ -45,6 +45,17 @@ export function operationFeeReview(plan: OperationFeeApproval) {
   };
 }
 
+export function operationFeeRows(plan?: OperationFeeApproval | null, nativeFeeSun?: number | null) {
+  const { rentalTotalSun, burnEstimateSun } = plan ? operationFeeReview(plan) : {
+    rentalTotalSun: null, burnEstimateSun: nativeFeeSun ?? null,
+  };
+  return [
+    ...(rentalTotalSun === null ? [] : [{ title: 'Resource rental', fee: rentalTotalSun }]),
+    ...(plan?.rentalFallbackSun ? [{ title: 'Maximum extra network fee after rental', fee: plan.rentalFallbackSun }] : []),
+    ...(burnEstimateSun === null ? [] : [{ title: plan?.quote ? 'Without rental' : 'Estimated network fee', fee: burnEstimateSun }]),
+  ];
+}
+
 export function calculateRentalExecutionFloor(input: {
   stages: { estimatedEnergy?: number; energyPriceSun?: number; bandwidthPriceSun?: number }[];
   rentedEnergy: number;

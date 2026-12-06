@@ -73,6 +73,17 @@ test('review compares rental with estimated network burn, never with the signing
   assert.deepEqual(JSON.parse(JSON.stringify(operationFeeReview({ ...plan, quote:null, feeSun:6500000 }))), { rentalTotalSun:null, burnEstimateSun:6500000 });
 });
 
+test('fee rows label the no-rental alternative rather than adding it to the rental total', () => {
+  const { operationFeeRows } = load();
+  const plan = { quote: { amountSun: '5756106' }, feeSun: 5756106, burnEstimateSun: 13373500, maxFeeSun: 22000000 };
+  const plain = value => JSON.parse(JSON.stringify(value));
+  assert.equal(typeof operationFeeRows, 'function');
+  assert.deepEqual(plain(operationFeeRows(plan)), [
+    { title: 'Resource rental', fee: 5756106 }, { title: 'Without rental', fee: 13373500 },
+  ]);
+  assert.deepEqual(plain(operationFeeRows(null, 268000)), [{ title: 'Estimated network fee', fee: 268000 }]);
+});
+
 test('contract rent accounts for Bandwidth used by the rental payment', () => {
   const module = { exports: {} };
   vm.runInNewContext(ts.transpileModule(readFileSync(new URL('./transfer-fee.ts', import.meta.url), 'utf8'), {

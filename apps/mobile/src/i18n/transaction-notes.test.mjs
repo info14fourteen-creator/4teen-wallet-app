@@ -39,6 +39,14 @@ function loadModule(url) {
 
 const { dictionaries } = loadModule(new URL('./dictionaries.ts', import.meta.url));
 const { translateNow, getLanguageOptions } = loadModule(new URL('./index.tsx', import.meta.url));
+test('the alternative fee label is local in every app language', () => {
+  for (const { code } of getLanguageOptions()) {
+    const label = translateNow('Without rental', undefined, code);
+    assert.ok(label.trim(), code);
+    if (code !== 'en') assert.notEqual(label, 'Without rental', code);
+  }
+  assert.equal(translateNow('Without rental', undefined, 'ru'), 'Без аренды');
+});
 test('operation success, failure, and pending notices are localized in every app language', () => {
   const keys = ['{{operation}} confirmed on TRON.', '{{operation}} failed on TRON.',
     'Confirmation is pending. Do not send another payment.', 'Continue in background',

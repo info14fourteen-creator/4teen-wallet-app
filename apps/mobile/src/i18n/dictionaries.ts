@@ -5106,3 +5106,13 @@ for (const [language, copy] of Object.entries(OPERATION_NOTICE_COPY)) {
     dictionaries[code]![key] = code === 'en' ? value.replace(/^Operation: /, '') : value;
   }
 }
+
+const withoutRental: Record<AppLanguageCode, string> = {
+  en: 'Without rental', ru: 'Без аренды', uz: 'Ijarasiz', tr: 'Kiralama olmadan',
+  de: 'Ohne Miete', fr: 'Sans location', es: 'Sin alquiler', it: 'Senza noleggio',
+  pt: 'Sem aluguel', nl: 'Zonder huur', pl: 'Bez wynajmu', ar: 'بدون استئجار',
+  hi: 'किराये के बिना', ja: 'レンタルなし', 'zh-CN': '不租用资源', ko: '임대 없이',
+};
+for (const [language, copy] of Object.entries(withoutRental)) {
+  (dictionaries[language as AppLanguageCode] ??= {})['Without rental'] = copy;
+}
