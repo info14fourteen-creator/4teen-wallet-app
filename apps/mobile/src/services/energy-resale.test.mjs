@@ -53,6 +53,7 @@ function harness() {
       '../i18n': { translateNow: text => text },
       './tron/api': { TRX_TOKEN_ID: 'trx' },
       './wallet/recorded-transfer': recorded,
+      './wallet/transfer-fee': load('./wallet/transfer-fee.ts', {}),
       './wallet/send': sender,
     }, {
       fetch: async (url, options) => {
@@ -64,7 +65,8 @@ function harness() {
             orderId: 'order-1', receiverAddress: 'wallet', paymentAddress: 'broker',
             paymentAmountSun: '2000000', paymentTxHash: state.foreignPayment ? 'd'.repeat(64) : state.confirms.at(-1)?.paymentTxId,
             paymentStatus: state.failure === 'confirm' ? 'unpaid' : 'confirmed',
-            fulfillmentStatus: state.ready ? 'completed' : 'pending', energyAmount: 60000, bandwidthAmount: state.bandwidth,
+            fulfillmentStatus: state.ready ? 'completed' : state.paused ? 'partial' : 'pending',
+            fulfillmentPaused: state.paused === true, energyAmount: 60000, bandwidthAmount: state.bandwidth,
           } }) };
         }
         if (url.includes('/confirm')) {
@@ -104,13 +106,29 @@ test('HTTP 202 with ok:true waits for actual delivery of both resources', async 
   await h.restart().rentEnergyForPurpose(h.input);
   assert.equal(h.state.broadcasts, 1);
 });
+
+test('a new order cannot reuse an unresolved payment; a paused old order can be detached without another broadcast', async () => {
+  const h = harness();
+  h.state.ready = false;
+  await assert.rejects(h.restart().rentEnergyForPurpose(h.input));
+  const client = h.restart();
+  await assert.rejects(client.rentEnergyForPurpose({ ...h.input, quote: { ...quote, orderId: 'new-order' } }));
+  await assert.rejects(client.detachSettledTransferRental('wallet', 'order-1', quote));
+  h.state.paused = true;
+  await client.detachSettledTransferRental('wallet', 'order-1', quote);
+  assert.equal(await client.getPendingEnergyRentalQuote('send_transfer', 'wallet'), null);
+  assert.equal((await client.readRecordedRental(quote))?.txId, 'a'.repeat(64));
+  assert.equal(h.state.broadcasts, 1, 'the original simulated payment is the only broadcast');
+  assert.equal(h.state.finalBroadcasts, 0);
+});
 for (const failure of ['confirm']) {
-  test(`${failure} failure and new quote after restart reuse the paid order`, async () => {
+  test(`${failure} failure resumes the same paid order and rejects a different quote`, async () => {
     const h = harness();
     h.state.failure = failure;
     await assert.rejects(h.restart().rentEnergyForPurpose(h.input));
     h.state.failure = null;
-    await h.restart().rentEnergyForPurpose({ ...h.input, quote: { ...quote, orderId: 'new-order', amountTrx: '5' } });
+    await assert.rejects(h.restart().rentEnergyForPurpose({ ...h.input, quote: { ...quote, orderId: 'new-order', amountTrx: '5' } }));
+    await h.restart().rentEnergyForPurpose(h.input);
     assert.equal(h.state.broadcasts, 1);
     assert.equal(h.state.confirms.at(-1).rentalOrderId, 'order-1');
     assert.equal(h.state.confirms.at(-1).paymentTxId, 'a'.repeat(64));

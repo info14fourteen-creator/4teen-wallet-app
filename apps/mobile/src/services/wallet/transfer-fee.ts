@@ -1,5 +1,39 @@
 import type { EnergyResaleQuote } from '../energy-resale';
 
+export function readSavedTransferIntent(identity: string) {
+  try {
+    const value = JSON.parse(identity);
+    if (!Array.isArray(value) || value[0] !== 'send' ||
+        typeof value[1] !== 'string' || !value[1] || typeof value[2] !== 'string' || !value[2] ||
+        typeof value[3] !== 'string' || !/^\d+$/.test(value[3]) || BigInt(value[3]) <= 0n) return null;
+    return { tokenId: value[1] as string, recipient: value[2] as string, amountRaw: value[3] as string };
+  } catch { return null; }
+}
+
+export function matchesSavedTransferIntent(identity: string, intent: NonNullable<ReturnType<typeof readSavedTransferIntent>>) {
+  const saved = readSavedTransferIntent(identity);
+  return !!saved && saved.tokenId === intent.tokenId && saved.recipient === intent.recipient &&
+    BigInt(saved.amountRaw) === BigInt(intent.amountRaw);
+}
+
+export function canDetachTransferRental(
+  quote: Pick<EnergyResaleQuote, 'orderId' | 'wallet' | 'paymentAddress' | 'amountSun'>,
+  order: { orderId?: unknown; receiverAddress?: unknown; paymentAddress?: unknown;
+    paymentAmountSun?: unknown; paymentTxHash?: unknown; paymentStatus?: unknown;
+    fulfillmentStatus?: unknown; fulfillmentPaused?: unknown },
+  recordedHash: string | null,
+) {
+  if (!quote.orderId || order.orderId !== quote.orderId || order.receiverAddress !== quote.wallet ||
+      order.paymentAddress !== quote.paymentAddress || String(order.paymentAmountSun) !== quote.amountSun) return false;
+  if (!recordedHash) {
+    return !order.paymentTxHash && ['expired', 'cancelled'].includes(String(order.paymentStatus));
+  }
+  if (!/^[a-f0-9]{64}$/i.test(recordedHash) || order.paymentTxHash !== recordedHash) return false;
+  if (order.paymentStatus === 'refunded') return true;
+  return order.paymentStatus === 'confirmed' &&
+    (order.fulfillmentStatus === 'completed' || order.fulfillmentPaused === true);
+}
+
 export function practicalTransferRental(input: {
   energyShortfall: number; energyPriceSun: number; estimatedBandwidth: number;
   bandwidthShortfall: number; bandwidthStakedAvailable: number;

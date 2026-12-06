@@ -54,6 +54,23 @@ test('a reserved rental or confirmed stage cannot be discarded as empty', async 
   assert.equal(await h.api.clearUnstartedOperationLedger('wallet', 'send_transfer', false), false);
 });
 
+test('a detached transfer retains the old payment journal but releases only its own operation', async () => {
+  const h = harness();
+  const quote = { orderId: 'old-paid-order' };
+  const ledger = { ...h.ledger, approval: { ...h.ledger.approval, quote }, rentalReservedSun: 5034791 };
+  const paymentKey = 'recorded-transfer:v1:rental:wallet:old-paid-order';
+  h.values.set(paymentKey, JSON.stringify({ txId: 'a'.repeat(64) }));
+  h.values.set(h.key, JSON.stringify(ledger));
+  assert.equal(await h.api.archiveUnsentTransfer('wallet', 'different-order', async () => assert.fail()), false);
+  assert.equal(await h.api.archiveUnsentTransfer('wallet', 'old-paid-order', async previous => {
+    assert.equal(previous.orderId, 'old-paid-order');
+  }), true);
+  assert.equal(await h.api.readOperationLedger('wallet', 'send_transfer'), null);
+  assert.equal(await h.api.isSupersededOperation(ledger.approval), true);
+  assert.ok(h.values.has(paymentKey));
+  assert.ok(h.values.has('operation-closed:v1:wallet:send_transfer:old-id'));
+});
+
 test('BUY reconciles the original contract hash without authorizing another transaction', async () => {
   const h = harness();
   const hash = 'a'.repeat(64);

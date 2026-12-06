@@ -4,6 +4,7 @@ import { TRX_TOKEN_ID } from './tron/api';
 import AsyncStorage from '../privacy/async-storage';
 import { sendAssetTransfer } from './wallet/send';
 import { getRecordedTransfer, runRecordedTransfer } from './wallet/recorded-transfer';
+import { canDetachTransferRental } from './wallet/transfer-fee';
 
 const API_BASE_URL = FOURTEEN_API_BASE_URL.replace(/\/+$/, '');
 
@@ -121,9 +122,12 @@ export async function detachSettledTransferRental(wallet: string, orderId: strin
   if (pending && pending.orderId !== orderId) throw new Error('Stored rental requires reconciliation');
   const recorded = pending ?? expectedQuote;
   if (!recorded) throw new Error('Stored rental requires reconciliation');
-  if (await readRecordedRental(recorded)) {
-    await verifyDeliveredRental(recorded);
-  } else if (!recorded.expiresAt || !(Date.parse(recorded.expiresAt) <= Date.now())) {
+  const payment = await readRecordedRental(recorded);
+  const response = await fetchWithRentalTimeout(`https://tronix.rent/v1/energy/orders/${encodeURIComponent(orderId)}`, {})
+    .catch(() => { throw new RentalDeliveryPendingError(orderId); });
+  const payload = response.ok ? await readJson(response) : null;
+  if (payload?.ok !== true || !payload.result ||
+      !canDetachTransferRental(recorded, payload.result, payment?.txId ?? null)) {
     throw new RentalDeliveryPendingError(orderId);
   }
   if ((await getPendingEnergyRentalQuote('send_transfer', wallet))?.orderId === orderId) {
@@ -536,6 +540,9 @@ export function rentEnergyForPurpose(input: RentalInput) {
 
 async function rentEnergyOnce(input: RentalInput) {
   const saved = await getPendingEnergyRentalQuote(input.purpose, input.wallet);
+  if (saved && saved.orderId !== input.quote.orderId) {
+    throw new RentalDeliveryPendingError(saved.orderId!);
+  }
   const quote = saved || input.quote;
   if (quote.mode !== 'tronix' || !quote.orderId || quote.wallet !== input.wallet || quote.purpose !== input.purpose) {
     throw new Error('A valid TronixRent order is required before payment');

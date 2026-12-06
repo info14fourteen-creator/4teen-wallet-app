@@ -6,7 +6,7 @@ import { TRX_TOKEN_ID } from '../tron/api';
 import { calculateOperationFee, calculateRentalExecutionFloor, calculateRentalMaximumSun, type OperationFeeApproval } from './operation-fee';
 import { clearUnstartedOperationLedger, readOperationLedger } from './operation-ledger';
 import { getPendingEnergyRentalQuote } from '../energy-resale';
-import { calculateTransferFeeSun, practicalTransferRental } from './transfer-fee';
+import { calculateTransferFeeSun, matchesSavedTransferIntent, practicalTransferRental, readSavedTransferIntent } from './transfer-fee';
 
 type ResourceCost = { estimatedEnergy?: number; energyPriceSun?: number; bandwidthPriceSun?: number;
   energyShortfall?: number; bandwidthShortfall?: number; estimatedBandwidth?: number;
@@ -15,21 +15,32 @@ type ResourceCost = { estimatedEnergy?: number; energyPriceSun?: number; bandwid
 
 export function useOperationFee(input: {
   wallet?: string; walletId?: string; purpose: EnergyResalePurpose; burnSun?: number;
+  transferIntent?: ReturnType<typeof readSavedTransferIntent>;
+  freshTransferOnly?: boolean;
   quote: EnergyResaleQuote | null; loading: boolean;
   resources?: ResourceCost & { approval?: ResourceCost | null; swap?: ResourceCost | null };
 }) {
-  const { wallet, walletId, purpose, burnSun, quote, loading, resources } = input;
-  const [plan, setPlan] = useState<OperationFeeApproval | null>(null);
+  const { wallet, walletId, purpose, burnSun, quote, loading, resources, transferIntent } = input;
+  const tokenId = transferIntent?.tokenId, recipient = transferIntent?.recipient, amountRaw = transferIntent?.amountRaw;
+  const [priced, setPriced] = useState<{ plan: OperationFeeApproval; resources: typeof resources; quote: typeof quote } | null>(null);
+  const plan = !loading && priced?.resources === resources && priced?.quote === quote ? priced.plan : null;
   const approved = useRef<OperationFeeApproval | null>(null);
   useEffect(() => {
     let cancelled = false;
-    setPlan(null);
+    setPriced(null);
     if (!wallet || loading || burnSun === undefined) return;
     void (async () => {
       const pendingRental = await getPendingEnergyRentalQuote(purpose, wallet);
       await clearUnstartedOperationLedger(wallet, purpose, Boolean(pendingRental));
       const existing = await readOperationLedger(wallet, purpose);
-      if (existing) { if (!cancelled) setPlan(existing.approval); return; }
+      if (existing) {
+        if (purpose !== 'send_transfer' || (tokenId && recipient && amountRaw &&
+            matchesSavedTransferIntent(existing.identity, { tokenId, recipient, amountRaw }) &&
+            existing.approval.quote?.orderId === quote?.orderId && !input.freshTransferOnly)) {
+          if (!cancelled) setPriced({ plan: existing.approval, resources, quote });
+          return;
+        }
+      }
       let paymentSun = 0;
       if (quote) {
         const payment = await estimateAssetTransfer({ tokenId: TRX_TOKEN_ID, toAddress: quote.paymentAddress, amount: quote.amountTrx,
@@ -60,12 +71,12 @@ export function useOperationFee(input: {
           estimatedBandwidth: resources?.estimatedBandwidth ?? 0, bandwidthShortfall: resources?.bandwidthShortfall ?? 0,
           bandwidthStakedAvailable: resources?.available?.bandwidthStakedAvailable ?? 0,
         }).uncoveredEnergySun : 0;
-      if (!cancelled) setPlan({ operationId: randomUUID(), wallet, purpose, feeSun: calculated.feeSun + residual,
+      if (!cancelled) setPriced({ resources, quote, plan: { operationId: randomUUID(), wallet, purpose, feeSun: calculated.feeSun + residual,
         maxFeeSun: calculated.maxFeeSun, paymentSun, quote: calculated.rent ? quote : null,
-        maxExecutionBurnSun: purpose === 'send_transfer' ? (calculated.rent ? residual : calculated.feeSun) : undefined });
-    })().catch(() => { if (!cancelled) setPlan(null); });
+        maxExecutionBurnSun: purpose === 'send_transfer' ? (calculated.rent ? residual : calculated.feeSun) : undefined } });
+    })().catch(() => { if (!cancelled) setPriced(null); });
     return () => { cancelled = true; };
-  }, [wallet, walletId, purpose, burnSun, quote, loading, resources]);
+  }, [wallet, walletId, purpose, burnSun, quote, loading, resources, tokenId, recipient, amountRaw, input.freshTransferOnly]);
   return { plan, approved, capture: () => {
     if (!plan) throw new Error('Transaction fee is unavailable.');
     approved.current = plan;

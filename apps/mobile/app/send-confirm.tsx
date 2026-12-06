@@ -20,8 +20,8 @@ import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
 import { detachSettledTransferRental, RentalDeliveryPendingError } from '../src/services/energy-resale';
-import { archiveUnsentTransfer } from '../src/services/wallet/operation-ledger';
-import { practicalTransferRental } from '../src/services/wallet/transfer-fee';
+import { archiveUnsentTransfer, readOperationLedger } from '../src/services/wallet/operation-ledger';
+import { practicalTransferRental, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import { useNavigationInsets } from '../src/ui/navigation';
@@ -102,10 +102,15 @@ export default function SendConfirmScreen() {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
+  const [pendingTransfer, setPendingTransfer] = useState<{ recipient?: string } | null>(null);
+  const [pricedEstimate, setPricedEstimate] = useState<SendAssetTransferEstimate | null>(null);
+  const feeIsCurrent = estimate !== null && pricedEstimate === estimate;
   const operationFee = useOperationFee({ wallet: estimate && !estimate.token.isNative ? estimate.wallet.address : undefined,
     walletId: estimate?.wallet.id,
+    transferIntent: estimate ? { tokenId: estimate.token.tokenId, recipient: estimate.recipientAddress, amountRaw: estimate.token.amountRaw } : null,
     purpose: 'send_transfer', burnSun: estimate?.resources.estimatedBurnSun, resources: estimate?.resources,
-    quote: energyQuote, loading: energyQuoteLoading });
+    quote: feeIsCurrent ? energyQuote : null, loading: energyQuoteLoading || !feeIsCurrent || !!pendingTransfer,
+    freshTransferOnly: true });
   const [transactionFeeSun, setTransactionFeeSun] = useState<number | null>(null);
   const energyRenting = sending;
   const sendLock = useRef(false);
@@ -123,6 +128,8 @@ export default function SendConfirmScreen() {
     try {
       setLoading(true);
       setErrorText('');
+      setEstimate(null);
+      setPricedEstimate(null);
 
       if (!tokenId || !address || !amount) {
         throw new Error(
@@ -227,9 +234,9 @@ export default function SendConfirmScreen() {
     setChromeHidden(passcodeOpen);
   }, [passcodeOpen, setChromeHidden]);
 
-  const isApproveDisabled = sending || !estimate || energyQuoteLoading || transactionFeeSun === null ||
+  const isApproveDisabled = sending || loading || !feeIsCurrent || !estimate || !!pendingTransfer || energyQuoteLoading || transactionFeeSun === null ||
     (!estimate.token.isNative && !operationFee.plan);
-  const feeText = estimate?.token.isNative
+  const feeText = pendingTransfer ? '—' : !feeIsCurrent ? t('Calculating...') : estimate?.token.isNative
     ? (transactionFeeSun === null ? t('Calculating...') : `${formatTrxFromSunAmount(transactionFeeSun)} TRX`)
     : operationFee.plan
       ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
@@ -243,6 +250,7 @@ export default function SendConfirmScreen() {
     if (!estimate || estimate.wallet.kind === 'watch-only') {
       setEnergyQuote(null);
       setEnergyQuoteLoading(false);
+      setPendingTransfer(null);
       return;
     }
 
@@ -250,39 +258,60 @@ export default function SendConfirmScreen() {
       setEnergyQuote(null);
       setEnergyQuoteLoading(false);
       setTransactionFeeSun(estimate.resources.estimatedBurnSun);
+      setPendingTransfer(null);
+      setPricedEstimate(estimate);
       return;
     }
 
     setEnergyQuoteLoading(true);
+    setEnergyQuote(null);
+    setPendingTransfer(null);
     setTransactionFeeSun(null);
     const { wallet, resources } = estimate;
     const needed = practicalTransferRental({
       ...resources, bandwidthStakedAvailable: resources.available.bandwidthStakedAvailable ?? 0,
     });
-    getPendingEnergyRentalQuote('send_transfer', wallet.address).then(async pending => {
-      if (pending) {
+    void (async () => {
+      const pending = await getPendingEnergyRentalQuote('send_transfer', wallet.address);
+      const ledger = await readOperationLedger(wallet.address, 'send_transfer');
+      const prior = pending ?? ledger?.approval.quote;
+      if (prior?.orderId && (pending || ledger?.rentalReservedSun)) {
         try {
-          const closed = await archiveUnsentTransfer(wallet.address,
-            quote => detachSettledTransferRental(wallet.address, quote.orderId!, quote));
-          if (!closed) return pending;
+          const closed = ledger ? await archiveUnsentTransfer(wallet.address, prior.orderId,
+            quote => detachSettledTransferRental(wallet.address, quote.orderId!, quote))
+            : (await detachSettledTransferRental(wallet.address, prior.orderId, prior), true);
+          if (!closed) return showUnresolved();
         } catch (error) {
-          if (error instanceof RentalDeliveryPendingError) return pending;
-          throw error;
+          if (!(error instanceof RentalDeliveryPendingError)) throw error;
+          return showUnresolved();
         }
       }
+      if (ledger && (Object.keys(ledger.stages).length > 0 ||
+          await getRecordedTransfer(`operation:${wallet.address}:send_transfer:execute`))) return showUnresolved();
+      const quote = await quoteForCurrentTransfer();
+      if (!cancelled) {
+        setEnergyQuote(quote);
+        setTransactionFeeSun(resources.estimatedBurnSun);
+        setPricedEstimate(estimate);
+      }
+
+      function showUnresolved() {
+        const original = ledger ? readSavedTransferIntent(ledger.identity) : null;
+        if (!cancelled) setPendingTransfer({ recipient: original?.recipient });
+      }
+    })().catch(() => {
+      if (!cancelled) { setEnergyQuote(null); setErrorText(t('Unable to calculate transaction fee. Please try again.')); }
+    }).finally(() => {
+      if (!cancelled) setEnergyQuoteLoading(false);
+    });
+    async function quoteForCurrentTransfer() {
       if (!needed.energy && !needed.bandwidth) return null;
       const quote = await getEnergyResaleQuote({ purpose: 'send_transfer', wallet: wallet.address,
         requiredEnergy: needed.energy, requiredBandwidth: needed.bandwidth });
       return quote?.mode === 'tronix' && quote.energyQuantity >= needed.energy &&
         Number(quote.bandwidthQuantity ?? 0) >= needed.bandwidth &&
         (needed.energy > 0 || quote.energyQuantity === 0) ? quote : null;
-    }).then(quote => {
-      if (!cancelled) { setEnergyQuote(quote); setTransactionFeeSun(resources.estimatedBurnSun); }
-    }).catch(() => {
-      if (!cancelled) { setEnergyQuote(null); setErrorText(t('Unable to calculate transaction fee. Please try again.')); }
-    }).finally(() => {
-      if (!cancelled) setEnergyQuoteLoading(false);
-    });
+    }
 
     return () => {
       cancelled = true;
@@ -523,10 +552,15 @@ export default function SendConfirmScreen() {
 
   const handleApprove = useCallback(async () => {
     if (isApproveDisabled) return;
+    const expiresAt = operationFee.plan?.quote?.expiresAt;
+    if (expiresAt && Date.parse(expiresAt) <= Date.now()) {
+      void load();
+      return;
+    }
     operationFee.approved.current = operationFee.plan;
     approvedFeeRef.current = estimate?.token.isNative ? transactionFeeSun : operationFee.plan?.maxFeeSun ?? null;
     openApprovalAuth(operationFee.plan?.quote ? 'rent' : 'send');
-  }, [isApproveDisabled, openApprovalAuth, transactionFeeSun, operationFee.plan, operationFee.approved, estimate]);
+  }, [isApproveDisabled, load, openApprovalAuth, transactionFeeSun, operationFee.plan, operationFee.approved, estimate]);
 
   const handleRefresh = useCallback(async () => {
     if (sending) return;
@@ -625,7 +659,17 @@ export default function SendConfirmScreen() {
                 </View>
               </View>
 
-              <TouchableOpacity
+              {pendingTransfer ? (
+                <View style={styles.detailCard}>
+                  <View style={styles.detailRow}>
+                    <Text style={styles.detailLabel}>{t('A previous transfer needs confirmation. No new payment was sent.')}</Text>
+                  </View>
+                  {pendingTransfer.recipient ? <Text style={styles.detailLabel}>{pendingTransfer.recipient}</Text> : null}
+                  <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} onPress={() => void handleRefresh()}>
+                    <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>
+                  </TouchableOpacity>
+                </View>
+              ) : <TouchableOpacity
                 activeOpacity={0.9}
                 style={[
                   styles.primaryButton,
@@ -646,7 +690,7 @@ export default function SendConfirmScreen() {
                     {t('APPROVE & SEND')}
                   </Text>
                 )}
-              </TouchableOpacity>
+              </TouchableOpacity>}
 
               <View style={styles.sectionBlock}>
                 <Text style={styles.sectionEyebrow}>{t('TRANSFER REVIEW')}</Text>
@@ -667,8 +711,8 @@ export default function SendConfirmScreen() {
                       {feeText}
                     </Text>
                   </View>
-                  <OperationFeeDetails plan={operationFee.plan} nativeFeeSun={estimate.token.isNative ? transactionFeeSun : null} rowStyle={styles.detailRow}
-                    labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />
+                  {feeIsCurrent && !pendingTransfer && <OperationFeeDetails plan={operationFee.plan} nativeFeeSun={estimate.token.isNative ? transactionFeeSun : null} rowStyle={styles.detailRow}
+                    labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />}
 
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>{t('TRX Available')}</Text>

@@ -40,3 +40,28 @@ test('one missing Energy unit never triggers the 64,000-unit package', () => {
   assert.equal(practicalTransferRental({ ...input, energyShortfall: 20_000 }).energy, 20_000);
   assert.equal(practicalTransferRental({ ...input, bandwidthShortfall: 0 }).bandwidth, 0);
 });
+
+test('a prior paid transfer is not a quote for a different recipient', () => {
+  const { matchesSavedTransferIntent } = load();
+  const current = { tokenId: 'usdt', recipient: 'recipient-A', amountRaw: '5000000' };
+  assert.equal(matchesSavedTransferIntent('["send","usdt","recipient-A","5000000"]', current), true);
+  assert.equal(matchesSavedTransferIntent('["send","usdt","recipient-B","5000000"]', current), false);
+  assert.equal(matchesSavedTransferIntent('["send","usdt","recipient-A","1000000"]', current), false);
+  assert.equal(matchesSavedTransferIntent('bad journal', current), false);
+  assert.equal(matchesSavedTransferIntent('["send","usdt","recipient-A","5000000"]', { ...current, amountRaw: '5880000' }), false);
+});
+
+test('a partial rental is releasable only when the broker explicitly stopped it and verifies the exact payment', () => {
+  const { canDetachTransferRental } = load();
+  const hash = 'a'.repeat(64);
+  const order = { orderId: 'prior-order', receiverAddress: 'wallet', paymentAddress: 'operator',
+    paymentAmountSun: '4766791', paymentTxHash: hash, paymentStatus: 'confirmed', fulfillmentStatus: 'partial' };
+  const quote = { orderId: 'prior-order', wallet: 'wallet', paymentAddress: 'operator', amountSun: '4766791' };
+  assert.equal(canDetachTransferRental(quote, order, hash), false);
+  assert.equal(canDetachTransferRental(quote, { ...order, fulfillmentPaused: true }, hash), true);
+  assert.equal(canDetachTransferRental(quote, { ...order, fulfillmentPaused: true, paymentTxHash: 'b'.repeat(64) }, hash), false);
+  assert.equal(canDetachTransferRental(quote, { ...order, fulfillmentPaused: true, receiverAddress: 'other' }, hash), false);
+  assert.equal(canDetachTransferRental(quote, { ...order, fulfillmentPaused: true }, null), false);
+  assert.equal(canDetachTransferRental(quote, { ...order, paymentTxHash: null, paymentStatus: 'expired', fulfillmentStatus: 'created' }, null), true);
+  assert.equal(canDetachTransferRental(quote, { ...order, paymentTxHash: null, paymentStatus: 'unpaid' }, null), false);
+});

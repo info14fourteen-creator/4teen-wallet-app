@@ -173,18 +173,18 @@ export async function archiveUnsentSwap(wallet: string, operationId: string, ord
   });
 }
 
-export async function archiveUnsentTransfer(wallet: string, onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
+export async function archiveUnsentTransfer(wallet: string, orderId: string, onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
   return serialize(wallet, 'send_transfer', async () => {
     if (isExecutingContract(wallet)) return false;
     setExecutingContract(wallet, true);
     try {
       const ledger = await readOperationLedger(wallet, 'send_transfer');
-      if (!ledger?.approval.quote?.orderId || !ledger.approval.operationId ||
+      if (!ledger?.approval.quote || ledger.approval.quote.orderId !== orderId || !ledger.approval.operationId ||
           Object.keys(ledger.stages).length || await getRecordedTransfer(`operation:${wallet}:send_transfer:execute`) ||
           await getRecordedTransfer(`send:${wallet}`)) return false;
-      await onClose(ledger.approval.quote);
       await storage.setItem(`operation-closed:v1:${wallet}:send_transfer:${ledger.approval.operationId}`, JSON.stringify(ledger));
       await storage.setItem(supersededKey(ledger.approval), ledger.intentId ?? ledger.approval.operationId);
+      await onClose(ledger.approval.quote);
       await storage.removeItem(key(wallet, 'send_transfer'));
       return true;
     } finally {

@@ -1820,6 +1820,7 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'The original wallet is no longer available.': 'Исходный кошелёк больше недоступен.',
     'The paid rental could not be used. Check the original order.': 'Не удалось использовать оплаченную аренду. Проверьте исходный заказ.',
     'Check status': 'Проверить статус',
+    'A previous transfer needs confirmation. No new payment was sent.': 'Статус предыдущего перевода ещё проверяется. Новый платёж не отправлен.',
     'Disable {{label}}': 'Отключить {{label}}',
     'EXECUTE': 'ИСПОЛНИТЬ',
     'EXECUTION REVIEW': 'ОБЗОР ИСПОЛНЕНИЯ',
