@@ -10,13 +10,13 @@ function isUsableQuote(quote, request, minimumDuration, now) {
     && Date.parse(quote.expiresAt) > now;
 }
 
-async function createWalletRentalOrder(request, { quote, createOrder, autoRoute = false }) {
+async function selectWalletRentalQuote(request, { quote, autoRoute = false }) {
   if (autoRoute) {
     const selected = await quote({ ...request, walletAutoRoute: true });
     if (!isUsableQuote(selected, request, WALLET_RENTAL_TERMS[0], Date.now())) {
       throw Object.assign(new Error('TronixRent has no current quote covering both resource requirements'), { status: 503 });
     }
-    return { quote: selected, order: await createOrder(selected.quoteId) };
+    return selected;
   }
   const results = await Promise.allSettled(WALLET_RENTAL_TERMS.map(async (durationSeconds) => ({
     durationSeconds,
@@ -35,8 +35,13 @@ async function createWalletRentalOrder(request, { quote, createOrder, autoRoute 
     throw Object.assign(new Error('TronixRent has no current 10-minute or 1-hour quote for the requested resources'), { status: 503 });
   }
 
-  // Open one order only. A timeout creating it cannot authorize a second order.
-  return { quote: winner, order: await createOrder(winner.quoteId) };
+  return winner;
 }
 
-module.exports = { createWalletRentalOrder };
+async function createWalletRentalOrder(request, dependencies) {
+  const winner = await selectWalletRentalQuote(request, dependencies);
+  // Open one order only. A timeout creating it cannot authorize a second order.
+  return { quote: winner, order: await dependencies.createOrder(winner.quoteId) };
+}
+
+module.exports = { createWalletRentalOrder, selectWalletRentalQuote };
