@@ -203,7 +203,8 @@ async function createEnergyQuote({
   receiverAddress,
   energyAmount,
   bandwidthAmount,
-  durationSeconds
+  durationSeconds,
+  walletPrefunded
 }, policy) {
   return requestJson('/v1/energy/quote', {
     method: 'POST',
@@ -211,13 +212,15 @@ async function createEnergyQuote({
       receiverAddress,
       energyAmount,
       bandwidthAmount,
-      durationSeconds
+      durationSeconds,
+      ...(walletPrefunded === true ? { walletPrefunded: true } : {})
     })
   }, policy);
 }
 
 function createRealtimeEnergyQuote(request) {
-  return createEnergyQuote(request, { timeoutMs: 7_000, retryRateLimit: false });
+  return createEnergyQuote({ ...request, walletPrefunded: env.TRONIX_RENT_PREFUNDED_WALLET === 'true' },
+    { timeoutMs: 7_000, retryRateLimit: false });
 }
 
 async function createEnergyOrder(quoteId, policy) {
