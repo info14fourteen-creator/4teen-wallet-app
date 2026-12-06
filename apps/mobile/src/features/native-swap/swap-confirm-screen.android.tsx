@@ -430,8 +430,9 @@ export default function SwapConfirmScreen() {
         if (focusedRef.current && !isBackground()) {
           setReview(null);
           setErrorText(message);
+        } else {
+          notice.showErrorNotice(message, 4500);
         }
-        notice.showErrorNotice(message, 4500);
       }
     }, leaveToWallet);
     if (!job) return;
@@ -650,6 +651,10 @@ export default function SwapConfirmScreen() {
           ) : errorText || !review ? (
             <View style={styles.errorWrap}>
               <Text style={styles.errorText}>{errorText || t('Unable to build swap review.')}</Text>
+              <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton}
+                disabled={loading || refreshing || submitting} onPress={() => void handleRefresh()}>
+                <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>
+              </TouchableOpacity>
             </View>
           ) : (
             <>

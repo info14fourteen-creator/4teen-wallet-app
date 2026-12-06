@@ -37,7 +37,7 @@ import { rentalFallbackLimit, type OperationFeeApproval } from '../wallet/operat
 import { readSimulatedEnergy } from '../wallet/tron-fee';
 import { firstUsableRoutes, highestIndicativeOutput } from './indicative-quote';
 import { ConfirmationPendingError, pollTransactionReceipt } from '../wallet/confirmation-poll';
-import { isSwapSubmissionActive, SwapSubmissionPendingError } from './submission';
+import { getSwapSubmissionErrorKey, isSwapSubmissionActive, SwapSubmissionPendingError } from './submission';
 
 const TRX_CONTRACT = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
 const USDT_LOGO = 'https://s2.coinmarketcap.com/static/img/coins/64x64/825.png';
@@ -468,38 +468,8 @@ function extractErrorMessage(error: unknown, fallback = translateNow('Swap faile
     .filter(Boolean);
 
   const text = candidates[0] || fallback;
-  const lower = text.toLowerCase();
-
-  if (
-    lower.includes('user denied') ||
-    lower.includes('user rejected') ||
-    lower.includes('cancelled') ||
-    lower.includes('canceled')
-  ) {
-    return translateNow('Transaction was cancelled in the wallet.');
-  }
-
-  if (lower.includes('out of energy') || lower.includes('not enough energy')) {
-    return translateNow('Not enough TRX energy for this transaction. Top up TRX and try again.');
-  }
-
-  if (lower.includes('bandwidth')) {
-    return translateNow('Not enough bandwidth for this transaction. Try again after wallet resources recover.');
-  }
-
-  if (lower.includes('allowance') || lower.includes('approve')) {
-    return translateNow('Token approval failed. Please try again.');
-  }
-
-  if (lower.includes('owner_address') || lower.includes('tronweb is not available')) {
-    return translateNow('Wallet connection is not ready. Please reconnect and try again.');
-  }
-
-  if (lower.includes('insufficient output amount') || lower.includes('amountoutmin')) {
-    return translateNow('Price moved before confirmation. Try again or increase slippage slightly.');
-  }
-
-  return text;
+  const key = getSwapSubmissionErrorKey(text);
+  return key ? translateNow(key) : text;
 }
 
 function mapApiRouteToRoute(data: Record<string, unknown>, source: SwapTokenMeta, target: SwapTokenMeta, amountRaw: string): SunioRoute {
@@ -1040,7 +1010,8 @@ export async function executeSwap(input: {
       approvalTxid,
     };
   } catch (error) {
-    if (error instanceof ConfirmationPendingError || error instanceof RentalDeliveryPendingError) throw error;
+    if (error instanceof ConfirmationPendingError || error instanceof RentalDeliveryPendingError ||
+        error instanceof RentalDeliveryFailedError) throw error;
     throw new Error(extractErrorMessage(error));
   }
 }

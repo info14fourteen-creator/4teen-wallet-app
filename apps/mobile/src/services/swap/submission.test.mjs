@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const wallet = 'wallet-one';
+test('fees and changed allowance are not reported as an on-chain token approval failure', async () => {
+  const { getSwapSubmissionErrorKey } = await import('./submission.ts');
+  assert.equal(getSwapSubmissionErrorKey('Transaction fee expired. Refresh before approval.'), null);
+  assert.equal(getSwapSubmissionErrorKey('Insufficient balance for the approved transaction budget.'), null);
+  assert.equal(getSwapSubmissionErrorKey('Token allowance changed. Review the swap again.'), null);
+  assert.equal(getSwapSubmissionErrorKey('Unable to read Permit2 authorization.'), null);
+  assert.equal(getSwapSubmissionErrorKey('approve transaction failed'), 'Token approval failed. Please try again.');
+  assert.equal(getSwapSubmissionErrorKey('Transaction bandwidth exceeds the approved budget.'),
+    'Not enough bandwidth for this transaction. Try again after wallet resources recover.');
+});
+
 async function loadSubmission() {
   const path = new URL('./submission.ts', import.meta.url);
   try {
