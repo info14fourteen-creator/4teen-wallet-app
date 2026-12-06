@@ -151,6 +151,15 @@ test('a small Energy shortfall proceeds only within the separately approved fall
   assert.equal(s.state.sends, 1);
 });
 
+test('the Swap tolerance does not replace an existing approved residual fee for other operations', async () => {
+  const s = scenario();
+  s.state.deliveredEnergy = 978;
+  s.input.approval.maxExecutionBurnSun = 25;
+  await s.executeContractOperation(s.input);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+});
+
 test('a one-byte Bandwidth gap cannot authorize a full Bandwidth charge above the approved fallback', async () => {
   const s = scenario();
   s.state.deliveredBandwidth = 299;

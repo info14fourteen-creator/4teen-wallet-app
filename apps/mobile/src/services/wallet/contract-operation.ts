@@ -110,12 +110,14 @@ export async function executeContractOperation(input: {
         if (![availableEnergy, ...Object.values(quotas)].every(Number.isSafeInteger)) throw new Error('Unable to verify available resources.');
         const energyGap = Math.max(0, energy - availableEnergy);
         const priorExecutionBurn = Object.values(saved.stages).reduce((sum, s) => sum + s.feeSun, 0);
-        const fallback = plan.purpose === 'swap' && plan.quote && saved.rentalReservedSun &&
+        const limitSwapFallback = plan.purpose === 'swap' && plan.quote && saved.rentalReservedSun;
+        const fallback = limitSwapFallback && plan.quote &&
           Number.isSafeInteger(plan.rentalFallbackSun) && Number(plan.rentalFallbackSun) > 0
           ? Math.max(0, Math.min(Number(plan.rentalFallbackSun), rentalFallbackLimit(Number(plan.quote.amountSun))) - priorExecutionBurn)
           : 0;
-        if (saved.rentalReservedSun && energyGap > 0 &&
-            (energyGap > Math.floor(energy / 20) || energyGap * pricing.energySun > fallback))
+        if (saved.rentalReservedSun && energyGap > 0 && (limitSwapFallback
+          ? (energyGap > Math.floor(energy / 20) || energyGap * pricing.energySun > fallback)
+          : energyGap * pricing.energySun > (plan.maxExecutionBurnSun ?? 0)))
           throw new Error('Rented Energy is not ready. The operation has not been sent.');
         const remaining = remainingOperationFee(maximum, [saved.rentalReservedSun]);
         const feeLimit = remaining - bandwidthReserveSun;
@@ -135,7 +137,7 @@ export async function executeContractOperation(input: {
         const bandwidthGap = Math.max(0, expectedBandwidth -
           Math.max(quotas.bandwidthFreeAvailable, quotas.bandwidthStakedAvailable));
         if (saved.rentalReservedSun && bandwidth.shortfall &&
-            (bandwidthGap > Math.floor(expectedBandwidth / 20) ||
+            (!limitSwapFallback || bandwidthGap > Math.floor(expectedBandwidth / 20) ||
               bandwidth.burnSun + energyGap * pricing.energySun > fallback)) {
           throw new Error('Rented Bandwidth is not ready. The operation has not been sent.');
         }
