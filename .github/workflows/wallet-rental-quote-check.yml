@@ -20,5 +20,5 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node --test apps/api/src/services/tronixRent/quoteRequirements.test.js apps/api/src/services/tronixRent/walletRentalQuote.test.js apps/mobile/src/services/wallet/operation-fee.test.mjs
+      - run: node --test apps/api/src/services/tronixRent/quoteRequirements.test.js apps/api/src/services/tronixRent/walletRentalQuote.test.js apps/mobile/src/services/wallet/operation-fee.test.mjs apps/mobile/src/services/swap/swap-rental-pricing.test.mjs apps/mobile/src/services/swap/universal-route.test.mjs apps/mobile/src/services/energy-resale.test.mjs
       - run: pnpm exec tsc --noEmit -p apps/mobile/tsconfig.json
