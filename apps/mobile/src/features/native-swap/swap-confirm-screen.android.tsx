@@ -619,19 +619,21 @@ export default function SwapConfirmScreen() {
             <View style={styles.noticeCard}>
               <Text style={styles.noticeCardText}>{t(savedRental.rentalExpired
                 ? 'The paid rental expired before the swap was sent. You can close this swap without paying again.'
-                : savedRental.canResume
+                : savedRental.signed ? 'Confirmation is pending. Do not send another payment.' : savedRental.canResume
                 ? 'The previous swap has a paid rental. Resume it without paying again, or close it if it was not sent.'
                 : 'The saved rental no longer covers this swap. No new payment was sent.')}</Text>
               {savedRental.canResume ? (
                 <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} disabled={recovering}
                   onPress={() => void restoreRentalSwap(savedRental)}>
-                  <Text style={styles.secondaryButtonText}>{t('Resume previous swap').toUpperCase()}</Text>
+                  <Text style={styles.secondaryButtonText}>{t(savedRental.signed ? 'Check status' : 'Resume previous swap').toUpperCase()}</Text>
                 </TouchableOpacity>
               ) : null}
-              <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} disabled={recovering}
-                onPress={() => confirmCloseUnsentSwap(savedRental)}>
-                <Text style={styles.secondaryButtonText}>{t('Close previous swap').toUpperCase()}</Text>
-              </TouchableOpacity>
+              {!savedRental.signed ? (
+                <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} disabled={recovering}
+                  onPress={() => confirmCloseUnsentSwap(savedRental)}>
+                  <Text style={styles.secondaryButtonText}>{t('Close previous swap').toUpperCase()}</Text>
+                </TouchableOpacity>
+              ) : null}
               {recovering ? <ActivityIndicator color={colors.accent} /> : null}
             </View>
           ) : rentalPending ? (

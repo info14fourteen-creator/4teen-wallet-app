@@ -689,7 +689,7 @@ function estimateStage(result: Awaited<ReturnType<typeof simulateSwapCall>>, opt
 
 export class SavedSwapRentalError extends Error {
   constructor(readonly walletId: string, readonly orderId: string, readonly operationId: string,
-      readonly canResume: boolean, readonly rentalExpired = false) {
+      readonly canResume: boolean, readonly rentalExpired = false, readonly signed = false) {
     super('Previous swap has a paid rental.');
   }
 }
@@ -719,13 +719,16 @@ export async function buildSwapReview(input: {
         !await readRecordedRental(existing.approval.quote)) {
       throw new Error(translateNow('Previous operation requires reconciliation.'));
     }
-    const finalTxId = existing.stages.swap?.txId ?? (await getRecordedTransfer(`operation:${owner}:swap:swap`))?.txId;
-    if (finalTxId) throw new ConfirmationPendingError(finalTxId);
-    const savedRentalError = (canResume: boolean, expired = false) =>
-      new SavedSwapRentalError(wallet.id, existing.approval.quote!.orderId!, existing.approval.operationId!, canResume, expired);
     const matchesIntent = (identity: string) => matchesPaidSwapIntent(identity, {
       wallet: owner, source: source.address, targetTokenId: target.tokenId, amount: amountIn, slippage: input.slippage,
     });
+    const savedRentalError = (canResume: boolean, expired = false, signed = false) =>
+      new SavedSwapRentalError(wallet.id, existing.approval.quote!.orderId!, existing.approval.operationId!, canResume, expired, signed);
+    const finalTxId = existing.stages.swap?.txId ?? (await getRecordedTransfer(`operation:${owner}:swap:swap`))?.txId;
+    if (finalTxId) {
+      if (!matchesIntent(existing.identity) && existing.approval.operationId) throw savedRentalError(true, false, true);
+      throw new ConfirmationPendingError(finalTxId);
+    }
     if (!matchesIntent(existing.identity) && existing.approval.operationId) {
       try {
         await verifyDeliveredRental(existing.approval.quote);
