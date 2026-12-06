@@ -1,6 +1,7 @@
 import { formatOperationSun } from '../src/services/wallet/operation-fee';
 import { OperationFeeDetails } from '../src/ui/operation-fee-details';
 import { useOperationFee } from '../src/services/wallet/use-operation-fee';
+import { contractRentalDeficit } from '../src/services/wallet/transfer-fee';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -227,9 +228,7 @@ export default function AmbassadorConfirmScreen() {
     getEnergyResaleQuote({
       purpose: 'ambassador_registration',
       wallet: review.wallet.address,
-      requiredEnergy: review.resources.energyShortfall,
-      requiredBandwidth:
-        review.resources.bandwidthShortfall,
+      ...contractRentalDeficit(review.resources),
       metadata: {
         slug: requestedSlug,
       },
