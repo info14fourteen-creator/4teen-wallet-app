@@ -19,6 +19,7 @@ const SUN = 1_000_000n;
 const API_QUOTE_CACHE_TTL_MS = 30_000;
 const apiQuoteCache = new Map();
 const apiQuoteInflight = new Map();
+const managedSwapPreviews = new Map();
 
 function normalizePurpose(value) {
   return String(value || '')
@@ -312,11 +313,15 @@ async function previewWalletRental({ wallet, requiredEnergy, requiredBandwidth }
   const quote = await selectWalletRentalQuote({
     receiverAddress: wallet, ...normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth)
   }, { quote: createTronixEnergyQuote, autoRoute: true });
-  return { receiverAddress: quote.receiverAddress, energyAmount: quote.energyAmount,
+  const now = Date.now();
+  for (const [id, preview] of managedSwapPreviews) if (Date.parse(preview.expiresAt) <= now) managedSwapPreviews.delete(id);
+  if (managedSwapPreviews.size >= 256) managedSwapPreviews.delete(managedSwapPreviews.keys().next().value);
+  managedSwapPreviews.set(quote.quoteId, { ...quote, requiredEnergy, requiredBandwidth });
+  return { quoteId: quote.quoteId, receiverAddress: quote.receiverAddress, energyAmount: quote.energyAmount,
     bandwidthAmount: quote.bandwidthAmount, amountSun: quote.amountSun, expiresAt: quote.expiresAt };
 }
 
-async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requiredBandwidth }) {
+async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requiredBandwidth, previewQuoteId }) {
   if (!isValidTronAddress(wallet)) {
     const error = new Error('wallet is required for TronixRent rental');
     error.status = 400;
@@ -325,14 +330,27 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
 
   const { normalizeTronixQuoteRequirements } = require('../tronixRent/quoteRequirements');
   const quoteRequirements = normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth);
-  const { quote, order } = await createWalletRentalOrder({
-    receiverAddress: wallet,
-    ...quoteRequirements
-  }, {
-    quote: createTronixEnergyQuote,
-    createOrder: createTronixEnergyOrder,
-    autoRoute: env.TRONIX_RENT_PREFUNDED_WALLET === 'true' && env.TRONIX_RENT_AUTO_ROUTE === 'true'
-  });
+  const autoRoute = env.TRONIX_RENT_PREFUNDED_WALLET === 'true' && env.TRONIX_RENT_AUTO_ROUTE === 'true';
+  let quote, order;
+  if (purpose === 'swap' && previewQuoteId) {
+    // Bind the order to the exact offer used for route ranking. Never swap in a new offer behind the review.
+    quote = managedSwapPreviews.get(previewQuoteId);
+    if (!autoRoute || !quote || quote.receiverAddress !== wallet || quote.requiredEnergy !== requiredEnergy ||
+        quote.requiredBandwidth !== requiredBandwidth || Date.parse(quote.expiresAt) <= Date.now()) {
+      throw Object.assign(new Error('Rental price changed. Refresh before approval.'), { status: 409 });
+    }
+    order = await createTronixEnergyOrder(quote.quoteId);
+  } else {
+    ({ quote, order } = await createWalletRentalOrder({
+      receiverAddress: wallet,
+      ...quoteRequirements
+    }, {
+      quote: createTronixEnergyQuote,
+      createOrder: createTronixEnergyOrder,
+      // Older releases still reconcile against the public quote format.
+      autoRoute: autoRoute && purpose !== 'swap'
+    }));
+  }
 
   return mapTronixOrderToPackage({
     purpose,
@@ -467,7 +485,8 @@ async function getEnergyResalePackage(purposeInput, requirements = {}) {
       purpose,
       wallet,
       requiredEnergy,
-      requiredBandwidth
+      requiredBandwidth,
+      previewQuoteId: requirements.previewQuoteId
     });
   }
 
