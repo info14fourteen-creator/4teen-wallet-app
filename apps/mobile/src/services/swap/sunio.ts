@@ -786,20 +786,22 @@ export async function buildSwapReview(input: {
       const required = bare.energy || bare.bandwidth ?
         resourceDeficits(stages, available, RENTAL_PAYMENT_BYTES) : bare;
       const key = `${required.energy}:${required.bandwidth}`;
-      let rentalSun = null;
+      let rentalPrice = null;
       if (required.energy || required.bandwidth) {
         if (!rentalPrices.has(key)) rentalPrices.set(key, priceSwapRental(owner, required.energy, required.bandwidth));
-        rentalSun = await rentalPrices.get(key)!;
+        rentalPrice = await rentalPrices.get(key)!;
       }
       const burnSun = bare.energy * pricing.energySun + bare.burnBandwidth * pricing.bandwidthSun;
-      const paymentSun = rentalSun !== null ? required.paymentBurnBytes * pricing.bandwidthSun : 0;
-      const feeSun = rentalSun === null ? burnSun : rentalSun + paymentSun;
-      const maxFeeSun = (rentalSun ?? 0) + paymentSun + stages.reduce((sum, stage) =>
+      const estimatedPaymentSun = required.paymentBurnBytes * pricing.bandwidthSun;
+      if (rentalPrice && rentalPrice.amountSun + estimatedPaymentSun >= burnSun) rentalPrice = null;
+      const paymentSun = rentalPrice ? estimatedPaymentSun : 0;
+      const feeSun = rentalPrice ? rentalPrice.amountSun + paymentSun : burnSun;
+      const maxFeeSun = (rentalPrice?.amountSun ?? 0) + paymentSun + stages.reduce((sum, stage) =>
         sum + Math.ceil(stage.estimatedEnergy * pricing.energySun * 1.15) + MAX_SWAP_BANDWIDTH * pricing.bandwidthSun, 0);
       if (feeSun + encoded.callValue > trxBalance) {
         throw new Error('Insufficient TRX balance.');
       }
-      return { route, swap, provisional, required, burnSun, rentalSun, paymentSun, feeSun, maxFeeSun,
+      return { route, swap, provisional, required, burnSun, rentalPrice, paymentSun, feeSun, maxFeeSun,
         minOutUsd: route.outUsd * Number(10000n - slippage) / 10000 };
     }));
     for (const result of batch) if (result.status === 'fulfilled') priced.push(result.value);
@@ -812,19 +814,21 @@ export async function buildSwapReview(input: {
     throw new Error(translateNow('Unable to build swap review.'));
   }
   const now = Date.now();
-  const quote = paidRental?.approval.quote ?? (best.rentalSun === null ? null :
-    await lockSwapRental(owner, best.required.energy, best.required.bandwidth, best.rentalSun));
-  const matchingSuffix = quote && !paidRental ? Number(quote.amountSun) - best.rentalSun! : 0;
-  if (best.feeSun + matchingSuffix +
+  const offer = best.rentalPrice ? await lockSwapRental(owner, best.required.energy, best.required.bandwidth, best.rentalPrice) : null;
+  const quote = paidRental?.approval.quote ?? (offer && Number(offer.amountSun) + best.paymentSun < best.burnSun ? offer : null);
+  const selectedFee = quote && !paidRental ? Number(quote.amountSun) + best.paymentSun : best.burnSun;
+  if (selectedFee +
       (isNativeSwapToken(source) ? Number(amountRaw) : 0) > trxBalance) {
     throw new Error('Insufficient TRX balance.');
   }
   const paidCost = paidRental?.rentalReservedSun ?? 0;
   const previouslySpent = Object.values(paidRental?.stages ?? {}).reduce((total, stage) => total + stage.feeSun, 0);
   const approvalPlan = { operationId: randomUUID(), wallet: owner, purpose: 'swap' as const,
-    feeSun: best.feeSun + matchingSuffix + paidCost,
-    maxFeeSun: best.maxFeeSun + matchingSuffix + paidCost + previouslySpent,
-    paymentSun: paidRental?.approval.paymentSun ?? best.paymentSun, quote,
+    feeSun: selectedFee + paidCost, burnEstimateSun: paidRental ? undefined : best.burnSun,
+    maxFeeSun: best.maxFeeSun - (best.rentalPrice?.amountSun ?? 0) - best.paymentSun
+      + (quote && !paidRental ? selectedFee : 0) + paidCost + previouslySpent,
+    maxExecutionBurnSun: quote ? undefined : best.burnSun,
+    paymentSun: paidRental?.approval.paymentSun ?? (quote ? best.paymentSun : 0), quote,
     reuseRentalFromOperationId: paidRental?.approval.operationId };
   const minimum = BigInt(best.route.expectedOutRaw) * (10000n - slippage) / 10000n;
   return {
