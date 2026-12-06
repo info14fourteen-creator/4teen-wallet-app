@@ -31,7 +31,7 @@ import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
 import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental, verifySwapRentalCanBeClosed } from '../energy-resale';
 import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
 import type { FourteenSwapDraft } from './draft';
-import { executeContractOperation } from '../wallet/contract-operation';
+import { executeContractOperation, SwapEnergyRequoteError } from '../wallet/contract-operation';
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
 import { rentalFallbackLimit, type OperationFeeApproval } from '../wallet/operation-fee';
 import { readSimulatedEnergy } from '../wallet/tron-fee';
@@ -667,6 +667,12 @@ export class SwapFundingError extends Error {
   }
 }
 
+// An authorized call can be simulated after Permit2 is signed. Hold just its
+// observed resource count for the next review, never the signature or calldata.
+const swapEnergyMeasurements = new Map<string, { units: number; expiresAt: number }>();
+const swapMeasureKey = (wallet: string, amount: string, slippage: bigint, route: SunioRoute) =>
+  JSON.stringify([wallet, amount, String(slippage), route.id]);
+
 export async function buildSwapReview(input: {
   amountIn: string; slippage: string; sourceToken: SwapTokenMeta; targetToken: SwapTokenMeta;
   preferredRouteId?: string; walletId?: string;
@@ -762,9 +768,17 @@ export async function buildSwapReview(input: {
   const previewPermit = permit ? { ...permit.message, signature: ('0x' + '11'.repeat(64) + '1b') as `0x${string}` } : undefined;
   const rentalPrices = new Map<string, ReturnType<typeof priceSwapRental>>();
   const priced = [];
+  for (const [key, entry] of swapEnergyMeasurements) {
+    if (entry.expiresAt <= Date.now()) swapEnergyMeasurements.delete(key);
+  }
   // Bound parallel preview traffic to avoid flooding the chain proxy and rental service.
-  for (let i = 0; i < routes.length; i += 3) {
-    const batch = await Promise.allSettled(routes.slice(i, i + 3).map(async route => {
+  // If the last authorized simulation changed this review, stick to routes
+  // with a measured cost rather than swapping in another provisional estimate.
+  const measuredRoutes = !paidRental && previewPermit ? routes.filter(route =>
+    swapEnergyMeasurements.has(swapMeasureKey(owner, amountRaw, slippage, route))) : [];
+  const reviewedRoutes = measuredRoutes.length ? measuredRoutes : routes;
+  for (let i = 0; i < reviewedRoutes.length; i += 3) {
+    const batch = await Promise.allSettled(reviewedRoutes.slice(i, i + 3).map(async route => {
       const encoded = buildUniversalCall(route.apiRoute, slippage, deadline);
       const call = { ...encoded, contractAddress: ROUTER };
       // For a fresh Permit2 use a same-length placeholder only to build
@@ -782,6 +796,11 @@ export async function buildSwapReview(input: {
         provisionalEnergy: tokenIn ? Math.max(Number(simulated.energy_used ?? 0),
           (route.poolVersion.includes('v4') ? 270_000 : 115_000) + 45_000 * (route.path.length - 2)) : undefined });
       if (previewPermit) swap.estimatedEnergy += 32_000;
+      const measured = swapEnergyMeasurements.get(swapMeasureKey(owner, amountRaw, slippage, route));
+      if (!paidRental && previewPermit && measured && measured.expiresAt > Date.now()) {
+        swap.estimatedEnergy = Math.max(measured.units, swap.estimatedEnergy);
+        swap.recommendedFeeLimitSun = swap.estimatedEnergy * pricing.energySun;
+      }
       const stages = approval ? [approval, swap] : [swap];
       const bare = resourceDeficits(stages, available);
       const burnSun = bare.energy * pricing.energySun + bare.burnBandwidth * pricing.bandwidthSun;
@@ -1015,6 +1034,12 @@ export async function executeSwap(input: {
       approvalTxid,
     };
   } catch (error) {
+    if (error instanceof SwapEnergyRequoteError) {
+      swapEnergyMeasurements.set(swapMeasureKey(owner, amountInRaw, slippage, input.route), {
+        units: error.energyUsed, expiresAt: Date.now() + DEFAULT_DEADLINE_SECONDS * 1000,
+      });
+      throw error;
+    }
     if (error instanceof ConfirmationPendingError || error instanceof RentalDeliveryPendingError ||
         error instanceof RentalDeliveryFailedError) throw error;
     throw new Error(extractErrorMessage(error));

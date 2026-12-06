@@ -241,6 +241,46 @@ test('if approved rent plus execution does not fit, stop before payment or broad
   await assert.rejects(s.executeContractOperation(s.input), /budget/);
   assert.equal(s.state.buys,0); assert.equal(s.state.sends,0);
 });
+
+test('a full Permit2 simulation above the quoted Swap Energy returns the measured amount before payment', async () => {
+  const s = scenario();
+  const quote = { ...s.input.approval.quote, purpose: 'swap', energyQuantity: 147000 };
+  const approval = { ...s.input.approval, purpose: 'swap', quote, maxFeeSun: 280000, rentalFallbackSun: 50 };
+  s.state.energy = 195000;
+  await assert.rejects(s.executeContractOperation({ ...s.input, approval, stage: 'swap' }), error => {
+    assert.equal(error.name, 'SwapEnergyRequoteError');
+    assert.equal(error.energyUsed, 195000);
+    return true;
+  });
+  assert.equal(s.state.buys, 0);
+  assert.equal(s.state.signs, 0);
+  assert.equal(s.state.sends, 0);
+  assert.equal(await s.ledger.readOperationLedger('wallet', 'swap'), null);
+});
+
+test('Swap does not pay for a rental that is too small even when the fee ceiling would fit', async () => {
+  const s = scenario();
+  const quote = { ...s.input.approval.quote, purpose: 'swap', energyQuantity: 147000 };
+  const approval = { ...s.input.approval, purpose: 'swap', quote, maxFeeSun: 281000, rentalFallbackSun: 50 };
+  s.state.energy = 195000;
+  await assert.rejects(s.executeContractOperation({ ...s.input, approval, stage: 'swap' }),
+    error => error.name === 'SwapEnergyRequoteError' && error.energyUsed === 195000);
+  assert.equal(s.state.buys, 0);
+  assert.equal(s.state.sends, 0);
+});
+
+test('the re-quoted full Swap can rent once and broadcast once, within the newly approved charges', async () => {
+  const s = scenario();
+  s.state.energy = s.state.deliveredEnergy = 195000;
+  s.state.balance = 1100;
+  const quote = { ...s.input.approval.quote, purpose: 'swap', energyQuantity: 195000 };
+  const approval = { ...s.input.approval, purpose: 'swap', quote, maxFeeSun: 230000, rentalFallbackSun: 50 };
+  const input = { ...s.input, approval, stage: 'swap' };
+  const txId = await s.executeContractOperation(input);
+  assert.equal(await s.restart().executeContractOperation(input), txId);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+});
 test('different operation cannot reuse a paid or pending intent', async () => {
   const s=scenario(); await s.executeContractOperation(s.input);
   await assert.rejects(s.executeContractOperation({...s.input,identity:'buy:2'}),/Previous/);

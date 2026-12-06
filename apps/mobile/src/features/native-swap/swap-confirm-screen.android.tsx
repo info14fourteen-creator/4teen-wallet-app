@@ -58,6 +58,7 @@ import {
 import { useWalletSession } from '../../wallet/wallet-session';
 import { completeEnergyRental, RentalDeliveryPendingError } from '../../services/energy-resale';
 import { ConfirmationPendingError } from '../../services/wallet/confirmation-poll';
+import { SwapEnergyRequoteError } from '../../services/wallet/contract-operation';
 import { isSwapSubmissionActive, startSwapSubmission, SwapSubmissionPendingError } from '../../services/swap/submission';
 
 function decimalToRaw(amount: string, decimals: number) {
@@ -324,6 +325,7 @@ export default function SwapConfirmScreen() {
       await load();
       return;
     }
+    let needsRequote = false;
     const job = startSwapSubmission(review.wallet.address, async ({ isBackground }) => {
       try {
       const result = await executeSwap({
@@ -425,6 +427,11 @@ export default function SwapConfirmScreen() {
       }
       await finishSwap(review.wallet.address, review.outputToken.symbol, result.txid, isBackground());
       } catch (error) {
+        if (error instanceof SwapEnergyRequoteError) {
+          if (focusedRef.current && !isBackground()) needsRequote = true;
+          else notice.showNeutralNotice(t('Swap resources changed. Review the updated fee. No rental payment was sent.'), 4500);
+          return;
+        }
         if (error instanceof RentalDeliveryPendingError || error instanceof ConfirmationPendingError) {
           if (focusedRef.current && !isBackground()) setRentalPending(true);
           notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 4500);
@@ -453,6 +460,12 @@ export default function SwapConfirmScreen() {
         setApprovalStatusTitle('');
         setApprovalStatusMessage('');
       }
+    }
+    // Rebuild only after the active submission lock is released. The new
+    // review never retries the send or the rental payment.
+    if (needsRequote && focusedRef.current) {
+      notice.showNeutralNotice(t('Swap resources changed. Review the updated fee. No rental payment was sent.'), 4500);
+      await load();
     }
   }, [finishSwap, leaveToWallet, load, notice, review, t]);
 

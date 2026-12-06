@@ -9,6 +9,13 @@ import { MAX_SWAP_BANDWIDTH, simulateSwapCall } from '../swap/universal-route';
 import { bandwidthCost, readSimulatedEnergy, simulateContractEnergy } from './tron-fee';
 import { ConfirmationPendingError, TransactionFailedError } from './confirmation-poll';
 
+export class SwapEnergyRequoteError extends Error {
+  constructor(readonly energyUsed: number) {
+    super('Swap resources changed. Review the updated fee. No rental payment was sent.');
+    this.name = 'SwapEnergyRequoteError';
+  }
+}
+
 export async function executeContractOperation(input: {
   tronWeb: TronWeb; privateKey: string; wallet: string; walletId?: string;
   approval?: OperationFeeApproval; identity: string; stage?: string;
@@ -84,11 +91,23 @@ export async function executeContractOperation(input: {
         const pending = await getPendingEnergyRentalQuote(plan.purpose, input.wallet);
         if (pending && pending.orderId !== plan.quote?.orderId) throw new Error('Previous rental requires reconciliation.');
         if (!saved.rentalReservedSun && plan.quote && !Object.keys(saved.stages).length) {
-          (input.beforeRentalPayment ?? input.beforeContractSign)?.();
           const rentalCost = Number(plan.quote.amountSun) + plan.paymentSun;
+          if (plan.purpose === 'swap' && stage === 'swap') {
+            const live = await input.tronWeb.trx.getAccountResources(input.wallet);
+            const ownEnergy = Math.max(0, Number(live.EnergyLimit ?? 0) - Number(live.EnergyUsed ?? 0));
+            const rentedEnergy = Number(plan.quote.energyQuantity);
+            const maxFeeLimit = pricing.maxContractFeeSun ?? Infinity;
+            if (![rentedEnergy, ownEnergy].every(units => Number.isSafeInteger(units) && units >= 0))
+              throw new Error('Unable to verify available resources.');
+            // Check the full, authorized call before committing to a lease.
+            // The excess, if any, needs a new quote and a separate approval.
+            if (energy > ownEnergy + rentedEnergy || rentalCost + executionCapacitySun > maximum ||
+                energy * pricing.energySun > maxFeeLimit) throw new SwapEnergyRequoteError(energy);
+          }
           if (rentalCost + executionCapacitySun > maximum) {
             throw new Error('Approved rental exceeds the transaction budget. Refresh before sending.');
           }
+          (input.beforeRentalPayment ?? input.beforeContractSign)?.();
           remainingOperationFee(maximum, [rentalCost]);
           saved.rentalReservedSun = rentalCost;
           await writeOperationLedger(saved);
