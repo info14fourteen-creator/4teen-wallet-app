@@ -3,6 +3,7 @@ const { pool } = require('../../db/pool');
 const { tronWeb } = require('../tron/client');
 const { readTrxPayment } = require('../tron/payments');
 const { createWalletRentalOrder, selectWalletRentalQuote } = require('../tronixRent/walletRentalQuote');
+const { normalizeTronixQuoteRequirements, resolveWalletResourceRequirement } = require('../tronixRent/quoteRequirements');
 const {
   quoteResourceRental,
   rentResourcesForWallet
@@ -309,7 +310,6 @@ async function previewWalletRental({ wallet, requiredEnergy, requiredBandwidth }
       (!requiredEnergy && !requiredBandwidth)) {
     throw Object.assign(new Error('Valid wallet and resource requirements are required'), { status: 400 });
   }
-  const { normalizeTronixQuoteRequirements } = require('../tronixRent/quoteRequirements');
   const quote = await selectWalletRentalQuote({
     receiverAddress: wallet, ...normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth)
   }, { quote: createTronixEnergyQuote, autoRoute: true });
@@ -328,7 +328,6 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
     throw error;
   }
 
-  const { normalizeTronixQuoteRequirements } = require('../tronixRent/quoteRequirements');
   const quoteRequirements = normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth);
   const autoRoute = env.TRONIX_RENT_PREFUNDED_WALLET === 'true' && env.TRONIX_RENT_AUTO_ROUTE === 'true';
   let quote, order;
@@ -407,12 +406,12 @@ async function getEnergyResalePackage(purposeInput, requirements = {}) {
   const purpose = normalizePurpose(purposeInput);
   const wallet = normalizeWallet(requirements.wallet || requirements.walletAddress);
   const defaults = getDefaultPurposeRequirements(purpose);
-  const requiredEnergy = normalizeResourceRequirement(
-    requirements.requiredEnergy || requirements.energyShortfall
-  ) || defaults.requiredEnergy;
-  const requiredBandwidth = normalizeResourceRequirement(
-    requirements.requiredBandwidth || requirements.bandwidthShortfall
-  ) || defaults.requiredBandwidth;
+  const requiredEnergy = resolveWalletResourceRequirement(
+    requirements.requiredEnergy, requirements.energyShortfall, defaults.requiredEnergy
+  );
+  const requiredBandwidth = resolveWalletResourceRequirement(
+    requirements.requiredBandwidth, requirements.bandwidthShortfall, defaults.requiredBandwidth
+  );
 
   const readApiQuote = async () => {
     const cacheKey = buildApiQuoteCacheKey({
