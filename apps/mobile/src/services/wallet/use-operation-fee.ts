@@ -72,7 +72,7 @@ export function useOperationFee(input: {
         rentalSun: quote ? Number(quote.amountSun) : undefined, paymentSun });
       if (!cancelled) setPriced({ resources, quote, plan: { operationId: randomUUID(), wallet, purpose,
         feeSun: calculated.feeSun + (calculated.rent ? residual : 0), burnEstimateSun: burnSun,
-        maxFeeSun: calculated.maxFeeSun, paymentSun: calculated.rent ? paymentSun : 0, quote: calculated.rent ? quote : null,
+        maxFeeSun: calculated.rent ? calculated.maxFeeSun : Math.max(burnSun, Math.ceil(fullBurn * 1.15)), paymentSun: calculated.rent ? paymentSun : 0, quote: calculated.rent ? quote : null,
         maxExecutionBurnSun: !calculated.rent ? burnSun : purpose === 'send_transfer' ? residual : undefined } });
     })().catch(() => { if (!cancelled) setPriced(null); });
     return () => { cancelled = true; };
