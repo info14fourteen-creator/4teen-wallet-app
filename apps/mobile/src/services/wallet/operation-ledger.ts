@@ -69,6 +69,30 @@ export function writeOperationLedger(value: OperationLedger) {
   return serialize(value.approval.wallet, value.approval.purpose, () => write(value));
 }
 
+export async function readPendingWalletOperations(wallet: string) {
+  const [ledger, send, finalSwap] = await Promise.all([
+    readOperationLedger(wallet, 'swap'), getRecordedTransfer(`send:${wallet}`),
+    getRecordedTransfer(`operation:${wallet}:swap:swap`),
+  ]);
+  const orderId = ledger?.approval.quote?.orderId;
+  const txId = ledger?.stages.swap?.txId ?? finalSwap?.txId;
+  let sendIntent: { tokenId: string; recipient: string; amount: string } | null = null;
+  if (send) {
+    try {
+      const [owner, tokenId, recipient, amount] = JSON.parse(send.identity);
+      if (owner === wallet && typeof tokenId === 'string' && typeof recipient === 'string' &&
+          typeof amount === 'string' && /^\d+(?:\.\d+)?$/.test(amount)) {
+        sendIntent = { tokenId, recipient, amount };
+      }
+    } catch { /* unresolved legacy record */ }
+  }
+  return {
+    swap: txId || (orderId && ledger && ledger.rentalReservedSun > 0)
+      ? { orderId, txId, approvalConfirmed: Boolean(ledger?.stages.approval) } : null,
+    send: send && sendIntent ? { ...sendIntent, txId: send.txId } : null,
+  };
+}
+
 type ContractReceipt = { id?: string; blockNumber?: number; fee?: number; result?: string; receipt?: { result?: string } };
 type ContractPurpose = OperationFeeApproval['purpose'];
 

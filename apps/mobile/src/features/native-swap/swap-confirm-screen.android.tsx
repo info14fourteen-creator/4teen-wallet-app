@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { useIsFocused } from '@react-navigation/native';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
 
@@ -43,6 +43,7 @@ import {
 } from '../../services/swap/draft';
 import {
   buildSwapReview,
+  getHistorySwap,
   confirmRecordedSwap,
   closeDeliveredSwapRental,
   executeSwap,
@@ -118,6 +119,9 @@ function getSwapConfirmErrorText(error: unknown) {
 
 export default function SwapConfirmScreen() {
   const router = useRouter();
+  const { historyWalletId, historyOrderId, historyOnly } = useLocalSearchParams<{
+    historyWalletId?: string; historyOrderId?: string; historyOnly?: string;
+  }>();
   const notice = useNotice();
   const confirmedNotice = useOperationNotice();
   const focused = useIsFocused();
@@ -180,18 +184,23 @@ export default function SwapConfirmScreen() {
       setFundingError(null);
       setSavedRental(null);
 
-      const draft = await getFourteenSwapDraft();
+      const draft = historyWalletId && historyOrderId
+        ? await restoreSavedSwapDraft(await getHistorySwap(historyWalletId, historyOrderId))
+        : await getFourteenSwapDraft();
 
       if (!draft) {
         throw new Error(t('Swap request is missing. Go back and build the swap again.'));
       }
+      if (historyWalletId && draft.walletId !== historyWalletId)
+        throw new Error(t('Previous operation requires reconciliation.'));
       const confirmed = await confirmRecordedSwap(draft);
       if (confirmed) {
         await finishSwap(confirmed.wallet.address, draft.targetToken.symbol, confirmed.txId);
         return;
       }
 
-      const nextReview = await buildSwapReview(draft);
+      if (historyOnly) throw new ConfirmationPendingError('history-only');
+      const nextReview = await buildSwapReview({ ...draft, paidOrderId: historyOrderId });
       setReview(nextReview);
       setRentalPending(false);
     } catch (error) {
@@ -211,7 +220,7 @@ export default function SwapConfirmScreen() {
     } finally {
       setLoading(false);
     }
-  }, [finishSwap, t]);
+  }, [finishSwap, historyOnly, historyOrderId, historyWalletId, t]);
 
   const restoreRentalSwap = async (original: SavedSwapRentalError) => {
     setRecovering(true);
@@ -340,6 +349,11 @@ export default function SwapConfirmScreen() {
         feeLimitSun: review.resources.swap?.recommendedFeeLimitSun,
         approvalFeeLimitSun: review.resources.approval?.recommendedFeeLimitSun,
         onProgress(progress) {
+          if (progress.step === 'rental-waiting') {
+            notice.showStickyNotice(t('Rental payment sent. Waiting for Energy and Bandwidth…'));
+          } else if (progress.step === 'rental-ready') {
+            notice.showNeutralNotice(t('Energy is live. Starting swap...'), 3500);
+          }
           if (!isBackground() && focusedRef.current && (
             progress.step === 'approval-submitted' ||
             progress.step === 'swap-submitted'
@@ -841,6 +855,9 @@ export default function SwapConfirmScreen() {
                 style={styles.secondaryButton}
                 onPress={() => {
                   if (submitting || rentalPending) continueInBackground();
+                  else if (review.feeApproval.reuseRentalFromOperationId && review.feeApproval.quote?.orderId)
+                    confirmCloseUnsentSwap(new SavedSwapRentalError(review.wallet.id, review.feeApproval.quote.orderId,
+                      review.feeApproval.reuseRentalFromOperationId, true));
                   else void handleReject();
                 }}
               >
@@ -850,7 +867,8 @@ export default function SwapConfirmScreen() {
                   adjustsFontSizeToFit
                   minimumFontScale={0.8}
                 >
-                  {submitting || rentalPending ? t('Continue in background').toUpperCase() : t('REJECT')}
+                  {submitting || rentalPending ? t('Continue in background').toUpperCase() :
+                    review.feeApproval.reuseRentalFromOperationId ? t('Close previous swap').toUpperCase() : t('REJECT')}
                 </Text>
               </TouchableOpacity>
             </>

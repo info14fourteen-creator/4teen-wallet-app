@@ -3,6 +3,7 @@ import { OperationFeeDetails } from '../src/ui/operation-fee-details';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Linking,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -40,11 +41,12 @@ import {
 } from '../src/services/tron/api';
 import {
   estimateAssetTransfer,
+  readSolidTransferReceipt,
   type SendAssetTransferEstimate,
 } from '../src/services/wallet/send';
 import { sendWithResources } from '../src/services/wallet/resource-transfer';
 import { ConfirmationPendingError } from '../src/services/wallet/confirmation-poll';
-import { acknowledgeRecordedTransfer, getRecordedTransfer } from '../src/services/wallet/recorded-transfer';
+import { acknowledgeRecordedTransfer, getRecordedTransfer, reconcilePreviousSend } from '../src/services/wallet/recorded-transfer';
 import { getActiveWallet } from '../src/services/wallet/storage';
 import {
   getEnergyResaleQuote,
@@ -82,18 +84,21 @@ export default function SendConfirmScreen() {
     address?: string | string[];
     amount?: string | string[];
     contactName?: string | string[];
+    historyTxId?: string | string[];
   }>();
 
   const tokenId = resolveParam(params.tokenId).trim();
   const address = resolveParam(params.address).trim();
   const amount = resolveParam(params.amount).trim();
   const contactName = resolveParam(params.contactName).trim();
+  const historyTxId = resolveParam(params.historyTxId).trim();
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [sending, setSending] = useState(false);
   const [estimate, setEstimate] = useState<SendAssetTransferEstimate | null>(null);
   const [errorText, setErrorText] = useState('');
+  const [previousTxId, setPreviousTxId] = useState<string | null>(null);
   const [passcodeOpen, setPasscodeOpen] = useState(false);
   const [passcodeEntryOpen, setPasscodeEntryOpen] = useState(false);
   const [passcodeDigits, setPasscodeDigits] = useState('');
@@ -130,6 +135,7 @@ export default function SendConfirmScreen() {
     try {
       setLoading(true);
       setErrorText('');
+      setPreviousTxId(null);
       setRentalFailure(null);
       setEstimate(null);
       setPricedEstimate(null);
@@ -142,12 +148,35 @@ export default function SendConfirmScreen() {
 
       const wallet = await getActiveWallet();
       const pending = wallet ? await getRecordedTransfer(`send:${wallet.address}`) : null;
-      if (pending) {
-        if (pending.identity !== JSON.stringify([wallet!.address, tokenId, address, amount]) || !pending.context) {
-          throw new Error(`A previous transfer needs confirmation: ${pending.txId}`);
+      if (historyTxId && pending?.txId !== historyTxId)
+        throw new Error(t('Previous operation requires reconciliation.'));
+      if (wallet && pending) {
+        const identity = JSON.stringify([wallet.address, tokenId, address, amount]);
+        if (!historyTxId && pending.identity === identity && pending.context) {
+          setEstimate(pending.context as SendAssetTransferEstimate);
+          return;
         }
-        setEstimate(pending.context as SendAssetTransferEstimate);
-        return;
+        const outcome = await reconcilePreviousSend({
+          wallet: wallet.address, nextIdentity: historyTxId ? '' : identity, readReceipt: readSolidTransferReceipt,
+          finalize: async txId => {
+            const ledger = await readOperationLedger(wallet.address, 'send_transfer');
+            if (ledger?.stages.execute?.txId === txId ||
+                (!ledger && await getPendingEnergyRentalQuote('send_transfer', wallet.address))) {
+              await completeEnergyRental('send_transfer', wallet.address, txId);
+            } else if (ledger) {
+              throw new Error(t('Previous operation requires reconciliation.'));
+            }
+          },
+        });
+        if (outcome !== 'confirmed' && outcome !== 'none') {
+          setPreviousTxId(pending.txId);
+          throw new Error(t('A previous transfer needs confirmation. No new payment was sent.'));
+        }
+        clearWalletRuntimeCaches(wallet.address);
+        if (historyTxId) {
+          confirmedNotice(t('{{operation}} confirmed on TRON.', { operation: t('Send') }), '/wallet');
+          return;
+        }
       }
       const nextEstimate = await estimateAssetTransfer({
         tokenId,
@@ -163,7 +192,7 @@ export default function SendConfirmScreen() {
     } finally {
       setLoading(false);
     }
-  }, [address, amount, t, tokenId]);
+  }, [address, amount, confirmedNotice, historyTxId, t, tokenId]);
 
   const loadBiometricsState = useCallback(async () => {
     try {
@@ -655,6 +684,17 @@ export default function SendConfirmScreen() {
           {errorText || !estimate ? (
             <View style={styles.errorWrap}>
               <Text style={styles.errorText}>{errorText || t('Unable to build confirmation.')}</Text>
+              {previousTxId ? (
+                <>
+                  <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} onPress={() => void handleRefresh()}>
+                    <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton}
+                    onPress={() => void Linking.openURL(`https://tronscan.org/#/transaction/${previousTxId}`).catch(() => {})}>
+                    <Text style={styles.secondaryButtonText}>{t('View on Tronscan').toUpperCase()}</Text>
+                  </TouchableOpacity>
+                </>
+              ) : null}
             </View>
           ) : (
             <>

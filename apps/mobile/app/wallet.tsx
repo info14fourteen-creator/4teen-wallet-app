@@ -70,6 +70,7 @@ import {
 } from '../src/services/tron/api';
 import { openInAppBrowser } from '../src/utils/open-in-app-browser';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { readPendingWalletOperations } from '../src/services/wallet/operation-ledger';
 import { getNoteTarget, HistoryNote } from '../src/features/transaction-notes/history-note';
 import { TransactionCard } from '../src/features/transaction-notes/transaction-card';
 import { useTransactionCard } from '../src/features/transaction-notes/use-transaction-card';
@@ -564,6 +565,7 @@ export default function HomeScreen() {
 
   const [aggregate, setAggregate] = useState<WalletPortfolioAggregate | null>(null);
   const [activeWallet, setActiveWallet] = useState<WalletMeta | null>(null);
+  const [pendingOps, setPendingOps] = useState<{ address: string; data: Awaited<ReturnType<typeof readPendingWalletOperations>> } | null>(null);
   const transactionCard = useTransactionCard(activeWallet?.address);
   const [portfolio, setPortfolio] = useState<WalletPortfolioSnapshot | null>(null);
   const [portfolioCache, setPortfolioCache] = useState<Record<string, WalletPortfolioSnapshot>>({});
@@ -1541,6 +1543,20 @@ export default function HomeScreen() {
       setRefreshing(false);
     }
   }, [activeWallet, contentMode, ensureWalletHistoryLoaded, load]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!activeWallet?.address || contentMode !== 'history') return;
+      const address = activeWallet.address;
+      let alive = true;
+      const refresh = () => void readPendingWalletOperations(address).then(data => {
+        if (alive) setPendingOps({ address, data });
+      }).catch(() => {});
+      refresh();
+      const timer = setInterval(refresh, 6000);
+      return () => { alive = false; clearInterval(timer); };
+    }, [activeWallet?.address, contentMode])
+  );
 
   useFocusEffect(
     useCallback(() => {
@@ -2887,6 +2903,27 @@ export default function HomeScreen() {
               </View>
 
               <View style={styles.historyBlockHome}>
+                {pendingOps && pendingOps.address === activeWallet?.address && pendingOps.data.swap ? (
+                  <TouchableOpacity accessibilityRole="button" style={styles.historyRow} onPress={() => {
+                    const orderId = pendingOps.data.swap?.orderId;
+                    router.push({ pathname: '/swap-confirm', params: { historyWalletId: activeWallet!.id,
+                      ...(orderId ? { historyOrderId: orderId } : { historyOnly: '1' }) } });
+                  }}>
+                    <Text style={styles.historyType}>{t('Unfinished swap')}</Text>
+                    <Text style={styles.historyCounterparty}>{t('Check status')}</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {pendingOps && pendingOps.address === activeWallet?.address && pendingOps.data.send ? (
+                  <TouchableOpacity accessibilityRole="button" style={styles.historyRow} onPress={() => {
+                    const intent = pendingOps.data.send;
+                    if (intent) router.push({ pathname: '/send-confirm',
+                      params: { tokenId: intent.tokenId, address: intent.recipient, amount: intent.amount,
+                        historyTxId: intent.txId } });
+                  }}>
+                    <Text style={styles.historyType}>{t('Unfinished transfer')}</Text>
+                    <Text style={styles.historyCounterparty}>{t('Check status')}</Text>
+                  </TouchableOpacity>
+                ) : null}
                 {isActiveHistoryLoading ? (
                   <View style={styles.historySkeletonList}>
                     {Array.from({ length: HISTORY_SKELETON_ROWS }).map((_, index) => (

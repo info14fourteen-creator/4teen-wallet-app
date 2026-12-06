@@ -29,7 +29,8 @@ function harness() {
     removeItem: async key => { values.delete(key); },
   };
   function restart() {
-    const recorded = load('./wallet/recorded-transfer.ts', { '../../privacy/async-storage': storage });
+    const recorded = load('./wallet/recorded-transfer.ts', { '../../privacy/async-storage': storage,
+      './confirmation-poll': confirmationPoll });
     const sender = {
       estimateAssetTransfer: async () => ({ wallet: { address: 'wallet' }, token: { isNative: false }, trxCoverage: { trxBalanceRaw: '100000000', requiredTrxSun: 2000000 }, resources: {
         energyShortfall: state.delivered ? 0 : 60000, bandwidthShortfall: state.delivered ? 0 : 300,

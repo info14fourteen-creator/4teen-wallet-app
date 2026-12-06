@@ -29,6 +29,19 @@ function harness() {
   return { values, storage, ledger, key, api: module.exports };
 }
 
+test('history retains a paid Swap after Approve and never calls it a completed Swap', async () => {
+  const { api, values } = harness();
+  await api.writeOperationLedger({ identity: 'saved swap', approval: { wallet:'wallet', purpose:'swap',
+    operationId:'op', quote:{ orderId:'ord_1' } }, rentalReservedSun:8246504, stages:{ approval:{ txId:'a'.repeat(64), feeSun:0 } } });
+  const pending = await api.readPendingWalletOperations('wallet');
+  assert.equal(pending.swap.orderId, 'ord_1');
+  assert.equal(pending.swap.txId, undefined);
+  assert.equal(pending.swap.approvalConfirmed, true);
+  assert.equal(pending.send, null);
+  values.set('recorded-transfer:v1:operation:wallet:swap:swap', JSON.stringify({txId:'b'.repeat(64)}));
+  assert.equal((await api.readPendingWalletOperations('wallet')).swap.txId, 'b'.repeat(64));
+});
+
 test('an abandoned pre-payment, pre-signature intent does not block the next transfer', async () => {
   const h = harness();
   h.values.set(h.key, JSON.stringify(h.ledger));

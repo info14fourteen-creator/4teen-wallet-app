@@ -21,7 +21,7 @@ function scenario() {
   const state = { buys: 0, sends: 0, signs: 0, feeLimit: 0, energy: 1000, deliveredEnergy: 1000, deliveredBandwidth: 2000, fee: 100, estimateFails: false, constantFails: false, deliveryFails: false, confirmFails: false, writeFails: false, pending: null };
   const storage = { getItem: async k => values.get(k) ?? null,
     setItem: async (k,v) => { if (state.writeFails) throw Error('Disk'); values.set(k,v); }, removeItem: async k => values.delete(k) };
-  const recorded = load('./recorded-transfer.ts', { '../../privacy/async-storage': storage });
+  const recorded = load('./recorded-transfer.ts', { '../../privacy/async-storage': storage, './confirmation-poll': confirmationPoll });
   const ledger = load('./operation-ledger.ts', { '../../privacy/async-storage': storage, './recorded-transfer': recorded });
   const fee = load('./operation-fee.ts', {});
   const tronWeb = {
@@ -359,6 +359,30 @@ test('first-use Swap waits for both resources and does not pay a second time for
   await s.restart().executeContractOperation({ ...common, stage: 'swap' });
   assert.equal(s.state.buys, 1);
   assert.equal(s.state.sends, 2);
+});
+
+test('paid Swap refreshes its time-bound calldata after delayed delivery and never rents again', async () => {
+  const s = scenario();
+  const quote = { ...s.input.approval.quote, purpose: 'swap' };
+  const approval = { ...s.input.approval, purpose: 'swap', quote };
+  const sequence = [];
+  let version = 0;
+  const oldBuild = s.input.tronWeb.transactionBuilder.triggerSmartContract;
+  s.input.tronWeb.transactionBuilder.triggerSmartContract = (...args) => {
+    sequence.push(Number(args[3][0].value));
+    return oldBuild(...args);
+  };
+  const input = { ...s.input, approval, stage: 'swap', parameters: [{ type: 'uint256', value: '0' }],
+    refreshSwapParameters: async () => {
+      if (++version === 2) assert.equal(s.state.buys, 1, 'refresh occurs after the paid delivery');
+      return [{ type: 'uint256', value: String(version) }];
+    } };
+  const txId = await s.executeContractOperation(input);
+  assert.equal(await s.restart().executeContractOperation(input), txId);
+  assert.deepEqual(sequence, [2]);
+  assert.equal(version, 2);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
 });
 
 test('an increase above the approved network-burn estimate cannot sign or send a direct Buy', async () => {

@@ -21,9 +21,11 @@ export async function executeContractOperation(input: {
   approval?: OperationFeeApproval; identity: string; stage?: string;
   contractAddress: string; functionSelector: string;
   parameters?: { type: string; value: unknown }[]; callValue?: number;
+  refreshSwapParameters?: () => Promise<{ type: string; value: unknown }[]>;
   beforeBroadcast?: (txId: string, signedTransaction?: unknown) => Promise<void>;
   beforeRentalPayment?: () => void;
   beforeContractSign?: () => void;
+  onRentalProgress?: Parameters<typeof rentEnergyForPurpose>[0]['onProgress'];
 }) {
   const approval = input.approval;
   if (!approval || approval.wallet !== input.wallet) throw new Error('Confirm the transaction fee before sending.');
@@ -33,7 +35,6 @@ export async function executeContractOperation(input: {
     if (await isSupersededOperation(approval)) throw new Error('This quote was replaced. Reopen the operation.');
     let ledger = await readCompletedOperation(approval) ?? await readOperationLedger(input.wallet, approval.purpose);
     if (approval.reuseRentalFromOperationId && ledger?.approval.operationId !== approval.operationId) {
-      input.beforeContractSign?.();
       if (!approval.quote) throw new Error('Previous rental requires reconciliation.');
       await verifyDeliveredRental(approval.quote);
       ledger = await renewPaidSwapApproval({ wallet: input.wallet, approval, identity: input.identity });
@@ -68,7 +69,8 @@ export async function executeContractOperation(input: {
       context: plan,
       send: async beforeBroadcast => {
         const pricing = await getResourceUnitPricing(input.tronWeb);
-        const parameters = input.parameters || [];
+        const refreshSwapParameters = plan.purpose === 'swap' && stage === 'swap' ? input.refreshSwapParameters : undefined;
+        let parameters = refreshSwapParameters ? await refreshSwapParameters() : input.parameters || [];
         const maximum = remainingOperationFee(plan.maxFeeSun, Object.values(saved.stages).map(s => s.feeSun));
         const balance = Number(await input.tronWeb.trx.getBalance(input.wallet));
         // fee_limit also counts delegated Energy; its full TRX equivalent need not
@@ -115,9 +117,10 @@ export async function executeContractOperation(input: {
         if (saved.rentalReservedSun && plan.quote && !Object.keys(saved.stages).length && !plan.reuseRentalFromOperationId) {
           // Unknown purchase/delivery outcomes stop here; never silently pay and burn.
           await rentEnergyForPurpose({ purpose: plan.purpose, wallet: input.wallet, walletId: input.walletId, quote: plan.quote,
-            maxPaymentNetworkFeeSun: plan.paymentSun });
+            maxPaymentNetworkFeeSun: plan.paymentSun, onProgress: input.onRentalProgress });
           // A long delivery can change contract state, dynamic Energy or swap
           // output. Re-simulate the same calldata and approved minimum before signing.
+          if (refreshSwapParameters) parameters = await refreshSwapParameters();
           energy = await simulateEnergy();
         }
         const resources = await input.tronWeb.trx.getAccountResources(input.wallet);
@@ -181,7 +184,8 @@ export async function executeContractOperation(input: {
         return { txId: signed.txID };
       },
       confirm: (txId, transaction) => waitForTransferConfirmation(txId, transaction, {
-        maxWaitMs: plan.purpose === 'direct_buy' ? 5000 : undefined,
+        maxWaitMs: plan.purpose === 'direct_buy' ? 5000 :
+          plan.purpose === 'swap' && stage === 'approval' ? 65_000 : undefined,
         requireContractSuccess: true,
       }),
     }).catch(async error => {

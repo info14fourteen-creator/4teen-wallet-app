@@ -1,4 +1,5 @@
 import AsyncStorage from '../../privacy/async-storage';
+import { receiptOutcome, type TransactionReceipt } from './confirmation-poll';
 
 const inflight = new Map<string, { identity: string; promise: Promise<unknown> }>();
 export const isRecordedTransferActive = (key: string) => inflight.has(key);
@@ -21,6 +22,33 @@ export async function acknowledgeRecordedTransfer(key: string, txId: string) {
   const saved = JSON.parse(raw);
   if (saved.txId !== txId) throw new Error('Transaction acknowledgement mismatch');
   await AsyncStorage.removeItem(storageKey);
+}
+
+// Release a stale SEND journal only after a terminal receipt for its own hash.
+// The currently entered transfer is never signed or sent by reconciliation.
+export async function reconcilePreviousSend(input: {
+  wallet: string;
+  nextIdentity: string;
+  readReceipt: (txId: string) => Promise<TransactionReceipt>;
+  finalize: (txId: string) => Promise<void>;
+}) {
+  const key = `send:${input.wallet}`;
+  const saved = await getRecordedTransfer(key);
+  if (!saved) return 'none';
+  if (saved.identity === input.nextIdentity) return 'same';
+  if (isRecordedTransferActive(key)) return 'pending';
+  let previous: unknown;
+  try { previous = JSON.parse(saved.identity); } catch { return 'pending'; }
+  if (!Array.isArray(previous) || previous[0] !== input.wallet ||
+      typeof previous[1] !== 'string' || !previous[1]) return 'pending';
+  const receipt = await input.readReceipt(saved.txId).catch(() => null);
+  if (!receipt || isRecordedTransferActive(key) ||
+      (await getRecordedTransfer(key))?.txId !== saved.txId) return 'pending';
+  const outcome = receiptOutcome(receipt, saved.txId, previous[1] !== 'trx');
+  if (outcome !== 'confirmed') return outcome;
+  await input.finalize(saved.txId);
+  await acknowledgeRecordedTransfer(key, saved.txId);
+  return 'confirmed';
 }
 
 // Persist the hash before broadcast. An uncertain response must never authorize

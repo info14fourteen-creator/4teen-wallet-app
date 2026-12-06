@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import * as receiptHelpers from './confirmation-poll.ts';
 
 function load(values = new Map(), beforeWrite = () => {}) {
   const module = { exports: {} };
@@ -14,9 +15,35 @@ function load(values = new Map(), beforeWrite = () => {}) {
   const code = ts.transpileModule(readFileSync(new URL('./recorded-transfer.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText;
-  vm.runInNewContext(code, { module, exports: module.exports, require: () => storage });
+  vm.runInNewContext(code, { module, exports: module.exports, require: name =>
+    name === './confirmation-poll' ? receiptHelpers : storage });
   return module.exports;
 }
+
+test('a confirmed older token transfer releases the journal without sending the new transfer', async () => {
+  const id = 'a'.repeat(64), key = 'send:wallet';
+  const old = JSON.stringify(['wallet', 'token', 'previous', '500']);
+  const next = JSON.stringify(['wallet', 'trx', 'new', '1']);
+  const values = new Map([['recorded-transfer:v1:' + key, JSON.stringify({version:1, identity:old, txId:id})]]);
+  const api = load(values);
+  const outcome = await api.reconcilePreviousSend({
+    wallet: 'wallet', nextIdentity: next, readReceipt: async hash => ({ id: hash, blockNumber: 3, receipt: { result: 'SUCCESS' } }),
+    finalize: async hash => assert.equal(hash, id),
+  });
+  assert.equal(outcome, 'confirmed');
+  assert.equal(await api.getRecordedTransfer(key), null);
+});
+
+test('a missing receipt or same intent must not release a recorded transfer', async () => {
+  const id = 'a'.repeat(64), key = 'send:wallet';
+  const identity = JSON.stringify(['wallet', 'token', 'previous', '500']);
+  const values = new Map([['recorded-transfer:v1:' + key, JSON.stringify({version:1, identity, txId:id})]]);
+  const api = load(values);
+  const options = {wallet:'wallet', nextIdentity:'different', readReceipt:async()=>({}), finalize:async()=>assert.fail('pending')};
+  assert.equal(await api.reconcilePreviousSend(options), 'pending');
+  assert.equal(await api.reconcilePreviousSend({...options, nextIdentity:identity, readReceipt:async()=>assert.fail('same intent')}), 'same');
+  assert.equal((await api.getRecordedTransfer(key)).txId, id);
+});
 
 test('lost broadcast response and restart resume the original hash without signing or paying again', async () => {
   const values = new Map();

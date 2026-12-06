@@ -1803,6 +1803,9 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Ambassador registration': 'Регистрация амбассадора',
     'Ambassador withdrawal': 'Вывод наград амбассадора',
     'Continue in background': 'Продолжить в фоне',
+    'Unfinished swap': 'Незавершённый обмен',
+    'Unfinished transfer': 'Незавершённый перевод',
+    'Rental payment sent. Waiting for Energy and Bandwidth…': 'Аренда оплачена. Ждём Energy и Bandwidth…',
     'The paid rental has expired. Do not pay again.': 'Оплаченная аренда истекла. Не оплачивайте её повторно.',
     'Swap resources changed. Review the updated fee. No rental payment was sent.': 'Расход ресурсов изменился. Проверьте обновлённую комиссию. Оплата аренды не отправлена.',
     'The paid rental expired before the swap was sent. You can close this swap without paying again.':
