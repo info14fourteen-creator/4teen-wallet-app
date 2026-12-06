@@ -141,6 +141,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const routeNotice = useRef<{ pathname: string; options: NoticeOptions } | null>(null);
   const persistOnRouteChange = useRef(false);
   const operationQueue = useRef(createOperationNoticeQueue<NoticeOptions>());
+  const sequence = useRef(0);
   const advanceResult = useRef<(key: string) => void>(() => {});
   const noticeRevision = useRef(0);
 
@@ -220,7 +221,14 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   }, [animateOut, clearHideTimer, stopBorderProgress]);
 
   const showNotice = useCallback((input: NoticeOptions, resultKey?: string) => {
-    if (operationQueue.current.active && !resultKey) return;
+    if (!resultKey && (operationQueue.current.active || operationQueue.current.paused ||
+        (input.type === 'error' && input.persistOnRouteChange))) {
+      if (input.type === 'error') {
+        const item = operationQueue.current.enqueue(`local:${++sequence.current}`, input);
+        if (item) showNotice(item.value, item.key);
+      }
+      return;
+    }
     const dedupeKey = buildNoticeDedupeKey(input);
     const now = Date.now();
 
@@ -236,7 +244,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     noticeRevision.current += 1;
-    persistOnRouteChange.current = input.persistOnRouteChange === true;
+    persistOnRouteChange.current = Boolean(resultKey) || input.persistOnRouteChange === true;
 
     clearHideTimer();
     stopBorderProgress();
@@ -308,8 +316,18 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const onRouteChange = useCallback((pathname: string) => {
     const queued = routeNotice.current;
     routeNotice.current = null;
+    if (pathname === '/unlock') {
+      operationQueue.current.pause();
+      hideNotice(); // Do not finish the active result when locking.
+      return;
+    }
+    const result = operationQueue.current.resume();
+    if (result) {
+      showNotice(result.value, result.key);
+      return;
+    }
     if (queued?.pathname === pathname) showNotice(queued.options);
-    else if (!persistOnRouteChange.current || pathname === '/unlock') hideNotice();
+    else if (!persistOnRouteChange.current) hideNotice();
   }, [hideNotice, showNotice]);
 
   const borderPerimeter = useMemo(

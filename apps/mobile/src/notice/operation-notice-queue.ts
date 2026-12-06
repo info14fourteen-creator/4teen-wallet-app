@@ -2,25 +2,36 @@
 export function createOperationNoticeQueue<T>() {
   const seen = new Set<string>();
   const waiting: { key: string; value: T }[] = [];
-  let current: string | undefined;
+  let current: { key: string; value: T } | null = null;
+  let paused = false;
+  const next = () => {
+    if (paused || current) return null;
+    current = waiting.shift() ?? null;
+    return current;
+  };
 
   return {
     enqueue(key: string, value: T) {
       if (seen.has(key)) return null;
       seen.add(key);
-      if (current) {
-        waiting.push({ key, value });
-        return null;
-      }
-      current = key;
-      return { key, value };
+      waiting.push({ key, value });
+      return next();
     },
     finish(key: string) {
-      if (current !== key) return null;
-      const next = waiting.shift() ?? null;
-      current = next?.key;
-      return next;
+      if (paused || current?.key !== key) return null;
+      current = null;
+      return next();
     },
-    get active() { return current; },
+    pause() {
+      paused = true;
+      if (current) waiting.unshift(current);
+      current = null;
+    },
+    resume() {
+      paused = false;
+      return next();
+    },
+    get active() { return current?.key; },
+    get paused() { return paused; },
   };
 }

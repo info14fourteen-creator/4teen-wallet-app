@@ -15,3 +15,15 @@ test('simultaneous results retain their turn, and a second producer cannot re-no
   assert.equal(q.enqueue('tx-two', 'duplicate after close'), null);
   assert.deepEqual(q.enqueue('tx-three', 'a new result'), { key: 'tx-three', value: 'a new result' });
 });
+
+test('locking pauses display without consuming or exposing queued results', () => {
+  const q = createOperationNoticeQueue();
+  q.enqueue('one', 'confirmed');
+  q.pause();
+  assert.equal(q.active, undefined);
+  assert.equal(q.finish('one'), null);
+  assert.equal(q.enqueue('two', 'failed'), null);
+  assert.equal(q.active, undefined);
+  assert.deepEqual(q.resume(), { key: 'one', value: 'confirmed' });
+  assert.deepEqual(q.finish('one'), { key: 'two', value: 'failed' });
+});
