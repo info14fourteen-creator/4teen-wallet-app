@@ -133,7 +133,9 @@ router.post('/rental/quote', async (req, res) => {
     const packageConfig = await getEnergyResalePackage(purpose, {
       wallet,
       requiredEnergy: req.body?.requiredEnergy || req.body?.energyShortfall,
-      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall
+      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall,
+      previewQuoteId: purpose === 'swap' && /^q_[\da-f-]{36}$/i.test(req.body?.previewQuoteId || '')
+        ? req.body.previewQuoteId : undefined
     });
 
     return res.json({
