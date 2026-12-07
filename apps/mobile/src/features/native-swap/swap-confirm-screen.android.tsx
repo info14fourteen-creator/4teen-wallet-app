@@ -48,6 +48,7 @@ import {
   closeDeliveredSwapRental,
   executeSwap,
   restoreSavedSwapDraft,
+  restoreSwapAfterApprovalDraft,
   SavedSwapRentalError,
   SwapFundingError,
   type FourteenSwapReview,
@@ -121,8 +122,8 @@ function getSwapConfirmErrorText(error: unknown) {
 
 export default function SwapConfirmScreen() {
   const router = useRouter();
-  const { historyWalletId, historyOrderId, historyOnly } = useLocalSearchParams<{
-    historyWalletId?: string; historyOrderId?: string; historyOnly?: string;
+  const { historyWalletId, historyOrderId, historyOnly, afterApproval } = useLocalSearchParams<{
+    historyWalletId?: string; historyOrderId?: string; historyOnly?: string; afterApproval?: string;
   }>();
   const notice = useNotice();
   const confirmedNotice = useOperationNotice();
@@ -187,7 +188,7 @@ export default function SwapConfirmScreen() {
 
       const draft = historyWalletId && historyOrderId
         ? await restoreSavedSwapDraft(await getHistorySwap(historyWalletId, historyOrderId))
-        : await getFourteenSwapDraft();
+        : historyWalletId && afterApproval ? await restoreSwapAfterApprovalDraft(historyWalletId) : await getFourteenSwapDraft();
 
       if (!draft) {
         throw new Error(t('Swap request is missing. Go back and build the swap again.'));
@@ -221,7 +222,7 @@ export default function SwapConfirmScreen() {
     } finally {
       setLoading(false);
     }
-  }, [finishSwap, historyOnly, historyOrderId, historyWalletId, t]);
+  }, [afterApproval, finishSwap, historyOnly, historyOrderId, historyWalletId, t]);
 
   const restoreRentalSwap = async (original: SavedSwapRentalError) => {
     setRecovering(true);
@@ -354,6 +355,7 @@ export default function SwapConfirmScreen() {
         walletId: review.wallet.id,
         feeLimitSun: review.resources.swap?.recommendedFeeLimitSun,
         approvalFeeLimitSun: review.resources.approval?.recommendedFeeLimitSun,
+        swapAfterApproval: review.resources.swap ?? undefined,
         onProgress(progress) {
           if (!isBackground() && focusedRef.current) setApprovalStatusMessage(progress.message);
         },

@@ -2908,7 +2908,7 @@ export default function HomeScreen() {
                   <TouchableOpacity accessibilityRole="button" style={styles.historyRow} onPress={() => {
                     const orderId = pendingOps.data.swap?.orderId;
                     router.push({ pathname: '/swap-confirm', params: { historyWalletId: activeWallet!.id,
-                      ...(orderId ? { historyOrderId: orderId } : { historyOnly: '1' }) } });
+                      ...(orderId ? { historyOrderId: orderId } : pendingOps.data.swap?.approvalOnly ? { afterApproval: '1' } : { historyOnly: '1' }) } });
                   }}>
                     <Text style={styles.historyType}>{t('Unfinished swap')}</Text>
                     <Text style={styles.historyCounterparty}>{t('Check status')}</Text>

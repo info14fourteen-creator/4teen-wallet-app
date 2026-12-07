@@ -278,6 +278,35 @@ test('a saved allowance is reconciled as an intermediate stage, not a completed 
   await assert.rejects(h.api.finishOperationLedger('wallet', purpose), /not confirmed/i);
 });
 
+test('a confirmed Swap approval with no rental can be rebound to a fresh authorized quote without signing again', async () => {
+  const h = harness();
+  const identity = JSON.stringify(['swap', 'wallet', 'usdt', '7', '3', { fromTokenId: 'usdt', toTokenId: 'trx' }]);
+  const txId = 'a'.repeat(64);
+  const old = { ...h.ledger.approval, purpose: 'swap', quote: null };
+  await h.api.writeOperationLedger({ ...h.ledger, identity, approval: old, stages: { approval: { txId, feeSun: 3721400 } } });
+  const next = { ...old, operationId: 'new', reuseApprovalFromOperationId: 'old-id', maxFeeSun: 20000000,
+    feeSun: 4000000, paymentSun: 268000, quote: { orderId: 'new-rental' } };
+  assert.equal((await h.api.readPendingWalletOperations('wallet')).swap.approvalConfirmed, true);
+  const renewed = await h.api.renewSwapAfterApproval({ wallet: 'wallet', approval: next, identity });
+  assert.equal(renewed.stages.approval.txId, txId);
+  assert.equal(renewed.stages.approval.feeSun, 3721400);
+  assert.equal(renewed.rentalReservedSun, 0);
+  assert.equal(await h.api.isSupersededOperation(old), true);
+  assert.equal((await h.api.readSwapAfterApproval('wallet')).approval.operationId, 'new');
+});
+
+test('a signed final Swap is never replaced as an approval-only operation', async () => {
+  const h = harness();
+  const identity = JSON.stringify(['swap', 'wallet', 'usdt', '7', '3', { fromTokenId: 'usdt', toTokenId: 'trx' }]);
+  const txId = 'a'.repeat(64);
+  const old = { ...h.ledger.approval, purpose: 'swap', quote: null };
+  await h.api.writeOperationLedger({ ...h.ledger, identity, approval: old, stages: { approval: { txId, feeSun: 10 } } });
+  h.values.set('recorded-transfer:v1:operation:wallet:swap:swap', JSON.stringify({ txId: 'b'.repeat(64) }));
+  await assert.rejects(h.api.renewSwapAfterApproval({ wallet: 'wallet',
+    approval: { ...old, operationId: 'new', reuseApprovalFromOperationId: 'old-id' }, identity }), /reconciliation/);
+  assert.equal(await h.api.isSupersededOperation(old), false);
+});
+
 test('equivalent decimal formatting resumes the paid swap without changing its economic intent', () => {
   const { api } = harness();
   const original = JSON.stringify(['swap', 'wallet', 'usdt', '5', '3', { toTokenId: 'trx' }]);

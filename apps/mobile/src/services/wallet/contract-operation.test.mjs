@@ -54,6 +54,13 @@ function scenario() {
       rentEnergyForPurpose: async ({ quote: activeQuote }) => { if (!state.pending) state.buys++; state.pending = activeQuote; if(state.deliveryFails) throw Error('Delivery pending'); } },
     './recorded-transfer': recorded, './operation-ledger': ledger, './operation-fee': fee, './confirmation-poll': confirmationPoll,
     '../swap/universal-route': { MAX_SWAP_BANDWIDTH: 4096,
+      resourceDeficits: (stages, available, payment = 0) => {
+        let { staked, free } = available;
+        const spend = bytes => staked >= bytes ? ((staked -= bytes), 0) : free >= bytes ? ((free -= bytes), 0) : bytes;
+        const paymentBurnBytes = spend(payment);
+        return { energy: Math.max(0, stages.reduce((sum, stage) => sum + stage.estimatedEnergy, 0) - available.energy),
+          burnBandwidth: stages.reduce((sum, stage) => sum + spend(stage.estimatedBandwidth), 0), paymentBurnBytes };
+      },
       simulateSwapCall: async () => ({ result: { result: !state.constantFails }, energy_used: state.energy,
         transaction: { ret: [{}] } }) },
     './tron-fee': feeSimulation,
@@ -463,9 +470,12 @@ for (const [purpose, selector] of [
 
 test('first-use Swap waits for both resources and does not pay a second time for the swap after approve', async () => {
   const s = scenario();
+  s.state.ownFree = 268;
+  s.state.deliveredEnergy = 2000;
   const quote = { ...s.input.approval.quote, purpose: 'swap', energyQuantity: 2000 };
   const approval = { ...s.input.approval, purpose: 'swap', quote, maxFeeSun: 15000 };
-  const common = { ...s.input, approval, identity: 'new-swap' };
+  const common = { ...s.input, approval, identity: 'new-swap',
+    swapAfterApproval: { estimatedEnergy: 1000, estimatedBandwidth: 300 } };
   s.state.deliveryFails = true;
   await assert.rejects(s.executeContractOperation({ ...common, stage: 'approval' }), /Delivery pending/);
   assert.equal(s.state.sends, 0);
@@ -475,6 +485,24 @@ test('first-use Swap waits for both resources and does not pay a second time for
   assert.equal(s.state.buys, 1);
   assert.equal(s.state.sends, 2);
 });
+
+for (const cases of ['no rental', 'short quoted Energy', 'short quoted Bandwidth', 'short delivered Bandwidth']) {
+  test(`first-use Swap does not sign Approve if there is ${cases} for both steps`, async () => {
+    const s = scenario();
+    s.state.ownFree = 268;
+    const quote = { ...s.input.approval.quote, purpose: 'swap',
+      energyQuantity: cases === 'short quoted Energy' ? 1000 : 2000,
+      bandwidthQuantity: cases === 'short quoted Bandwidth' ? 300 : 600 };
+    s.state.deliveredBandwidth = cases === 'short delivered Bandwidth' ? 300 : 600;
+    s.state.deliveredEnergy = 2000;
+    const approval = { ...s.input.approval, purpose: 'swap', quote: cases === 'no rental' ? null : quote, maxFeeSun: 15000 };
+    await assert.rejects(s.executeContractOperation({ ...s.input, approval, identity: 'new-swap', stage: 'approval',
+      swapAfterApproval: { estimatedEnergy: 1000, estimatedBandwidth: 300 } }), /cover|not ready|rental/i);
+    assert.equal(s.state.signs, 0);
+    assert.equal(s.state.sends, 0);
+    assert.equal(s.state.buys, cases === 'short delivered Bandwidth' ? 1 : 0);
+  });
+}
 
 test('paid Swap refreshes its time-bound calldata after delayed delivery and never rents again', async () => {
   const s = scenario();

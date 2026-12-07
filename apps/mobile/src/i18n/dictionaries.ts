@@ -1809,6 +1809,9 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Rental payment sent. Waiting for Energy and Bandwidth…': 'Аренда оплачена. Ждём Energy и Bandwidth…',
     'The paid rental has expired. Do not pay again.': 'Оплаченная аренда истекла. Не оплачивайте её повторно.',
     'Swap resources changed. Review the updated fee. No rental payment was sent.': 'Расход ресурсов изменился. Проверьте обновлённую комиссию. Оплата аренды не отправлена.',
+    'Resources do not cover both swap steps. Approval was not sent.': 'Не хватает ресурсов на оба шага обмена. Разрешение не отправлено.',
+    'Rental quote no longer covers both swap steps. No payment was sent.': 'Котировка больше не покрывает оба шага обмена. Оплата не отправлена.',
+    'Bandwidth fee for the rental payment changed. No payment was sent.': 'Комиссия Bandwidth за платёж аренды изменилась. Оплата не отправлена.',
     'The paid rental expired before the swap was sent. You can close this swap without paying again.':
       'Аренда истекла до отправки обмена. Этот обмен можно закрыть без новой оплаты.',
     'Maximum extra network fee after rental': 'Максимальная доплата сети после аренды',

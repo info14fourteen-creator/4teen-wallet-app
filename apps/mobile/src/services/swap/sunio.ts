@@ -29,7 +29,7 @@ import { SUNIO_UNIVERSAL_ROUTER_ADDRESS as ROUTER } from './disclosure';
 import { buildUniversalCall, MAX_SWAP_BANDWIDTH, measureSwapBandwidth, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, selectFundedSwapRoute, simulateSwapCall, simulationSucceeded, swapRentalDeficits, validateRoute } from './universal-route';
 import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
 import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental, verifySwapRentalCanBeClosed } from '../energy-resale';
-import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
+import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, readSwapAfterApproval, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
 import type { FourteenSwapDraft } from './draft';
 import { executeContractOperation, SwapEnergyRequoteError } from '../wallet/contract-operation';
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
@@ -697,15 +697,26 @@ export async function buildSwapReview(input: {
     throw new Error(translateNow('Previous operation requires reconciliation.'));
   await clearUnstartedOperationLedger(owner, 'swap', Boolean(pending));
   let paidRental: Awaited<ReturnType<typeof readRenewablePaidSwap>> = null;
-  if (pending || await readOperationLedger(owner, 'swap')) {
-    const existing = await readOperationLedger(owner, 'swap');
+  let confirmedApproval: Awaited<ReturnType<typeof readSwapAfterApproval>> = null;
+  const existing = await readOperationLedger(owner, 'swap');
+  const matchesIntent = (identity: string) => matchesPaidSwapIntent(identity, {
+    wallet: owner, source: source.address, targetTokenId: target.tokenId, amount: amountIn, slippage: input.slippage,
+  });
+  if (existing && (!existing.approval.quote || existing.approval.reuseApprovalFromOperationId) &&
+      !existing.rentalReservedSun && !pending) {
+    const finalTxId = existing.stages.swap?.txId ?? (await getRecordedTransfer(`operation:${owner}:swap:swap`))?.txId;
+    if (finalTxId && matchesIntent(existing.identity)) throw new ConfirmationPendingError(finalTxId);
+    if (!matchesIntent(existing.identity) || finalTxId) throw new Error(translateNow('Previous operation requires reconciliation.'));
+    if (!existing.stages.approval) {
+      await reconcileRecordedContract(owner, 'swap', readSwapReceipt, { stage: 'approval', matchesIntent });
+    }
+    confirmedApproval = await readSwapAfterApproval(owner);
+    if (!confirmedApproval) throw new Error(translateNow('Previous operation requires reconciliation.'));
+  } else if (pending || existing) {
     if (!existing?.approval.quote || existing.approval.quote.orderId !== pending?.orderId ||
         !await readRecordedRental(existing.approval.quote)) {
       throw new Error(translateNow('Previous operation requires reconciliation.'));
     }
-    const matchesIntent = (identity: string) => matchesPaidSwapIntent(identity, {
-      wallet: owner, source: source.address, targetTokenId: target.tokenId, amount: amountIn, slippage: input.slippage,
-    });
     const savedRentalError = (canResume: boolean, expired = false, signed = false) =>
       new SavedSwapRentalError(wallet.id, existing.approval.quote!.orderId!, existing.approval.operationId!, canResume, expired, signed);
     const finalTxId = existing.stages.swap?.txId ?? (await getRecordedTransfer(`operation:${owner}:swap:swap`))?.txId;
@@ -764,7 +775,7 @@ export async function buildSwapReview(input: {
     ]);
     return estimateStage(simulated, bandwidth, stageOptions);
   })();
-  if (paidRental?.stages.approval && approval) {
+  if ((paidRental?.stages.approval || confirmedApproval) && approval) {
     throw new Error(translateNow('Previous operation requires reconciliation.'));
   }
   const tokenIn = !isNativeSwapToken(source);
@@ -782,6 +793,7 @@ export async function buildSwapReview(input: {
   const measuredRoutes = !paidRental && previewPermit ? routes.filter(route =>
     swapEnergyMeasurements.has(swapMeasureKey(owner, amountRaw, slippage, route))) : [];
   const reviewedRoutes = measuredRoutes.length ? measuredRoutes : routes;
+  let missingFirstUseRental = false;
   for (let i = 0; i < reviewedRoutes.length; i += 3) {
     const batch = await Promise.allSettled(reviewedRoutes.slice(i, i + 3).map(async route => {
       const encoded = buildUniversalCall(route.apiRoute, slippage, deadline);
@@ -824,7 +836,11 @@ export async function buildSwapReview(input: {
         rentalPrice = await rentalPrices.get(key)!;
       }
       const estimatedPaymentSun = required.paymentBurnBytes * pricing.bandwidthSun;
-      if (rentalPrice && rentalPrice.amountSun + estimatedPaymentSun >= burnSun) rentalPrice = null;
+      if (approval && (required.energy || required.bandwidth) && !rentalPrice) {
+        missingFirstUseRental = true;
+        throw new Error('Resources do not cover both swap steps. Approval was not sent.');
+      }
+      if (!approval && rentalPrice && rentalPrice.amountSun + estimatedPaymentSun >= burnSun) rentalPrice = null;
       const paymentSun = rentalPrice ? estimatedPaymentSun : 0;
       const feeSun = rentalPrice ? rentalPrice.amountSun + paymentSun : burnSun;
       const maxFeeSun = (rentalPrice?.amountSun ?? 0) + paymentSun + stages.reduce((sum, stage) =>
@@ -841,16 +857,17 @@ export async function buildSwapReview(input: {
       throw new SavedSwapRentalError(wallet.id, paidRental.approval.quote.orderId, paidRental.approval.operationId, false);
     }
     if (requiredSun !== null && requiredSun > trxBalance) throw new SwapFundingError(requiredSun, trxBalance);
+    if (missingFirstUseRental) throw new Error(translateNow('Resources do not cover both swap steps. Approval was not sent.'));
     throw new Error(translateNow('Unable to build swap review.'));
   }
   const now = Date.now();
   const offer = best.rentalPrice ? await lockSwapRental(owner, best.required.energy, best.required.bandwidth, best.rentalPrice) : null;
-  const quote = paidRental?.approval.quote ?? (offer && Number(offer.amountSun) + best.paymentSun < best.burnSun ? offer : null);
+  const quote = paidRental?.approval.quote ?? (offer && (approval || Number(offer.amountSun) + best.paymentSun < best.burnSun) ? offer : null);
   const selectedFee = quote && !paidRental ? Number(quote.amountSun) + best.paymentSun : best.burnSun;
   if (selectedFee + callValueSun > trxBalance) throw new SwapFundingError(selectedFee + callValueSun, trxBalance);
   const paidCost = paidRental?.rentalReservedSun ?? 0;
   const rentalFallbackSun = quote ? rentalFallbackLimit(Number(quote.amountSun)) : 0;
-  const previouslySpent = Object.values(paidRental?.stages ?? {}).reduce((total, stage) => total + stage.feeSun, 0);
+  const previouslySpent = Object.values((paidRental ?? confirmedApproval)?.stages ?? {}).reduce((total, stage) => total + stage.feeSun, 0);
   const approvalPlan = { operationId: randomUUID(), wallet: owner, purpose: 'swap' as const,
     feeSun: selectedFee + paidCost, burnEstimateSun: paidRental ? undefined : best.burnSun,
     maxFeeSun: best.maxFeeSun - (best.rentalPrice?.amountSun ?? 0) - best.paymentSun
@@ -858,7 +875,8 @@ export async function buildSwapReview(input: {
     maxExecutionBurnSun: quote ? undefined : best.burnSun,
     rentalFallbackSun,
     paymentSun: paidRental?.approval.paymentSun ?? (quote ? best.paymentSun : 0), quote,
-    reuseRentalFromOperationId: paidRental?.approval.operationId };
+    reuseRentalFromOperationId: paidRental?.approval.operationId,
+    reuseApprovalFromOperationId: confirmedApproval?.approval.operationId };
   const minimum = BigInt(best.route.expectedOutRaw) * (10000n - slippage) / 10000n;
   return {
     wallet, inputToken: { ...source, balanceFormatted: source.balanceFormatted ?? '', balance: source.balance ?? 0 },
@@ -913,6 +931,7 @@ export async function executeSwap(input: {
   walletId?: string;
   feeLimitSun?: number;
   approvalFeeLimitSun?: number;
+  swapAfterApproval?: { estimatedEnergy: number; estimatedBandwidth: number };
   feeApproval?: OperationFeeApproval;
   expiresAt: number;
   usesPermit: boolean;
@@ -971,11 +990,15 @@ export async function executeSwap(input: {
         checkAllowance(tronWeb, owner, sourceToken, input.amountIn),
         getRecordedTransfer(`operation:${owner}:swap:approval`),
       ]);
-      if ((!input.feeApproval.reuseRentalFromOperationId && recorded) || !allowance.hasEnoughAllowance) {
+      if (input.feeApproval.reuseApprovalFromOperationId && !allowance.hasEnoughAllowance) {
+        throw new Error('Token allowance changed. Review the swap again.');
+      }
+      if ((!input.feeApproval.reuseRentalFromOperationId && !input.feeApproval.reuseApprovalFromOperationId && recorded) || !allowance.hasEnoughAllowance) {
         if (!input.approvalFeeLimitSun && !recorded) throw new Error('Token allowance changed. Review the swap again.');
         report({ step: 'approval-required', message: 'Approval required before swap.' });
         approvalTxid = await executeContractOperation({ tronWeb, privateKey, wallet: owner, walletId: wallet.id,
           approval: input.feeApproval, identity: operationIdentity, stage: 'approval', beforeRentalPayment, onRentalProgress,
+          swapAfterApproval: input.swapAfterApproval,
           beforeBroadcast: async txid => {
             report({ step: 'approval-submitted', message: 'Approval transaction sent.', txid });
           },
@@ -1078,7 +1101,26 @@ async function readSavedRental(input: SavedSwapRentalError) {
 
 export async function restoreSavedSwapDraft(input: SavedSwapRentalError): Promise<FourteenSwapDraft> {
   const { wallet, ledger } = await readSavedRental(input);
-  const intent = readSavedSwapIntent(ledger.identity);
+  return draftFromSwapIdentity(wallet, ledger.identity);
+}
+
+export async function restoreSwapAfterApprovalDraft(walletId: string): Promise<FourteenSwapDraft> {
+  const wallet = await getWalletById(walletId);
+  if (!wallet || await getPendingEnergyRentalQuote('swap', wallet.address))
+    throw new Error(translateNow('Previous operation requires reconciliation.'));
+  const previous = await readOperationLedger(wallet.address, 'swap');
+  if (!previous || (previous.approval.quote && !previous.approval.reuseApprovalFromOperationId) || previous.rentalReservedSun)
+    throw new Error(translateNow('Previous operation requires reconciliation.'));
+  if (!previous.stages.approval) {
+    await reconcileRecordedContract(wallet.address, 'swap', readSwapReceipt, { stage: 'approval' });
+  }
+  const ledger = await readSwapAfterApproval(wallet.address);
+  if (!ledger) throw new Error(translateNow('Previous operation requires reconciliation.'));
+  return draftFromSwapIdentity(wallet, ledger.identity);
+}
+
+async function draftFromSwapIdentity(wallet: WalletMeta, identity: string): Promise<FourteenSwapDraft> {
+  const intent = readSavedSwapIntent(identity);
   if (!intent || intent.wallet !== wallet.address) throw new Error(translateNow('Previous operation requires reconciliation.'));
   const read = async (tokenId: string): Promise<SwapTokenMeta> => {
     const token = await getTokenDetails(wallet.address, tokenId, false, wallet.id);

@@ -71,13 +71,16 @@ export function writeOperationLedger(value: OperationLedger) {
 }
 
 export async function readPendingWalletOperations(wallet: string) {
-  const [ledger, send, finalSwap, sendLedger, sendStage] = await Promise.all([
+  const [ledger, send, finalSwap, sendLedger, sendStage, swapApproval] = await Promise.all([
     readOperationLedger(wallet, 'swap'), getRecordedTransfer(`send:${wallet}`),
     getRecordedTransfer(`operation:${wallet}:swap:swap`),
     readOperationLedger(wallet, 'send_transfer'), getRecordedTransfer(`operation:${wallet}:send_transfer:execute`),
+    getRecordedTransfer(`operation:${wallet}:swap:approval`),
   ]);
   const orderId = ledger?.approval.quote?.orderId;
   const txId = ledger?.stages.swap?.txId ?? finalSwap?.txId;
+  const approvalOnly = Boolean(ledger && !txId && !ledger.rentalReservedSun &&
+    (ledger.stages.approval?.txId || swapApproval?.txId));
   let sendIntent: { tokenId: string; recipient: string; amount: string } | null = null;
   if (send) {
     try {
@@ -98,8 +101,8 @@ export async function readPendingWalletOperations(wallet: string) {
   const paidSend = unsent && rentOrder && payment?.identity === JSON.stringify([wallet, rentOrder, sendQuote?.paymentAddress, sendQuote?.amountTrx])
     ? { ...unsent, orderId: rentOrder } : null;
   return {
-    swap: txId || (orderId && ledger && ledger.rentalReservedSun > 0)
-      ? { orderId, txId, approvalConfirmed: Boolean(ledger?.stages.approval) } : null,
+    swap: txId || approvalOnly || (orderId && ledger && ledger.rentalReservedSun > 0)
+      ? { orderId: approvalOnly ? undefined : orderId, txId, approvalOnly, approvalConfirmed: Boolean(ledger?.stages.approval) } : null,
     send: send && sendIntent ? { ...sendIntent, txId: send.txId }
       : contractSend && contractSendId ? { ...contractSend, amount: '', txId: contractSendId } : null,
     paidSend,
@@ -187,6 +190,40 @@ export async function readRenewablePaidSwap(wallet: string) {
   const recordedApproval = await getRecordedTransfer(`operation:${wallet}:swap:approval`);
   if (recordedApproval && ledger.stages.approval?.txId !== recordedApproval.txId) return null;
   return ledger;
+}
+
+export async function readSwapAfterApproval(wallet: string) {
+  const ledger = await readOperationLedger(wallet, 'swap');
+  const recorded = await getRecordedTransfer(`operation:${wallet}:swap:approval`);
+  const stage = ledger?.stages.approval;
+  if (!ledger?.approval.operationId || (ledger.approval.quote && !ledger.approval.reuseApprovalFromOperationId) ||
+      ledger.rentalReservedSun !== 0 ||
+      !stage || !/^[a-f0-9]{64}$/i.test(stage.txId) || !Number.isSafeInteger(stage.feeSun) || stage.feeSun < 0 ||
+      Object.keys(ledger.stages).some(key => key !== 'approval') || (recorded && recorded.txId !== stage.txId) ||
+      await readCompletedOperation(ledger.approval) || await getRecordedTransfer(`operation:${wallet}:swap:swap`)) return null;
+  return ledger;
+}
+
+// Rebind the mined allowance to the same intent. Never re-submit it and
+// never replace a signed exchange or an order whose payment may be in flight.
+export function renewSwapAfterApproval(input: { wallet: string; approval: OperationFeeApproval; identity: string }) {
+  const { wallet, approval, identity } = input;
+  return serialize(wallet, 'swap', async () => {
+    const previous = await readSwapAfterApproval(wallet);
+    const intent = readSavedSwapIntent(identity);
+    if (!previous || !intent || intent.wallet !== wallet ||
+        !matchesPaidSwapIntent(previous.identity, intent) || approval.wallet !== wallet || approval.purpose !== 'swap' ||
+        !approval.operationId || approval.operationId === previous.approval.operationId ||
+        approval.reuseRentalFromOperationId || approval.reuseApprovalFromOperationId !== previous.approval.operationId ||
+        !Number.isSafeInteger(approval.maxFeeSun) || !Number.isSafeInteger(approval.feeSun) || approval.feeSun < 0 ||
+        approval.maxFeeSun < approval.feeSun + previous.stages.approval.feeSun) {
+      throw new Error('Previous operation requires reconciliation.');
+    }
+    const renewed = { ...previous, intentId: previous.intentId ?? previous.approval.operationId, approval, identity };
+    await storage.setItem(supersededKey(previous.approval), renewed.intentId!);
+    await write(renewed);
+    return renewed;
+  });
 }
 
 function canonicalDecimal(value: unknown) {
