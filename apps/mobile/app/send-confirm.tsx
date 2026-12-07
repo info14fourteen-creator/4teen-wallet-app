@@ -24,7 +24,7 @@ import { useApprovedOperationReview } from '../src/ui/use-approved-operation-rev
 import { useOperationNotice } from '../src/ui/use-operation-notice';
 import { closeExpiredSendTransfer, closeSettledSendTransfer, detachSettledTransferRental, prepareSettledTransferRentalDetach, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError } from '../src/services/energy-resale';
 import { archiveUnsentTransfer, isSupersededOperation, readCompletedOperation, readOperationLedger } from '../src/services/wallet/operation-ledger';
-import { matchPaidSend, paidSendResourcesReady, reviewDeliveredPaidSend, samePaidSend, type PaidSendResume } from '../src/services/wallet/paid-send-resume';
+import { matchPaidSend, paidSendResourcesReady, resolvePaidSendForReview, samePaidSend, type PaidSendResume } from '../src/services/wallet/paid-send-resume';
 import { bandwidthRentalAfterPayment, matchesSavedTransferIntent, practicalTransferRental, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
 import { isApprovedOperationActive } from '../src/services/wallet/approved-operation';
 import { operationLabels } from '../src/services/wallet/operation-receipts';
@@ -84,7 +84,7 @@ function resolveParam(value: string | string[] | undefined) {
 
 type SendAuthRequest = { review: SendAssetTransferEstimate; resume: PaidSendResume | null };
 type PaidSendState = { review: SendAssetTransferEstimate; resume: PaidSendResume | null;
-  status: 'ready' | 'resources_unavailable' | 'different_draft' | 'unverified' };
+  status: 'ready' | 'resources_unavailable' | 'unverified' };
 
 async function readPaidSendEvidence(wallet: string) {
   const [ledger, pending, send, execute] = await Promise.all([
@@ -395,16 +395,32 @@ export default function SendConfirmScreen() {
         try {
           if (payment) {
             try {
-              const result = await reviewDeliveredPaidSend(estimate, evidence,
-                () => recoverRecordedRentalOnReturn(prior,
-                  () => !cancelled && !isApprovedOperationActive(wallet.address, 'send_transfer')),
-                () => estimateAssetTransfer({ tokenId: estimate.token.tokenId, toAddress: estimate.recipientAddress,
-                  amount: estimate.token.amount, expectedWalletAddress: wallet.address, expectedWalletId: wallet.id }));
+              const allowed = () => !cancelled && !isApprovedOperationActive(wallet.address, 'send_transfer');
+              const refreshEstimate = () => estimateAssetTransfer({ tokenId: estimate.token.tokenId, toAddress: estimate.recipientAddress,
+                amount: estimate.token.amount, expectedWalletAddress: wallet.address, expectedWalletId: wallet.id });
+              const result = await resolvePaidSendForReview(estimate, evidence, {
+                historyOrderId: historyRentalOrderId,
+                verifyDelivery: () => recoverRecordedRentalOnReturn(prior, allowed),
+                readFreshReview: refreshEstimate,
+                releaseSettledDraft: async orderId => {
+                  if (!allowed()) return false;
+                  const active = await getActiveWallet();
+                  return active?.id === wallet.id && active.address === wallet.address && allowed()
+                    ? closeSettledSendTransfer(wallet.address, orderId) : false;
+                },
+              });
+              if (result.status === 'fresh') {
+                if (!cancelled) {
+                  clearWalletRuntimeCaches(wallet.address);
+                  const fresh = await refreshEstimate();
+                  if (!cancelled) setEstimate(fresh);
+                }
+                return;
+              }
               if (!cancelled) {
                 setPendingTransfer({ recipient: ledger ? readSavedTransferIntent(ledger.identity)?.recipient : undefined,
                   rental: { orderId: prior.orderId, paymentConfirmed: true } });
-                setPaidSend({ review: estimate, resume: result?.resume ?? null, status: !result ? 'different_draft' :
-                  result.ready ? 'ready' : 'resources_unavailable' });
+                setPaidSend({ review: estimate, resume: 'resume' in result ? result.resume : null, status: result.status });
               }
               return;
             } catch (error) {
@@ -949,15 +965,13 @@ export default function SendConfirmScreen() {
               </View>
 
               {rentalFailure || pendingTransfer || visiblePaidSend ? (
-                <View style={styles.detailCard}>
-                  <View style={styles.detailRow}>
+                <View style={[styles.detailCard, styles.rentalStatusCard]}>
+                  <View>
                     <Text accessibilityLiveRegion="polite" style={styles.detailLabel}>{rentalFailure?.message ||
                       (visiblePaidSend?.status === 'ready'
                         ? t('Rental paid. Authenticate to resume the original transfer without paying for another rental.')
                         : visiblePaidSend?.status === 'resources_unavailable'
                         ? t('The paid rental was delivered, but the required resources are no longer available. The transfer was not sent.')
-                        : visiblePaidSend?.status === 'different_draft'
-                        ? t('A paid rental is saved. Use the original wallet, token, recipient, and amount to resume.')
                         : visiblePaidSend?.status === 'unverified'
                         ? t('The original paid transfer could not be verified. Check its status before trying again.')
                         : pendingTransfer?.rental ? pendingTransfer.rental.paymentConfirmed
@@ -971,14 +985,14 @@ export default function SendConfirmScreen() {
                   {pendingTransfer?.recipient ? <Text style={styles.detailLabel}>{pendingTransfer.recipient}</Text> : null}
                   {visiblePaidSend?.status === 'ready' ? (
                     <TouchableOpacity accessibilityRole="button"
-                      style={[styles.primaryButton, (refreshing || sending) && styles.primaryButtonDisabled]}
+                      style={[styles.primaryButton, styles.rentalStatusAction, (refreshing || sending) && styles.primaryButtonDisabled]}
                       disabled={refreshing || sending} onPress={handleResume}>
                       {sending ? <ActivityIndicator color={colors.white} /> : (
                         <Text style={styles.primaryButtonText}>{t('Resume paid transfer').toUpperCase()}</Text>
                       )}
                     </TouchableOpacity>
                   ) : null}
-                  <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} disabled={refreshing || sending} onPress={() => void handleRefresh()}>
+                  <TouchableOpacity accessibilityRole="button" style={[styles.secondaryButton, styles.rentalStatusAction]} disabled={refreshing || sending} onPress={() => void handleRefresh()}>
                     <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>
                   </TouchableOpacity>
                   {closeableOrderId ? (
@@ -991,7 +1005,7 @@ export default function SendConfirmScreen() {
                           {t('The previous transfer could not be closed. Check its status before trying again.')}
                         </Text>
                       ) : null}
-                      <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton}
+                      <TouchableOpacity accessibilityRole="button" style={[styles.secondaryButton, styles.rentalStatusAction]}
                         disabled={refreshing || sending} onPress={() => void handleCloseExpired()}>
                         <Text style={styles.secondaryButtonText}>{t('Close previous transfer').toUpperCase()}</Text>
                       </TouchableOpacity>
@@ -1273,6 +1287,14 @@ const styles = StyleSheet.create({
     borderColor: colors.lineSoft,
     backgroundColor: colors.surfaceSoft,
     paddingHorizontal: 14,
+  },
+  rentalStatusCard: {
+    marginTop: 14,
+    paddingVertical: 14,
+    gap: 10,
+  },
+  rentalStatusAction: {
+    marginTop: 0,
   },
 
   detailRow: {

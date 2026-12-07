@@ -2,6 +2,7 @@ import type { EnergyResaleQuote } from '../energy-resale';
 import type { OperationLedger } from './operation-ledger';
 import type { OperationFeeApproval } from './operation-fee';
 import type { SendAssetTransferEstimate } from './send';
+import { matchesSavedTransferIntent, readSavedTransferIntent } from './transfer-fee.ts';
 
 export type PaidSendResume = {
   walletId: string;
@@ -73,4 +74,37 @@ export async function reviewDeliveredPaidSend(review: SendAssetTransferEstimate,
   const fresh = await readFreshReview();
   if (!samePaidSend(resume, matchPaidSend(fresh, evidence))) return null;
   return { resume, ready: paidSendResourcesReady(resume, fresh) };
+}
+
+export async function resolvePaidSendForReview(review: SendAssetTransferEstimate, evidence: Evidence, input: {
+  historyOrderId?: string;
+  verifyDelivery: () => Promise<string>;
+  readFreshReview: () => Promise<SendAssetTransferEstimate>;
+  releaseSettledDraft: (orderId: string) => Promise<boolean>;
+}): Promise<{ status: 'fresh' | 'unverified' } | { status: 'ready' | 'resources_unavailable'; resume: PaidSendResume }> {
+  const { ledger, pending, payment } = evidence;
+  const { wallet, requestedTokenId, token, recipientAddress } = review;
+  const quote = ledger?.approval.quote;
+  if (!ledger || !quote?.orderId || !payment || evidence.hasFinalTransfer ||
+      Object.keys(ledger.stages).length || (pending && !sameOrder(quote, pending)) ||
+      !readSavedTransferIntent(ledger.identity) || token.tokenId !== requestedTokenId || token.isNative ||
+      wallet.kind === 'watch-only' || ledger.approval.purpose !== 'send_transfer' ||
+      ledger.approval.wallet !== wallet.address || quote.wallet !== wallet.address ||
+      quote.purpose !== 'send_transfer' || quote.mode !== 'tronix' || !/^[a-f0-9]{64}$/i.test(payment.txId) ||
+      payment.identity !== JSON.stringify([wallet.address, quote.orderId, quote.paymentAddress, quote.amountTrx])) {
+    return { status: 'unverified' };
+  }
+
+  const sameIntent = matchesSavedTransferIntent(ledger.identity, {
+    tokenId: token.tokenId, recipient: recipientAddress, amountRaw: token.amountRaw,
+  });
+  if (input.historyOrderId && (input.historyOrderId !== quote.orderId || !sameIntent)) return { status: 'unverified' };
+  if (sameIntent && !evidence.superseded) {
+    const result = await reviewDeliveredPaidSend(review, evidence, input.verifyDelivery, input.readFreshReview);
+    return result ? { status: result.ready ? 'ready' : 'resources_unavailable', resume: result.resume } : { status: 'unverified' };
+  }
+  if (input.historyOrderId || await input.verifyDelivery() !== payment.txId) return { status: 'unverified' };
+  // The caller checks the ledger again under its lock. Never give the new draft
+  // the old lease's authorization; only re-price against the current account.
+  return { status: await input.releaseSettledDraft(quote.orderId) ? 'fresh' : 'unverified' };
 }

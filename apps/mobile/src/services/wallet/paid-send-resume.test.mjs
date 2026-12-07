@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchPaidSend, samePaidSend, paidSendResourcesReady, reviewDeliveredPaidSend } from './paid-send-resume.ts';
+import * as paidSend from './paid-send-resume.ts';
+const { matchPaidSend, samePaidSend, paidSendResourcesReady, reviewDeliveredPaidSend } = paidSend;
 
 const wallet = { id: 'original-wallet-id', address: 'sender', kind: 'seed' };
 const quote = { orderId: 'original-order', purpose: 'send_transfer', mode: 'tronix', wallet: wallet.address,
@@ -80,4 +81,49 @@ test('an unmatched payment never reaches the resource estimate', async () => {
   const result = await reviewDeliveredPaidSend(review, evidence, async () => 'b'.repeat(64),
     async () => assert.fail('payment mismatch must stop before review'));
   assert.equal(result, null);
+});
+
+test('a different amount with a verified settled rental releases the old draft for a fresh quote', async () => {
+  const next = { ...review, token: { ...review.token, amountRaw: '1150000' } };
+  const events = [];
+  const result = await paidSend.resolvePaidSendForReview(next, evidence, {
+    verifyDelivery: async () => { events.push('verify original payment'); return hash; },
+    readFreshReview: async () => assert.fail('the new amount may not inherit the paid rental'),
+    releaseSettledDraft: async orderId => { events.push(orderId); return true; },
+  });
+  assert.equal(result.status, 'fresh');
+  assert.deepEqual(events, ['verify original payment', 'original-order']);
+});
+
+test('opening history never closes a paid rental against a different draft', async () => {
+  const next = { ...review, token: { ...review.token, amountRaw: '1150000' } };
+  const result = await paidSend.resolvePaidSendForReview(next, evidence, {
+    historyOrderId: 'original-order',
+    verifyDelivery: async () => hash,
+    readFreshReview: async () => assert.fail('cannot resume another draft'),
+    releaseSettledDraft: async () => assert.fail('explicit recovery may not close'),
+  });
+  assert.equal(result.status, 'unverified');
+});
+
+test('never releases a prior SEND when the payment mismatches or a final transfer was recorded', async () => {
+  for (const [previous, verifiedHash] of [[evidence, 'b'.repeat(64)], [{ ...evidence, hasFinalTransfer: true }, hash]]) {
+    const next = { ...review, token: { ...review.token, amountRaw: '1150000' } };
+    const result = await paidSend.resolvePaidSendForReview(next, previous, {
+      verifyDelivery: async () => verifiedHash,
+      readFreshReview: async () => assert.fail('cannot resume an ambiguous transfer'),
+      releaseSettledDraft: async () => assert.fail('cannot clear ambiguous evidence'),
+    });
+    assert.equal(result.status, 'unverified');
+  }
+});
+
+test('the same amount retains the original paid order and can resume but never releases it for a fresh quote', async () => {
+  const result = await paidSend.resolvePaidSendForReview(review, evidence, {
+    verifyDelivery: async () => hash,
+    readFreshReview: async () => review,
+    releaseSettledDraft: async () => assert.fail('this would charge again for the same transfer'),
+  });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.resume.resumePaidRental.orderId, 'original-order');
 });
