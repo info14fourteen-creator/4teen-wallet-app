@@ -568,6 +568,10 @@ export default function SendConfirmScreen() {
           : {}),
       });
 
+      completed = true;
+      preserveNoticeOnExitRef.current = true;
+      confirmedNotice(result.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', isBackground());
+
       setPasscodeOpen(false);
       setPasscodeDigits('');
       setPasscodeError('');
@@ -625,9 +629,6 @@ export default function SendConfirmScreen() {
         // The transfer has already confirmed. Retain recovery state and report success.
         console.warn('[4TEEN] Confirmed transfer cleanup pending', cleanupError);
       }
-      completed = true;
-      preserveNoticeOnExitRef.current = true;
-      confirmedNotice(result.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', isBackground());
     } catch (error) {
       console.warn(error);
       if (error instanceof RentalDeliveryFailedError) {

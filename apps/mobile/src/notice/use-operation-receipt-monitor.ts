@@ -80,6 +80,12 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
           for (const purpose of operationPurposes) {
             if (!allowed() || isExecutingContract(wallet.address) || isRecordedTransferActive(`send:${wallet.address}`)) break;
             if (path.current === screenForPurpose[purpose] || isApprovedOperationActive(wallet.address, purpose)) continue;
+            const hasFinalHash = async () => {
+              const stage = purpose === 'swap' ? 'swap' : 'execute';
+              if (await getRecordedTransfer(`operation:${wallet.address}:${purpose}:${stage}`)) return true;
+              return purpose === 'send_transfer' && Boolean(await getRecordedTransfer(`send:${wallet.address}`));
+            };
+            if (await hasFinalHash()) continue;
             const quote = await getPendingEnergyRentalQuote(purpose, wallet.address).catch(() => null);
             if (!quote?.orderId || !await readRecordedRental(quote).catch(() => null)) continue;
             const seen = `seen-rental-outcome:v1:${wallet.address}:${quote.orderId}`;
@@ -89,24 +95,29 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
               () => 'delivered', error => error instanceof RentalDeliveryFailedError ? 'failed' : null,
             );
             if (!allowed() || !outcome || isExecutingContract(wallet.address) || isApprovedOperationActive(wallet.address, purpose) ||
+                await hasFinalHash() ||
                 (await getPendingEnergyRentalQuote(purpose, wallet.address).catch(() => null))?.orderId !== quote.orderId) continue;
             await storage.setItem(seen, outcome);
             if (!allowed()) {
               if (!isLocalDeletionInProgress()) await storage.removeItem(seen);
               return;
             }
-            if (outcome === 'failed') notice.showOperationResult(`rental:${quote.orderId}`, 'error',
-              t('The paid rental could not be used. Check the original order.'));
-            else notice.showNotice({ type: 'neutral', duration: 5000, persistOnRouteChange: true,
-              message: t('Rental delivered. Reopen the original operation to continue.') });
-            return;
+            if (outcome === 'failed') {
+              notice.showOperationResult(`rental:${quote.orderId}`, 'error',
+                t('The paid rental could not be used. Check the original order.'));
+              return;
+            }
+            // Delivery changes the available resources, not the result of the
+            // wallet operation. Only a chain receipt can announce success.
+            clearWalletRuntimeCaches(wallet.address);
+            triggerWalletDataRefresh();
           }
         }
       } catch {
         // A storage or connection failure is not a transaction result.
       } finally { running = false; }
     }
-    const timer = setInterval(() => void check(), 8500);
+    const timer = setInterval(() => void check(), 4500);
     const subscription = AppState.addEventListener('change', next => { if (next === 'active') void check(); });
     void check();
     return () => { live = false; clearInterval(timer); subscription.remove(); };

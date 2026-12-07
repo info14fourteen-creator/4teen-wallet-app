@@ -28,6 +28,8 @@ import {
 import {
   NAV_HEADER_TOP_PADDING,
   NAV_HEADER_DROP_OFFSET,
+  NAV_HEADER_HEIGHT,
+  NAV_HEADER_SIDE_PADDING,
 } from '../ui/navigation.constants';
 import { createOperationNoticeQueue } from './operation-notice-queue';
 
@@ -82,8 +84,8 @@ const NoticeContext = createContext<NoticeContextValue | null>(null);
 
 const NOTICE_RADIUS = 14;
 const NOTICE_STROKE = 1.5;
-const EXTRA_MS_PER_LINE = 1400;
 const NOTICE_DEDUPE_WINDOW_MS = 2200;
+const OPERATION_PROGRESS_MS = 3000;
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const AnimatedRect = Animated.createAnimatedComponent(Rect);
@@ -106,10 +108,6 @@ function getRoundedRectPerimeter(width: number, height: number, r: number) {
   return 2 * (width + height - 4 * clampedRadius) + 2 * Math.PI * clampedRadius;
 }
 
-function getEffectiveDuration(baseDuration: number, lineCount: number) {
-  return baseDuration + Math.max(0, lineCount - 1) * EXTRA_MS_PER_LINE;
-}
-
 function buildNoticeDedupeKey(input: Pick<NoticeOptions, 'type' | 'message' | 'dismissMode' | 'actions'>) {
   const type = input.type ?? 'neutral';
   const dismissMode = input.dismissMode ?? 'auto';
@@ -125,7 +123,6 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const insets = useSafeAreaInsets();
   const [notice, setNotice] = useState<InternalNotice | null>(null);
   const [boxSize, setBoxSize] = useState<NoticeBoxSize>({ width: 0, height: 0 });
-  const [messageLineCount, setMessageLineCount] = useState(0);
 
   const nextIdRef = useRef(1);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -133,7 +130,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const recentNoticeKeysRef = useRef<Map<string, number>>(new Map());
   const routeNotice = useRef<{ pathname: string; options: NoticeOptions } | null>(null);
   const operationQueue = useRef(createOperationNoticeQueue<NoticeOptions>());
-  const progressNotices = useRef(new Map<symbol, string>());
+  const progressNotices = useRef(new Map<symbol, { message: string; shown: boolean }>());
   const presentedProgress = useRef<symbol | null>(null);
   const restoreProgress = useRef<(except?: symbol | null) => void>(() => {});
   const displayedNotice = useRef<InternalNotice | null>(null);
@@ -204,7 +201,6 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     presentedProgress.current = null;
     setNotice(null);
     setBoxSize({ width: 0, height: 0 });
-    setMessageLineCount(0);
   }, []);
 
   const dismissNotice = useCallback(() => {
@@ -230,10 +226,15 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   }, [dismissNotice]);
 
   const showNotice = useCallback((input: NoticeOptions, resultKey?: string, progressKey?: symbol) => {
-    if (!resultKey && !progressKey && (input.type ?? 'neutral') === 'neutral' &&
-        Array.from(progressNotices.current.values()).includes(input.message)) {
-      restoreProgress.current();
-      return;
+    if (!resultKey && !progressKey && (input.type ?? 'neutral') === 'neutral') {
+      for (const progress of progressNotices.current.values()) {
+        if (progress.message !== input.message) continue;
+        if (!displayedNotice.current && !operationQueue.current.active && !operationQueue.current.paused) {
+          progress.shown = false;
+          restoreProgress.current();
+        }
+        return;
+      }
     }
     if (!resultKey && (input.persistOnRouteChange || operationQueue.current.active || operationQueue.current.paused)) {
       if (input.persistOnRouteChange || input.type === 'error') {
@@ -270,22 +271,22 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     displayedNotice.current = prepared;
     presentedProgress.current = progressKey ?? null;
     setBoxSize({ width: 0, height: 0 });
-    setMessageLineCount(0);
     setNotice(prepared);
   }, [clearHideTimer, opacity, stopBorderProgress, translateY]);
 
   restoreProgress.current = except => {
     if (operationQueue.current.active || operationQueue.current.paused || displayedNotice.current) return;
-    for (const [key, message] of progressNotices.current) {
-      if (key === except) continue;
-      showNotice({ message, type: 'neutral', dismissMode: 'sticky' }, undefined, key);
+    for (const [key, progress] of progressNotices.current) {
+      if (key === except || progress.shown) continue;
+      progress.shown = true;
+      showNotice({ message: progress.message, type: 'neutral', duration: OPERATION_PROGRESS_MS }, undefined, key);
       break;
     }
   };
 
   const showOperationProgress = useCallback((message: string) => {
     const key = Symbol();
-    progressNotices.current.set(key, message);
+    progressNotices.current.set(key, { message, shown: false });
     restoreProgress.current();
     return () => {
       progressNotices.current.delete(key);
@@ -300,7 +301,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   };
   const showOperationResult = useCallback((key: string, type: 'success' | 'error', message: string) => {
     const resultKey = /^[a-f0-9]{64}$/i.test(key) ? key.toLowerCase() : key;
-    const item = operationQueue.current.enqueue(resultKey, { type, message, duration: 4500, persistOnRouteChange: true });
+    const item = operationQueue.current.enqueue(resultKey, { type, message, duration: type === 'success' ? 4000 : 5000, persistOnRouteChange: true });
     if (item) showNotice(item.value, item.key);
   }, [showNotice]);
 
@@ -341,60 +342,30 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     [boxSize.height, boxSize.width]
   );
 
-  const effectiveDuration = useMemo(() => {
-    if (!notice || messageLineCount <= 0) return 0;
-    return getEffectiveDuration(notice.duration, messageLineCount);
-  }, [messageLineCount, notice]);
-
   const isAutoNotice = notice?.dismissMode === 'auto';
-  const isMeasured = boxSize.width > 0 && boxSize.height > 0 && messageLineCount > 0;
-  const canRunAutoTimeline = Boolean(notice && isAutoNotice && isMeasured && borderPerimeter > 0 && effectiveDuration > 0);
 
   useEffect(() => {
     if (!notice) return;
-
-    const shouldAnimateIn = animatedNoticeIdRef.current !== notice.id;
-
-    if (notice.dismissMode !== 'auto') {
-      if (shouldAnimateIn) {
-        animateIn();
-        animatedNoticeIdRef.current = notice.id;
-      }
-
-      clearHideTimer();
-      stopBorderProgress();
-
-      return () => {
-        clearHideTimer();
-      };
-    }
-
-    if (!canRunAutoTimeline) {
-      clearHideTimer();
-      resetBorderProgress();
-      return () => {
-        clearHideTimer();
-      };
-    }
-
-    if (shouldAnimateIn) {
+    if (animatedNoticeIdRef.current !== notice.id) {
       animateIn();
       animatedNoticeIdRef.current = notice.id;
     }
-
     clearHideTimer();
+    if (notice.dismissMode !== 'auto') {
+      stopBorderProgress();
+      return;
+    }
     resetBorderProgress();
-
     Animated.timing(borderProgress, {
       toValue: 0,
-      duration: effectiveDuration,
+      duration: notice.duration,
       easing: Easing.linear,
       useNativeDriver: false,
     }).start();
 
     hideTimerRef.current = setTimeout(() => {
-      dismissNotice();
-    }, effectiveDuration);
+      if (displayedNotice.current?.id === notice.id) dismissNotice();
+    }, notice.duration);
 
     return () => {
       clearHideTimer();
@@ -403,9 +374,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   }, [
     animateIn,
     borderProgress,
-    canRunAutoTimeline,
     clearHideTimer,
-    effectiveDuration,
     dismissNotice,
     notice,
     resetBorderProgress,
@@ -471,7 +440,9 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
               top:
                 Math.max(insets.top, NAV_HEADER_TOP_PADDING) +
                 NAV_HEADER_DROP_OFFSET +
-                51,
+                NAV_HEADER_HEIGHT + 8,
+              left: Math.max(insets.left, NAV_HEADER_SIDE_PADDING),
+              right: Math.max(insets.right, NAV_HEADER_SIDE_PADDING),
             },
           ]}
         >
@@ -535,11 +506,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
             <View style={styles.content}>
               <View style={styles.textWrap}>
                 <Text
-                  onTextLayout={(event) => {
-                    if (displayedNotice.current?.id !== notice.id) return;
-                    const nextCount = Math.max(1, event.nativeEvent.lines.length || 1);
-                    setMessageLineCount((current) => (current === nextCount ? current : nextCount));
-                  }}
+                  accessibilityLiveRegion="polite"
                   style={[styles.message, { color: messageColor }]}
                 >
                   {notice.message}
@@ -604,11 +571,10 @@ const styles = StyleSheet.create({
   },
 
   notice: {
-    width: '92%',
+    width: '100%',
     maxWidth: 420,
-    paddingHorizontal: 18,
-    paddingTop: 18,
-    paddingBottom: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
     borderRadius: NOTICE_RADIUS,
     backgroundColor: 'rgba(26,26,26,0.98)',
     shadowColor: '#000',
@@ -626,7 +592,7 @@ const styles = StyleSheet.create({
   content: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 8,
+    marginHorizontal: 28,
   },
 
   textWrap: {
@@ -644,8 +610,8 @@ const styles = StyleSheet.create({
 
   closeButton: {
     position: 'absolute',
-    top: -12,
-    right: -12,
+    top: 6,
+    right: 6,
     width: 34,
     height: 34,
     borderWidth: 1,

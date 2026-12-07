@@ -66,9 +66,9 @@ function harness() {
     },
     'react-native-svg': { default: 'Svg', Rect: 'Rect' },
     '@expo/vector-icons': { Ionicons: 'Icon' },
-    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0 }) },
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 42, left: 0, right: 0 }) },
     '../theme/tokens': { colors: {}, fontFamilies: {}, radius: {} },
-    '../ui/navigation.constants': { NAV_HEADER_TOP_PADDING: 0, NAV_HEADER_DROP_OFFSET: 0 },
+    '../ui/navigation.constants': { NAV_HEADER_TOP_PADDING: 10, NAV_HEADER_DROP_OFFSET: 2, NAV_HEADER_HEIGHT: 52, NAV_HEADER_SIDE_PADDING: 20 },
     './operation-notice-queue': queue,
   };
   const exported = {};
@@ -96,11 +96,10 @@ function harness() {
   }
   return {
     get notice() { return render().props.value; },
-    message() { return nodes(render()).find(node => node.props.onTextLayout)?.props.children; },
+    message() { return nodes(render()).find(node => node.props.accessibilityLiveRegion === 'polite')?.props.children; },
     measure() {
       const children = nodes(render());
       children.find(node => node.props.onLayout).props.onLayout({ nativeEvent: { layout: { width: 320, height: 58 } } });
-      children.find(node => node.props.onTextLayout).props.onTextLayout({ nativeEvent: { lines: [{}] } });
       render();
     },
     dismiss() { nodes(render()).find(node => node.type === 'Button').props.onPress(); },
@@ -184,7 +183,7 @@ test('a route-persistent rental delivery notice is deferred, not discarded, whil
   assert.equal(h.message(), message);
 });
 
-test('active transaction status survives navigation and disappears when the job settles', () => {
+test('active transaction status survives navigation for three seconds without becoming a sticky banner', () => {
   const h = harness();
   const overlay = Symbol();
   h.notice.setPresentationBlocked(overlay, true);
@@ -193,13 +192,39 @@ test('active transaction status survives navigation and disappears when the job 
   h.notice.onRouteChange('/wallet');
   h.notice.setPresentationBlocked(overlay, false);
   assert.equal(h.message(), 'Transfer in progress');
-  h.measure();
-  h.advance(12_000);
+  h.advance(2999);
   assert.equal(h.message(), 'Transfer in progress');
+  h.advance(1);
+  assert.equal(h.message(), undefined);
   h.notice.showOperationResult('tx', 'success', 'Transfer confirmed');
   clear();
   assert.equal(h.message(), 'Transfer confirmed');
   h.dismiss();
+  assert.equal(h.message(), undefined);
+});
+
+test('the final result replaces progress and expires even if native layout never reports dimensions', () => {
+  const h = harness();
+  const clear = h.notice.showOperationProgress('Transfer in progress');
+  h.notice.showOperationResult('tx', 'success', 'Transfer confirmed');
+  assert.equal(h.message(), 'Transfer confirmed');
+  h.advance(3999);
+  assert.equal(h.message(), 'Transfer confirmed');
+  h.advance(1);
+  assert.equal(h.message(), undefined, 'old progress must not return after the final result');
+  clear();
+});
+
+test('layout and duplicate results do not restart the dismissal clock', () => {
+  const h = harness();
+  h.notice.showOperationResult('tx', 'error', 'Transfer failed');
+  assert.equal(h.message(), 'Transfer failed');
+  h.advance(3000);
+  h.notice.showOperationResult('tx', 'error', 'Duplicate failure');
+  h.measure();
+  h.advance(1999);
+  assert.equal(h.message(), 'Transfer failed');
+  h.advance(1);
   assert.equal(h.message(), undefined);
 });
 
