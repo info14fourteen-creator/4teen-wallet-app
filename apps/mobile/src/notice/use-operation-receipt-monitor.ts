@@ -5,7 +5,7 @@ import { useI18n } from '../i18n';
 import { isLocalDeletionInProgress } from '../privacy/deletion-barrier';
 import storage from '../privacy/async-storage';
 import { readSolidTransferReceipt } from '../services/wallet/send';
-import { getPendingEnergyRentalQuote, readRecordedRental, verifyDeliveredRental, RentalDeliveryFailedError } from '../services/energy-resale';
+import { getPendingEnergyRentalQuote, readRecordedRental, recoverRecordedRentalOnReturn, RentalDeliveryFailedError } from '../services/energy-resale';
 import { clearWalletRuntimeCaches } from '../services/tron/api';
 import { listWallets } from '../services/wallet/storage';
 import { isExecutingContract } from '../services/wallet/operation-ledger';
@@ -21,8 +21,8 @@ const screenForPurpose = {
 } as const;
 
 const journalPrefix = 'recorded-transfer:v1:';
-// Watches signed transactions only. Does not read private keys, sign, issue a
-// new rental, rebroadcast or mark the screen's operation journal complete.
+// Watches signed transactions and may re-register proof of an already signed
+// rental payment. Does not read private keys, sign or broadcast anything.
 export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
   const { t } = useI18n();
   const notice = useNotice();
@@ -84,7 +84,8 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
             if (!quote?.orderId || !await readRecordedRental(quote).catch(() => null)) continue;
             const seen = `seen-rental-outcome:v1:${wallet.address}:${quote.orderId}`;
             if (await storage.getItem(seen)) continue;
-            const outcome = await verifyDeliveredRental(quote).then(
+            const outcome = await recoverRecordedRentalOnReturn(quote, () => allowed() &&
+              !isExecutingContract(wallet.address) && !isApprovedOperationActive(wallet.address, purpose)).then(
               () => 'delivered', error => error instanceof RentalDeliveryFailedError ? 'failed' : null,
             );
             if (!allowed() || !outcome || isExecutingContract(wallet.address) || isApprovedOperationActive(wallet.address, purpose) ||

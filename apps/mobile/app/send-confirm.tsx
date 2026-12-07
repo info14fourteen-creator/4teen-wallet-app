@@ -3,6 +3,7 @@ import { OperationFeeDetails } from '../src/ui/operation-fee-details';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Linking,
   RefreshControl,
   ScrollView,
@@ -11,7 +12,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { Image } from 'expo-image';
@@ -23,7 +24,7 @@ import { useApprovedOperationReview } from '../src/ui/use-approved-operation-rev
 import { useOperationNotice } from '../src/ui/use-operation-notice';
 import { closeExpiredSendTransfer, closeSettledSendTransfer, detachSettledTransferRental, prepareSettledTransferRentalDetach, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError } from '../src/services/energy-resale';
 import { archiveUnsentTransfer, isSupersededOperation, readCompletedOperation, readOperationLedger } from '../src/services/wallet/operation-ledger';
-import { matchPaidSend, paidSendResourcesReady, samePaidSend, type PaidSendResume } from '../src/services/wallet/paid-send-resume';
+import { matchPaidSend, paidSendResourcesReady, reviewDeliveredPaidSend, samePaidSend, type PaidSendResume } from '../src/services/wallet/paid-send-resume';
 import { bandwidthRentalAfterPayment, matchesSavedTransferIntent, practicalTransferRental, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
 import { isApprovedOperationActive } from '../src/services/wallet/approved-operation';
 import { operationLabels } from '../src/services/wallet/operation-receipts';
@@ -58,6 +59,7 @@ import {
   getEnergyResaleQuote,
   getPendingEnergyRentalQuote,
   readRecordedRental,
+  recoverRecordedRentalOnReturn,
   verifyDeliveredRental,
   completeEnergyRental,
   reconcileConfirmedSendRental,
@@ -393,14 +395,16 @@ export default function SendConfirmScreen() {
         try {
           if (payment) {
             try {
-              const verifiedHash = await verifyDeliveredRental(prior);
-              if (verifiedHash !== payment.txId) return showUnresolved({ orderId: prior.orderId, paymentConfirmed: false });
-              const resume = matchPaidSend(estimate, evidence);
+              const result = await reviewDeliveredPaidSend(estimate, evidence,
+                () => recoverRecordedRentalOnReturn(prior,
+                  () => !cancelled && !isApprovedOperationActive(wallet.address, 'send_transfer')),
+                () => estimateAssetTransfer({ tokenId: estimate.token.tokenId, toAddress: estimate.recipientAddress,
+                  amount: estimate.token.amount, expectedWalletAddress: wallet.address, expectedWalletId: wallet.id }));
               if (!cancelled) {
                 setPendingTransfer({ recipient: ledger ? readSavedTransferIntent(ledger.identity)?.recipient : undefined,
                   rental: { orderId: prior.orderId, paymentConfirmed: true } });
-                setPaidSend({ review: estimate, resume, status: !resume ? 'different_draft' :
-                  paidSendResourcesReady(resume, estimate) ? 'ready' : 'resources_unavailable' });
+                setPaidSend({ review: estimate, resume: result?.resume ?? null, status: !result ? 'different_draft' :
+                  result.ready ? 'ready' : 'resources_unavailable' });
               }
               return;
             } catch (error) {
@@ -804,6 +808,15 @@ export default function SendConfirmScreen() {
       setRefreshing(false);
     }
   }, [estimate, load, rentalFailure, sending]);
+
+  const checkingRental = Boolean(estimate && pendingTransfer?.rental && !visiblePaidSend && !rentalFailure);
+  useFocusEffect(useCallback(() => {
+    if (!checkingRental) return;
+    const onReturn = AppState.addEventListener('change', state => {
+      if (state === 'active') void handleRefresh();
+    });
+    return () => onReturn.remove();
+  }, [checkingRental, handleRefresh]));
 
   const closeableOrderId = rentalFailure?.status === 'expired' ? rentalFailure.orderId :
     visiblePaidSend?.status === 'resources_unavailable' ? visiblePaidSend.resume?.resumePaidRental.orderId : undefined;

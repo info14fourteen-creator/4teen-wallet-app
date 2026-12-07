@@ -64,3 +64,13 @@ export function paidSendResourcesReady(saved: PaidSendResume, { resources }: Sen
     .every(value => Number.isSafeInteger(value) && value >= 0) &&
     energyPriceSun > 0 && bandwidthShortfall === 0 && energyShortfall * energyPriceSun <= burnLimit;
 }
+
+export async function reviewDeliveredPaidSend(review: SendAssetTransferEstimate, evidence: Evidence,
+  verifyDelivery: () => Promise<string>, readFreshReview: () => Promise<SendAssetTransferEstimate>) {
+  const hash = await verifyDelivery();
+  const resume = matchPaidSend(review, evidence);
+  if (!resume || hash !== resume.resumePaidRental.paymentTxId) return null;
+  const fresh = await readFreshReview();
+  if (!samePaidSend(resume, matchPaidSend(fresh, evidence))) return null;
+  return { resume, ready: paidSendResourcesReady(resume, fresh) };
+}

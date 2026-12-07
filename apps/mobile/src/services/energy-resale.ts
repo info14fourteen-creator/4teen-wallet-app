@@ -34,6 +34,7 @@ export type EnergyResaleQuote = {
   label?: string;
   orderId?: string;
   quoteId?: string;
+  slug?: string;
   expiresAt?: string | null;
 };
 
@@ -71,7 +72,7 @@ export type EnergyResaleProgress = {
 };
 
 export class RentalDeliveryPendingError extends Error {
-  constructor(readonly orderId: string, readonly paymentConfirmed = false) {
+  constructor(readonly orderId: string, readonly paymentConfirmed = false, readonly proofCanBeRetried = false) {
     super('Rental delivery is pending. Do not pay again.');
   }
 }
@@ -134,7 +135,9 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote) {
   if (result.paymentTxHash !== saved.txId || result.paymentStatus !== 'confirmed' || result.fulfillmentStatus !== 'completed' ||
       !(Number(result.energyAmount) >= Number(quote.energyQuantity)) ||
       !(Number(result.bandwidthAmount) >= Number(quote.bandwidthQuantity ?? 0))) {
-    throw new RentalDeliveryPendingError(quote.orderId, result.paymentTxHash === saved.txId && result.paymentStatus === 'confirmed');
+    const matchedPayment = result.paymentTxHash === saved.txId;
+    throw new RentalDeliveryPendingError(quote.orderId, matchedPayment && result.paymentStatus === 'confirmed',
+      matchedPayment || !result.paymentTxHash);
   }
   return saved.txId;
 }
@@ -220,20 +223,51 @@ export async function closeSettledSendTransfer(wallet: string, orderId: string) 
 }
 
 export async function reconcilePaidRental(quote: EnergyResaleQuote) {
+  return recoverRecordedRentalOnReturn(quote);
+}
+
+const recoveryProofAttempts = new Map<string, number>();
+const RECOVERY_PROOF_INTERVAL_MS = 30_000;
+
+// Recover protocol delivery, not authorization to spend. This is safe to call
+// from a status check or when returning to the app after a process restart.
+export async function recoverRecordedRentalOnReturn(quote: EnergyResaleQuote, allowed = () => true) {
   try {
     return await verifyDeliveredRental(quote);
   } catch (error) {
-    if (!(error instanceof RentalDeliveryPendingError)) throw error;
-    await registerRecordedRentalPayment(quote);
-    return verifyDeliveredRental(quote);
+    if (!(error instanceof RentalDeliveryPendingError) || !error.proofCanBeRetried ||
+        !quote.wallet || !quote.orderId || !allowed()) throw error;
+    const purpose = quote.purpose as EnergyResalePurpose;
+    const key = pendingRentalKey(purpose, quote.wallet);
+    if (rentalInflight.has(key)) throw error;
+    const current = await getPendingEnergyRentalQuote(purpose, quote.wallet);
+    if (!current || current.orderId !== quote.orderId || current.paymentAddress !== quote.paymentAddress ||
+        current.amountSun !== quote.amountSun || current.amountTrx !== quote.amountTrx) throw error;
+    const payment = await readRecordedRental(current);
+    if (!payment || !allowed() || rentalInflight.has(key)) throw error;
+    const proofKey = `${current.orderId}:${payment.txId}`;
+    const now = Date.now();
+    for (const [prior, timestamp] of recoveryProofAttempts) {
+      if (now - timestamp >= RECOVERY_PROOF_INTERVAL_MS) recoveryProofAttempts.delete(prior);
+    }
+    if (recoveryProofAttempts.has(proofKey)) throw error;
+    recoveryProofAttempts.set(proofKey, now);
+    await registerRecordedRentalPayment(current, undefined, { expectedHash: payment.txId, allowed });
+    if (!allowed()) throw error;
+    return verifyDeliveredRental(current);
   }
 }
 
-async function registerRecordedRentalPayment(quote: EnergyResaleQuote, metadata?: Record<string, unknown>) {
+async function registerRecordedRentalPayment(quote: EnergyResaleQuote, metadata?: Record<string, unknown>,
+  recovery?: { expectedHash: string; allowed: () => boolean }) {
   const payment = await readRecordedRental(quote);
   if (!payment || !quote.orderId || !quote.wallet) throw new Error('Stored rental requires reconciliation');
+  if (recovery && (payment.txId !== recovery.expectedHash || !recovery.allowed() ||
+      rentalInflight.has(pendingRentalKey(quote.purpose, quote.wallet)))) return;
+  const slug = quote.purpose === 'ambassador_registration' ? quote.slug : undefined;
+  if (quote.purpose === 'ambassador_registration' && (typeof slug !== 'string' || !/^[a-z0-9_-]{3,24}$/.test(slug))) return;
   await confirmEnergyResalePayment({
-    metadata,
+    metadata: slug ? { ...metadata, slug } : metadata,
     purpose: quote.purpose as EnergyResalePurpose,
     wallet: quote.wallet,
     rentalOrderId: quote.orderId,
@@ -682,9 +716,19 @@ async function rentEnergyOnce(input: RentalInput) {
   if (saved && saved.orderId !== input.quote.orderId) {
     throw new RentalDeliveryPendingError(saved.orderId!);
   }
-  const quote = saved || input.quote;
+  let quote = saved || input.quote;
   if (quote.mode !== 'tronix' || !quote.orderId || quote.wallet !== input.wallet || quote.purpose !== input.purpose) {
     throw new Error('A valid TronixRent order is required before payment');
+  }
+  const orderId = quote.orderId;
+  if (quote.purpose === 'ambassador_registration') {
+    const slug = quote.slug ?? input.quote.slug ?? input.metadata?.slug;
+    if (typeof slug !== 'string' || !/^[a-z0-9_-]{3,24}$/.test(slug) ||
+        (input.quote.slug !== undefined && input.quote.slug !== slug) ||
+        (input.metadata?.slug !== undefined && input.metadata.slug !== slug)) {
+      throw new Error('The original ambassador slug is required to confirm this rental.');
+    }
+    if (quote.slug !== slug) quote = { ...quote, slug };
   }
   if (quote.expiresAt && Date.parse(quote.expiresAt) <= Date.now()) {
     const payment = await getRecordedTransfer(`rental:${input.wallet}:${quote.orderId}`);
@@ -693,7 +737,7 @@ async function rentEnergyOnce(input: RentalInput) {
       throw new Error('Transaction fee expired. Refresh before approval.');
     }
   }
-  if (!saved) await AsyncStorage.setItem(pendingRentalKey(input.purpose, input.wallet), JSON.stringify(quote));
+  if (saved !== quote) await AsyncStorage.setItem(pendingRentalKey(input.purpose, input.wallet), JSON.stringify(quote));
   const paymentKey = `rental:${input.wallet}:${quote.orderId}`;
   const payment = await runRecordedTransfer({
     key: paymentKey,
@@ -731,9 +775,9 @@ async function rentEnergyOnce(input: RentalInput) {
     } catch (error) {
       if (!(error instanceof RentalDeliveryPendingError)) throw error;
       if (attempt === 66) throw error;
-      if (attempt < 4 || attempt % 6 === 0) await registerRecordedRentalPayment(quote, input.metadata);
+      if (error.proofCanBeRetried && (attempt < 4 || attempt % 6 === 0)) await registerRecordedRentalPayment(quote, input.metadata);
       await wait(5000);
     }
   }
-  throw new RentalDeliveryPendingError(quote.orderId);
+  throw new RentalDeliveryPendingError(orderId);
 }

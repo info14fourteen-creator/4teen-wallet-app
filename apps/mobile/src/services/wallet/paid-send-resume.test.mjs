@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { matchPaidSend, samePaidSend, paidSendResourcesReady } from './paid-send-resume.ts';
+import { matchPaidSend, samePaidSend, paidSendResourcesReady, reviewDeliveredPaidSend } from './paid-send-resume.ts';
 
 const wallet = { id: 'original-wallet-id', address: 'sender', kind: 'seed' };
 const quote = { orderId: 'original-order', purpose: 'send_transfer', mode: 'tronix', wallet: wallet.address,
@@ -61,4 +61,23 @@ test('completed rental alone is not enough: live bandwidth and Energy must still
   assert.equal(paidSendResourcesReady(saved, { ...review, resources: { ...review.resources, energyShortfall: 1 } }), false);
   assert.equal(paidSendResourcesReady(saved, { ...review, resources: { ...review.resources, bandwidthShortfall: 1 } }), false);
   assert.equal(paidSendResourcesReady(saved, { ...review, resources: { ...review.resources, energyPriceSun: NaN } }), false);
+});
+
+test('paid SEND reads fresh resources after delivery, not the review acquired while the order was pending', async () => {
+  const stale = { ...review, resources: { ...review.resources, energyShortfall: 65000, bandwidthShortfall: 300 } };
+  const result = await reviewDeliveredPaidSend(stale, evidence, async () => hash, async () => review);
+  assert.equal(result?.ready, true);
+  assert.equal(result?.resume.resumePaidRental.orderId, quote.orderId);
+});
+
+test('a different transfer at the fresh quote cannot use the original rental', async () => {
+  const result = await reviewDeliveredPaidSend(review, evidence, async () => hash,
+    async () => ({ ...review, recipientAddress: 'other' }));
+  assert.equal(result, null);
+});
+
+test('an unmatched payment never reaches the resource estimate', async () => {
+  const result = await reviewDeliveredPaidSend(review, evidence, async () => 'b'.repeat(64),
+    async () => assert.fail('payment mismatch must stop before review'));
+  assert.equal(result, null);
 });

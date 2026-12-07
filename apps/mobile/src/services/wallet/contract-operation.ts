@@ -41,6 +41,7 @@ export async function executeContractOperation(input: {
   beforeBroadcast?: (txId: string, signedTransaction?: unknown) => Promise<void>;
   beforeRentalPayment?: () => void;
   beforeContractSign?: () => void;
+  rentalMetadata?: { slug: string };
   resumePaidRental?: PaidSendResume;
   onRentalProgress?: Parameters<typeof rentEnergyForPurpose>[0]['onProgress'];
 }) {
@@ -175,7 +176,7 @@ export async function executeContractOperation(input: {
         } else if (saved.rentalReservedSun && plan.quote && !Object.keys(saved.stages).length && !plan.reuseRentalFromOperationId) {
           // Unknown purchase/delivery outcomes stop here; never silently pay and burn.
           await rentEnergyForPurpose({ purpose: plan.purpose, wallet: input.wallet, walletId: input.walletId, quote: plan.quote,
-            maxPaymentNetworkFeeSun: plan.paymentSun, onProgress: input.onRentalProgress });
+            maxPaymentNetworkFeeSun: plan.paymentSun, metadata: input.rentalMetadata, onProgress: input.onRentalProgress });
           // A long delivery can change contract state, dynamic Energy or swap
           // output. Re-simulate the same calldata and approved minimum before signing.
           if (refreshSwapParameters) parameters = await refreshSwapParameters();

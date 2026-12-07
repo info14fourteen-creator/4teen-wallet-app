@@ -77,7 +77,11 @@ function harness() {
           } }) };
         }
         if (url.includes('/confirm')) {
-          state.confirms.push(JSON.parse(options.body));
+          const payload = JSON.parse(options.body);
+          if (state.requiredSlug && payload.slug !== state.requiredSlug) {
+            return { ok: false, status: 400, json: async () => ({ ok: false, error: 'slug is required' }) };
+          }
+          state.confirms.push(payload);
           if (state.failure === 'confirm') throw new Error('API unavailable');
           return { ok: true, status: 202, json: async () => ({ ok: true, result: { status: 'processing_tronix' } }) };
         }
@@ -98,10 +102,80 @@ function harness() {
     });
     return { ...rental, ...coordinator, ...ledger, ...recorded };
   }
-  return { state, restart, input: { purpose: 'send_transfer', wallet: 'wallet', quote: {
+  return { state, values, restart, input: { purpose: 'send_transfer', wallet: 'wallet', quote: {
     ...quote, energyQuantity: 60000, bandwidthQuantity: 300,
   } } };
 }
+
+for (const purpose of ['send_transfer', 'swap']) {
+  test(`${purpose}: returning to the app recovers the recorded payment without signing, renting or sending again`, async () => {
+    const h = harness();
+    const original = { ...quote, purpose };
+    h.state.failure = 'confirm';
+    await assert.rejects(h.restart().rentEnergyForPurpose({ ...h.input, purpose, quote: original }), /pending/i);
+    h.state.failure = null;
+    h.state.confirms.length = 0;
+    const api = h.restart();
+    const outcomes = await Promise.allSettled([
+      api.recoverRecordedRentalOnReturn(original, () => true),
+      api.recoverRecordedRentalOnReturn(original, () => true),
+    ]);
+    assert.ok(outcomes.some(outcome => outcome.status === 'fulfilled' && outcome.value === 'a'.repeat(64)));
+    assert.equal(h.state.confirms.length, 1);
+    assert.equal(h.state.confirms[0].rentalOrderId, 'order-1');
+    assert.equal(h.state.confirms[0].paymentTxId, 'a'.repeat(64));
+    assert.equal(h.state.broadcasts, 1);
+    assert.equal(h.state.finalBroadcasts, 0);
+  });
+}
+
+test('return recovery does not register if server already matched another payment', async () => {
+  const h = harness();
+  h.state.failure = 'confirm';
+  await assert.rejects(h.restart().rentEnergyForPurpose(h.input), /pending/i);
+  h.state.failure = null;
+  h.state.foreignPayment = true;
+  h.state.confirms.length = 0;
+  const api = h.restart();
+  await assert.rejects(api.recoverRecordedRentalOnReturn(quote, () => true), /pending/i);
+  assert.equal(h.state.confirms.length, 0);
+  assert.equal(h.state.broadcasts, 1);
+});
+
+test('return recovery checks the saved order again before submitting its proof', async () => {
+  const h = harness();
+  h.state.failure = 'confirm';
+  await assert.rejects(h.restart().rentEnergyForPurpose(h.input), /pending/i);
+  h.state.failure = null;
+  h.state.confirms.length = 0;
+  h.values.delete('pending-rental:v1:wallet:send_transfer');
+  const api = h.restart();
+  await assert.rejects(api.recoverRecordedRentalOnReturn(quote, () => true), /pending|reconciliation/i);
+  assert.equal(h.state.confirms.length, 0);
+});
+
+test('registration forwards its original slug from the locked quote after the app is restarted', async () => {
+  const h = harness();
+  const registration = { ...quote, purpose: 'ambassador_registration', slug: 'original-slug' };
+  h.state.requiredSlug = 'original-slug';
+  h.state.failure = 'confirm';
+  await assert.rejects(h.restart().rentEnergyForPurpose({ ...h.input, purpose: 'ambassador_registration', quote: registration }), /pending/i);
+  assert.equal(h.state.broadcasts, 1);
+  h.state.failure = null;
+  h.state.confirms.length = 0;
+  const client = h.restart();
+  const saved = await client.getPendingEnergyRentalQuote('ambassador_registration', 'wallet');
+  assert.equal(await client.reconcilePaidRental(saved), 'a'.repeat(64));
+  assert.equal(h.state.confirms[0]?.slug, 'original-slug');
+  assert.equal(h.state.broadcasts, 1);
+});
+
+test('does not start a new registration rental if neither the quote nor the original request contains a slug', async () => {
+  const h = harness();
+  await assert.rejects(h.restart().rentEnergyForPurpose({ ...h.input, purpose: 'ambassador_registration',
+    quote: { ...quote, purpose: 'ambassador_registration' } }), /slug/i);
+  assert.equal(h.state.broadcasts, 0);
+});
 
 test('HTTP 202 with ok:true waits for actual delivery of both resources', async () => {
   const h = harness();
@@ -309,7 +383,8 @@ for (const purpose of ['send_transfer', 'swap', 'direct_buy', 'ambassador_regist
     const h = harness();
     h.state.ready = false;
     h.state.deliverAt = 38;
-    await h.restart().rentEnergyForPurpose({ ...h.input, purpose, quote: { ...quote, purpose } });
+    await h.restart().rentEnergyForPurpose({ ...h.input, purpose, quote: { ...quote, purpose,
+      ...(purpose === 'ambassador_registration' ? { slug: 'original-slug' } : {}) } });
     assert.equal(h.state.statusReads, 38);
     assert.equal(h.state.broadcasts, 1);
     assert.ok(h.state.confirms.length > 0);
