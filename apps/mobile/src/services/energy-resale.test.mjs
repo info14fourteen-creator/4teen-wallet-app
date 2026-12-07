@@ -305,6 +305,26 @@ test('explicit close retires only a proven expired SEND while preserving the ori
   assert.equal(state.confirms.length, 0);
 });
 
+test('a new SEND review auto-archives an unsent transfer after the broker confirms the resource lease expired', async () => {
+  const { client, ledger, state } = await expiredSendFixture();
+  const outcome = await client.recoverSendRentalForReview(quote, () => true);
+  assert.equal(outcome.status, 'closed');
+  assert.equal(await client.readOperationLedger('wallet', 'send_transfer'), null);
+  assert.equal(await client.isSupersededOperation(ledger.approval), true);
+  assert.equal((await client.readRecordedRental(quote)).txId, 'a'.repeat(64));
+  assert.equal(state.broadcasts, 1);
+  assert.equal(state.finalBroadcasts, 0);
+});
+
+test('automatic SEND close never uses the payment deadline as the resource lease expiry', async () => {
+  const { client, state } = await expiredSendFixture();
+  state.fulfillmentClosed = undefined;
+  await assert.rejects(client.recoverSendRentalForReview({ ...quote, expiresAt: '2000-01-01T00:00:00Z' }, () => true),
+    error => error instanceof client.RentalDeliveryFailedError && error.status === 'paused');
+  assert.ok(await client.readOperationLedger('wallet', 'send_transfer'));
+  assert.equal(state.broadcasts, 1);
+});
+
 test('explicit close refuses a generic pause or an expiry for a different payment', async () => {
   const { client, ledger, state } = await expiredSendFixture();
   state.fulfillmentClosed = undefined;

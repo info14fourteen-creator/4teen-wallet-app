@@ -222,6 +222,22 @@ export async function closeSettledSendTransfer(wallet: string, orderId: string) 
   return archiveUnsentTransfer(wallet, orderId, quote => prepareSettledTransferRentalDetach(wallet, orderId, quote));
 }
 
+export async function recoverSendRentalForReview(quote: EnergyResaleQuote, allowed: () => boolean, canClose = true):
+  Promise<{ status: 'delivered'; txId: string } | { status: 'closed' }> {
+  if (quote.purpose !== 'send_transfer' || !quote.wallet || !quote.orderId) {
+    throw new Error('Stored rental requires reconciliation');
+  }
+  try {
+    return { status: 'delivered', txId: await recoverRecordedRentalOnReturn(quote, allowed) };
+  } catch (error) {
+    if (!canClose || !(error instanceof RentalDeliveryFailedError) || error.status !== 'expired' || !allowed()) throw error;
+    // The broker has reported terminal resource expiry, not merely an elapsed
+    // payment window. The ledger close checks again and refuses a signed SEND.
+    if (!await closeExpiredSendTransfer(quote.wallet, quote.orderId)) throw error;
+    return { status: 'closed' };
+  }
+}
+
 export async function reconcilePaidRental(quote: EnergyResaleQuote) {
   return recoverRecordedRentalOnReturn(quote);
 }

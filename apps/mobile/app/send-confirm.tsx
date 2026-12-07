@@ -59,7 +59,7 @@ import {
   getEnergyResaleQuote,
   getPendingEnergyRentalQuote,
   readRecordedRental,
-  recoverRecordedRentalOnReturn,
+  recoverSendRentalForReview,
   verifyDeliveredRental,
   completeEnergyRental,
   reconcileConfirmedSendRental,
@@ -398,9 +398,18 @@ export default function SendConfirmScreen() {
               const allowed = () => !cancelled && !isApprovedOperationActive(wallet.address, 'send_transfer');
               const refreshEstimate = () => estimateAssetTransfer({ tokenId: estimate.token.tokenId, toAddress: estimate.recipientAddress,
                 amount: estimate.token.amount, expectedWalletAddress: wallet.address, expectedWalletId: wallet.id });
+              const rental = await recoverSendRentalForReview(prior, allowed, !historyRentalOrderId);
+              if (rental.status === 'closed') {
+                if (!cancelled) {
+                  clearWalletRuntimeCaches(wallet.address);
+                  const fresh = await refreshEstimate();
+                  if (!cancelled) setEstimate(fresh);
+                }
+                return;
+              }
               const result = await resolvePaidSendForReview(estimate, evidence, {
                 historyOrderId: historyRentalOrderId,
-                verifyDelivery: () => recoverRecordedRentalOnReturn(prior, allowed),
+                verifyDelivery: async () => rental.txId,
                 readFreshReview: refreshEstimate,
                 releaseSettledDraft: async orderId => {
                   if (!allowed()) return false;
