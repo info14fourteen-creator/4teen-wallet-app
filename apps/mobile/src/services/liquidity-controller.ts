@@ -415,13 +415,18 @@ async function getSigningWalletContext() {
 }
 
 export async function executeLiquidityController(options?: {
-  feeLimitSun?: number;
   feeApproval?: OperationFeeApproval;
+  expectedWalletId?: string;
+  onRentalProgress?: Parameters<typeof executeContractOperation>[0]['onRentalProgress'];
 }): Promise<LiquidityExecutionReceipt> {
   const { wallet, privateKey } = await getSigningWalletContext();
+  if (options?.expectedWalletId && wallet.id !== options.expectedWalletId) {
+    throw new Error(translateNow('Active wallet changed'));
+  }
   const tronWeb = createTronWeb(privateKey, wallet.address);
   const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
-    approval: options?.feeApproval, identity: JSON.stringify(['liquidity', LIQUIDITY_BOOTSTRAPPER_ADDRESS]),
+    approval: options?.feeApproval, onRentalProgress: options?.onRentalProgress,
+    identity: JSON.stringify(['liquidity', LIQUIDITY_BOOTSTRAPPER_ADDRESS]),
     contractAddress: LIQUIDITY_BOOTSTRAPPER_ADDRESS, functionSelector: 'bootstrapAndExecute()' });
 
   if (!txId) {

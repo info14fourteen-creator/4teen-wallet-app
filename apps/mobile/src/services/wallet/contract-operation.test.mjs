@@ -142,6 +142,45 @@ test('approved rental executes when delegated Energy replaces the burn reserve',
   assert.equal(s.state.sends, 1);
   assert.ok(s.state.feeLimit >= s.state.energy);
 });
+
+test('liquidity waits for both resources under one rental and broadcasts only once', async () => {
+  const s = scenario();
+  const input = { ...s.input, identity: 'liquidity', functionSelector: 'bootstrapAndExecute()',
+    approval: { ...s.input.approval, purpose: 'liquidity_execute',
+      quote: { ...s.input.approval.quote, purpose: 'liquidity_execute' } } };
+  s.state.deliveredBandwidth = 200;
+  await assert.rejects(s.executeContractOperation(input), /Bandwidth.*not ready/);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.signs, 0);
+  assert.equal(s.state.sends, 0);
+  s.state.deliveredBandwidth = 300;
+  await s.restart().executeContractOperation(input);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+});
+
+test('liquidity rents Bandwidth alone when the wallet already has enough Energy', async () => {
+  const s = scenario();
+  const input = { ...s.input, identity: 'liquidity', functionSelector: 'bootstrapAndExecute()',
+    approval: { ...s.input.approval, purpose: 'liquidity_execute',
+      quote: { ...s.input.approval.quote, purpose: 'liquidity_execute', energyQuantity: 0, bandwidthQuantity: 300 } } };
+  s.state.ownEnergy = s.state.energy;
+  await s.executeContractOperation(input);
+  assert.equal(s.state.pending.energyQuantity, 0);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+});
+
+test('liquidity skips rental when the wallet already covers execution', async () => {
+  const s = scenario();
+  const input = { ...s.input, identity: 'liquidity', functionSelector: 'bootstrapAndExecute()',
+    approval: { ...s.input.approval, purpose: 'liquidity_execute', quote: null, feeSun: 0, paymentSun: 0 } };
+  s.state.ownEnergy = s.state.energy;
+  s.state.ownFree = 300;
+  await s.executeContractOperation(input);
+  assert.equal(s.state.buys, 0);
+  assert.equal(s.state.sends, 1);
+});
 test('rental cannot be paid when the remaining fee_limit cannot cover delegated Energy', async () => {
   const s = scenario(); s.input.approval.maxFeeSun = 3500;
   await assert.rejects(s.executeContractOperation(s.input), /budget/);
