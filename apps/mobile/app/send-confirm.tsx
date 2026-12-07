@@ -193,14 +193,13 @@ export default function SendConfirmScreen() {
           }
           clearWalletRuntimeCaches(wallet.address);
           triggerWalletDataRefresh();
-          preserveNoticeOnExitRef.current = true;
-          confirmedNotice(outcome.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', !outcome.belongsToCurrent);
           if (outcome.belongsToCurrent) return;
+          preserveNoticeOnExitRef.current = true;
+          confirmedNotice(outcome.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', true);
         } else if (outcome.status !== 'none') {
           setCheckingPrevious(true);
           if (outcome.txId && /^[a-f0-9]{64}$/i.test(outcome.txId)) setPreviousTxId(outcome.txId);
           if (outcome.status === 'failed' && outcome.txId) {
-            notice.showOperationResult(outcome.txId, 'error', t('{{operation}} failed on TRON.', { operation: t('Operation: Send') }));
             throw new Error(t('{{operation}} failed on TRON.', { operation: t('Operation: Send') }));
           }
           throw new Error(t('A previous transfer needs confirmation. No new payment was sent.'));
@@ -221,7 +220,7 @@ export default function SendConfirmScreen() {
     } finally {
       setLoading(false);
     }
-  }, [address, amount, confirmedNotice, historyTxId, notice, t, tokenId, triggerWalletDataRefresh]);
+  }, [address, amount, confirmedNotice, historyTxId, t, tokenId, triggerWalletDataRefresh]);
 
   const loadBiometricsState = useCallback(async () => {
     try {
