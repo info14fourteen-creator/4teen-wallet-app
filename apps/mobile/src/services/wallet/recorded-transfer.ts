@@ -2,7 +2,15 @@ import AsyncStorage from '../../privacy/async-storage';
 import { receiptOutcome, type TransactionReceipt } from './confirmation-poll';
 
 const inflight = new Map<string, { identity: string; promise: Promise<unknown> }>();
+const journalWrites = new Map<string, Promise<unknown>>();
 export const isRecordedTransferActive = (key: string) => inflight.has(key);
+
+function writeJournal<T>(key: string, work: () => Promise<T>) {
+  const next = (journalWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
+  journalWrites.set(key, next);
+  void next.finally(() => { if (journalWrites.get(key) === next) journalWrites.delete(key); }).catch(() => {});
+  return next;
+}
 
 export async function getRecordedTransfer(key: string): Promise<{ identity: string; txId: string; context?: unknown } | null> {
   const raw = await AsyncStorage.getItem(`recorded-transfer:v1:${key}`);
@@ -15,13 +23,15 @@ export async function getRecordedTransfer(key: string): Promise<{ identity: stri
 }
 
 export async function acknowledgeRecordedTransfer(key: string, txId: string) {
-  if (inflight.has(key)) throw new Error('Transaction is still processing');
-  const storageKey = `recorded-transfer:v1:${key}`;
-  const raw = await AsyncStorage.getItem(storageKey);
-  if (raw === null) return;
-  const saved = JSON.parse(raw);
-  if (saved.txId !== txId) throw new Error('Transaction acknowledgement mismatch');
-  await AsyncStorage.removeItem(storageKey);
+  return writeJournal(key, async () => {
+    if (inflight.has(key)) throw new Error('Transaction is still processing');
+    const storageKey = `recorded-transfer:v1:${key}`;
+    const raw = await AsyncStorage.getItem(storageKey);
+    if (raw === null) return;
+    const saved = JSON.parse(raw);
+    if (saved.txId !== txId) throw new Error('Transaction acknowledgement mismatch');
+    await AsyncStorage.removeItem(storageKey);
+  });
 }
 
 // Release a stale SEND journal only after a terminal receipt for its own hash.
@@ -75,6 +85,7 @@ export async function checkRecordedSend(input: {
   isBusy?: () => boolean;
   readReceipt: (txId: string) => Promise<TransactionReceipt>;
   finalize: (txId: string, receipt: TransactionReceipt, isContract: boolean) => Promise<boolean>;
+  finalizeFailed?: (txId: string, receipt: TransactionReceipt, isContract: boolean) => Promise<boolean>;
 }) {
   const key = `send:${input.wallet}`;
   const outer = await getRecordedTransfer(key);
@@ -103,15 +114,20 @@ export async function checkRecordedSend(input: {
   const receipt = await input.readReceipt(txId).catch(() => null);
   if (!receipt || busy() || (await getRecordedTransfer(key))?.txId !== outer?.txId) return pending;
   const status = receiptOutcome(receipt, txId, requireContract);
-  if (status !== 'confirmed') return { status, txId, belongsToCurrent };
+  if (status === 'pending' || (status === 'failed' && !input.finalizeFailed)) return { status, txId, belongsToCurrent };
   if (!outer && !input.expectedTxId && input.contract?.identity && input.matchesCurrentContract) {
     belongsToCurrent = await input.matchesCurrentContract(input.contract.identity);
   }
   const current = await getRecordedTransfer(key);
   if (busy() || current?.txId !== outer?.txId) return pending;
-  if (!await input.finalize(txId, receipt, Boolean(input.contract))) return pending;
+  if (status === 'failed' && outer) {
+    await AsyncStorage.setItem(`recorded-send-failure:v1:${input.wallet}:${txId}`,
+      JSON.stringify({ txId, identity: outer.identity, receipt }));
+  }
+  const finalize = status === 'confirmed' ? input.finalize : input.finalizeFailed!;
+  if (!await finalize(txId, receipt, Boolean(input.contract))) return pending;
   if (outer) await acknowledgeRecordedTransfer(key, txId);
-  return { status: 'confirmed', txId, belongsToCurrent } as const;
+  return { status, txId, belongsToCurrent } as const;
 }
 
 // Persist the hash before broadcast. An uncertain response must never authorize
@@ -130,7 +146,7 @@ export function runRecordedTransfer<T>(input: {
   }
   const promise = (async () => {
     const key = `recorded-transfer:v1:${input.key}`;
-    const raw = await AsyncStorage.getItem(key);
+    const raw = await writeJournal(input.key, () => AsyncStorage.getItem(key));
     let txId: string | undefined;
     let signedTransaction: unknown;
     if (raw !== null) {
@@ -143,7 +159,8 @@ export function runRecordedTransfer<T>(input: {
     } else {
       await input.send(async (hash, transaction) => {
         if (!/^[a-fA-F0-9]{64}$/.test(hash)) throw new Error('Invalid transaction hash');
-        await AsyncStorage.setItem(key, JSON.stringify({ version: 1, identity: input.identity, txId: hash, signedTransaction: transaction, context: input.context }));
+        await writeJournal(input.key, () => AsyncStorage.setItem(key,
+          JSON.stringify({ version: 1, identity: input.identity, txId: hash, signedTransaction: transaction, context: input.context })));
         txId = hash;
         signedTransaction = transaction;
       });

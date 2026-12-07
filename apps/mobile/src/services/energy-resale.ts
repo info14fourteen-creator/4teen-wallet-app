@@ -214,6 +214,11 @@ export async function closeExpiredSendTransfer(wallet: string, orderId: string) 
   }
 }
 
+export async function closeSettledSendTransfer(wallet: string, orderId: string) {
+  const { archiveUnsentTransfer } = await import('./wallet/operation-ledger');
+  return archiveUnsentTransfer(wallet, orderId, quote => prepareSettledTransferRentalDetach(wallet, orderId, quote));
+}
+
 export async function reconcilePaidRental(quote: EnergyResaleQuote) {
   try {
     return await verifyDeliveredRental(quote);
@@ -641,14 +646,15 @@ export async function completeEnergyRental(purpose: EnergyResalePurpose, wallet:
 }
 
 export async function reconcileConfirmedSendRental(wallet: string, txId: string,
-  receipt: Parameters<typeof import('./wallet/operation-ledger').reconcileConfirmedSendLedger>[2]) {
+  receipt: Parameters<typeof import('./wallet/operation-ledger').reconcileConfirmedSendLedger>[2],
+  outcome: 'confirmed' | 'failed' = 'confirmed') {
   const { reconcileConfirmedSendLedger } = await import('./wallet/operation-ledger');
   return reconcileConfirmedSendLedger(wallet, txId, receipt, async orderId => {
     if (!orderId) return;
     const pending = await getPendingEnergyRentalQuote('send_transfer', wallet);
     if (pending?.orderId === orderId) await AsyncStorage.removeItem(pendingRentalKey('send_transfer', wallet));
     // Keep the matching rental payment proof and never clear an unrelated lease.
-  });
+  }, outcome);
 }
 
 type RentalInput = {

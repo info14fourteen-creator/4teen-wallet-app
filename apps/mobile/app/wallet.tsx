@@ -71,6 +71,7 @@ import {
 import { openInAppBrowser } from '../src/utils/open-in-app-browser';
 import { useWalletSession } from '../src/wallet/wallet-session';
 import { readPendingWalletOperations } from '../src/services/wallet/operation-ledger';
+import { rawToDecimalString } from '../src/services/wallet/send';
 import { getNoteTarget, HistoryNote } from '../src/features/transaction-notes/history-note';
 import { TransactionCard } from '../src/features/transaction-notes/transaction-card';
 import { useTransactionCard } from '../src/features/transaction-notes/use-transaction-card';
@@ -2919,6 +2920,23 @@ export default function HomeScreen() {
                     if (intent) router.push({ pathname: '/send-confirm',
                       params: { tokenId: intent.tokenId, address: intent.recipient, amount: intent.amount,
                         historyTxId: intent.txId } });
+                  }}>
+                    <Text style={styles.historyType}>{t('Unfinished transfer')}</Text>
+                    <Text style={styles.historyCounterparty}>{t('Check status')}</Text>
+                  </TouchableOpacity>
+                ) : null}
+                {pendingOps?.address === activeWallet?.address && pendingOps?.data.paidSend && activeWallet ? (
+                  <TouchableOpacity accessibilityRole="button" style={styles.historyRow} onPress={async () => {
+                    const intent = pendingOps.data.paidSend!;
+                    try {
+                      const token = await getTokenDetails(activeWallet.address, intent.tokenId, false, activeWallet.id);
+                      if (token.tokenId !== intent.tokenId || !Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 255) return;
+                      router.push({ pathname: '/send-confirm', params: { tokenId: intent.tokenId, address: intent.recipient,
+                        amount: rawToDecimalString(intent.amountRaw, token.decimals),
+                        historyWalletId: activeWallet.id, historyRentalOrderId: intent.orderId } });
+                    } catch {
+                      notice.showErrorNotice(t('The paid rental could not be used. Check the original order.'));
+                    }
                   }}>
                     <Text style={styles.historyType}>{t('Unfinished transfer')}</Text>
                     <Text style={styles.historyCounterparty}>{t('Check status')}</Text>

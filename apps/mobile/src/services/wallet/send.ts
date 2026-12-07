@@ -30,7 +30,7 @@ import {
 import { getDisplayCurrency } from '../../settings/display-currency';
 import { formatDisplayCurrency } from '../../ui/currency-format';
 import { translateNow } from '../../i18n';
-import { executeContractOperation } from './contract-operation';
+import { executeContractOperation, type PaidSendResume } from './contract-operation';
 import type { OperationFeeApproval } from './operation-fee';
 import { pollTransactionReceipt } from './confirmation-poll';
 import { bandwidthCost, simulateContractEnergy } from './tron-fee';
@@ -54,6 +54,7 @@ export type SendAssetTransferInput = {
   requireResources?: boolean;
   maxNetworkFeeSun?: number;
   feeApproval?: OperationFeeApproval;
+  resumePaidRental?: PaidSendResume;
   beforeBroadcast?: (txId: string, signedTransaction?: unknown) => Promise<void>;
 };
 
@@ -156,7 +157,7 @@ export function decimalToRaw(amount: string, decimals: number) {
   return normalized || '0';
 }
 
-function rawToDecimalString(raw: string, decimals: number) {
+export function rawToDecimalString(raw: string, decimals: number) {
   const safeRaw = String(raw || '0').replace(/\D/g, '') || '0';
 
   if (decimals <= 0) {
@@ -380,7 +381,7 @@ export async function sendAssetTransfer(
     const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
       approval: input.feeApproval, identity: JSON.stringify(['send', tokenId, toAddress, amountRaw]),
       contractAddress: token.address, functionSelector: 'transfer(address,uint256)', parameters,
-      beforeBroadcast: input.beforeBroadcast });
+      beforeBroadcast: input.beforeBroadcast, resumePaidRental: input.resumePaidRental });
     return { txId, explorerUrl: `https://tronscan.org/#/transaction/${txId}`, receipt: null };
   }
   const available = await readLiveResources(tronWeb, wallet.address);

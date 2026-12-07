@@ -12,14 +12,14 @@ function load(name, dependencies) {
   const source = ts.transpileModule(readFileSync(new URL(name, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
   }).outputText;
-  vm.runInNewContext(source, { module, exports: module.exports, require: name => {
+  vm.runInNewContext(source, { module, exports: module.exports, setTimeout: callback => queueMicrotask(callback), require: name => {
     assert.ok(dependencies[name], name); return dependencies[name];
   } });
   return module.exports;
 }
 function scenario() {
   const values = new Map();
-  const state = { buys: 0, sends: 0, signs: 0, feeLimit: 0, energy: 1000, deliveredEnergy: 1000, deliveredBandwidth: 2000, fee: 100, estimateFails: false, constantFails: false, deliveryFails: false, confirmFails: false, writeFails: false, pending: null };
+  const state = { buys: 0, sends: 0, signs: 0, drafts: 0, feeLimit: 0, energy: 1000, deliveredEnergy: 1000, deliveredBandwidth: 2000, fee: 100, estimateFails: false, constantFails: false, deliveryFails: false, confirmFails: false, writeFails: false, pending: null };
   const storage = { getItem: async k => values.get(k) ?? null,
     setItem: async (k,v) => { if (state.writeFails) throw Error('Disk'); values.set(k,v); }, removeItem: async k => values.delete(k) };
   const recorded = load('./recorded-transfer.ts', { '../../privacy/async-storage': storage, './confirmation-poll': confirmationPoll });
@@ -28,31 +28,41 @@ function scenario() {
   const fee = load('./operation-fee.ts', {});
   const tronWeb = {
     transactionBuilder: {
+      sendTrx: async () => ({ payment: true }),
       estimateEnergy: async () => { throw Error('Unexpected budget estimator'); },
       triggerConstantContract: async () => { if (state.constantFails) throw Error('constant call unavailable');
         return { result: { result: true }, energy_used: state.energy, energy_penalty: 0, transaction: { ret: [{}] } }; },
       triggerSmartContract: async (_a,_s,options) => { state.feeLimit = options.feeLimit; return { result: { result: true }, transaction: {
-        txID: (++state.signs).toString(16).padStart(64,'0'), raw_data: { fee_limit: options.feeLimit },
+        txID: (++state.drafts).toString(16).padStart(64,'0'), raw_data: { fee_limit: options.feeLimit },
       } }; },
     },
     trx: { getBalance: async () => state.balance ?? 1000000,
-      getAccountResources: async () => ({ EnergyLimit: state.pending ? state.deliveredEnergy : 0, EnergyUsed: 0,
-        freeNetLimit: state.pending ? state.deliveredBandwidth : 0, freeNetUsed: 0 }),
-      sign: async tx => tx, sendRawTransaction: async () => { state.sends++; return { result: true }; } },
+      getAccountResources: async () => {
+        if (state.pending && state.deliveredSnapshots?.length) {
+          const snapshot = state.deliveredSnapshots.shift();
+          if (snapshot instanceof Error) throw snapshot;
+          return snapshot;
+        }
+        return { EnergyLimit: state.pending ? state.deliveredEnergy : (state.ownEnergy ?? 0), EnergyUsed: 0,
+          freeNetLimit: state.pending ? state.deliveredBandwidth : (state.ownFree ?? 0), freeNetUsed: 0 };
+      },
+      sign: async tx => { state.signs++; return tx; }, sendRawTransaction: async () => { state.sends++; return { result: true }; } },
   };
   const deps = {
     '../energy-resale': { getPendingEnergyRentalQuote: async () => state.pending,
-      verifyDeliveredRental: async () => { if (!state.pending || state.deliveryFails) throw Error('Delivery pending'); },
+      verifyDeliveredRental: async () => { if (!state.pending || state.deliveryFails) throw Error('Delivery pending'); return state.paymentHash; },
       rentEnergyForPurpose: async ({ quote: activeQuote }) => { if (!state.pending) state.buys++; state.pending = activeQuote; if(state.deliveryFails) throw Error('Delivery pending'); } },
     './recorded-transfer': recorded, './operation-ledger': ledger, './operation-fee': fee, './confirmation-poll': confirmationPoll,
     '../swap/universal-route': { MAX_SWAP_BANDWIDTH: 4096,
       simulateSwapCall: async () => ({ result: { result: !state.constantFails }, energy_used: state.energy,
         transaction: { ret: [{}] } }) },
     './tron-fee': feeSimulation,
-    './resources': { getResourceUnitPricing: async () => ({ energySun: 1, bandwidthSun: 1 }), estimateSignedTransactionBandwidth: () => 300 },
+    './resources': { getResourceUnitPricing: async () => ({ energySun: 1, bandwidthSun: 1 }),
+      estimateSignedTransactionBandwidth: tx => tx.payment ? (state.paymentBytes ?? 268) : (state.bytes ?? 300) },
     './send': { waitForTransferConfirmation: async txId => { if(state.confirmFails) throw Error('Unknown receipt'); return { txId, receipt: { fee: state.fee } }; } },
   };
-  const quote = { mode: 'tronix', amountSun: '1000', energyQuantity: 1000, orderId: 'order', wallet: 'wallet', purpose: 'direct_buy' };
+  const quote = { mode: 'tronix', amountSun: '1000', energyQuantity: 1000, bandwidthQuantity: 2000,
+    orderId: 'order', wallet: 'wallet', purpose: 'direct_buy' };
   const approval = { operationId: 'test-operation', wallet: 'wallet', purpose: 'direct_buy', maxFeeSun: 10000, feeSun: 1100, paymentSun: 100, quote };
   const input = { tronWeb, privateKey: 'unused', wallet: 'wallet', approval, identity: 'buy:1', contractAddress: 'contract', functionSelector: 'buyTokens()' };
   const restart = () => load('./contract-operation.ts', deps);
@@ -186,6 +196,70 @@ test('incomplete Bandwidth delivery stops the final transaction after one rental
   await assert.rejects(s.executeContractOperation(s.input), /Bandwidth/);
   assert.equal(s.state.buys, 1);
   assert.equal(s.state.sends, 0);
+});
+
+for (const purpose of ['send_transfer', 'direct_buy', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute', 'swap']) {
+  test(`${purpose}: delivery visible on a later TRON read continues with exactly one rental and one broadcast`, async () => {
+    const s = scenario();
+    s.input.approval.purpose = purpose;
+    s.state.deliveredSnapshots = [new Error('TRON timeout'), {}, { EnergyLimit: 1000, NetLimit: 299, freeNetLimit: 99 }];
+    await s.executeContractOperation({ ...s.input, stage: purpose === 'swap' ? 'swap' : undefined });
+    assert.equal(s.state.buys, 1);
+    assert.equal(s.state.sends, 1);
+  });
+}
+
+test('a quote that cannot cover the actual signed transfer bytes stops before rental payment', async () => {
+  const s = scenario();
+  s.input.approval.purpose = 'send_transfer';
+  s.input.approval.quote.bandwidthQuantity = 349;
+  s.state.bytes = 350;
+  await assert.rejects(s.executeContractOperation(s.input), /Bandwidth.*No rental payment/);
+  assert.equal(s.state.buys, 0);
+  assert.equal(s.state.sends, 0);
+});
+
+test('rental preflight deducts the payment from the quota TRON actually uses', async () => {
+  const s = scenario();
+  s.state.ownFree = 500;
+  s.state.bytes = 345;
+  s.state.paymentBytes = 268;
+  s.input.approval.quote.bandwidthQuantity = 113;
+  // Free has 232 left after payment; staked gets 113. The two cannot combine.
+  await assert.rejects(s.executeContractOperation(s.input), /Bandwidth.*No rental payment/);
+  assert.equal(s.state.buys, 0);
+  assert.equal(s.state.signs, 0);
+  s.input.approval.quote.bandwidthQuantity = 345;
+  await s.executeContractOperation(s.input);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
+});
+
+test('a stale quote that cannot cover the live Energy estimate stops before rental payment', async () => {
+  const s = scenario();
+  s.state.energy = 1010;
+  await assert.rejects(s.executeContractOperation(s.input), /Energy.*No rental payment/);
+  assert.equal(s.state.buys, 0);
+  assert.equal(s.state.sends, 0);
+});
+
+test('an explicitly resumed paid SEND cannot create a replacement payment if its payment proof is missing', async () => {
+  const s = scenario();
+  const approval = { ...s.input.approval, purpose: 'send_transfer', quote: { ...s.input.approval.quote, purpose: 'send_transfer' } };
+  const input = { ...s.input, approval, identity: 'exact-send' };
+  s.state.deliveryFails = true;
+  await assert.rejects(s.executeContractOperation(input), /pending/);
+  s.state.pending = null;
+  s.state.deliveryFails = false;
+  const resumePaidRental = { operationId: approval.operationId, orderId: approval.quote.orderId, paymentTxId: 'a'.repeat(64) };
+  await assert.rejects(s.restart().executeContractOperation({ ...input, resumePaidRental }), /reconciliation|pending/);
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 0);
+  s.state.pending = approval.quote;
+  s.state.paymentHash = resumePaidRental.paymentTxId;
+  await s.restart().executeContractOperation({ ...input, resumePaidRental });
+  assert.equal(s.state.buys, 1);
+  assert.equal(s.state.sends, 1);
 });
 
 test('an expired approval after delivery cannot sign a contract or pay the rental twice', async () => {
@@ -381,7 +455,7 @@ test('paid Swap refreshes its time-bound calldata after delayed delivery and nev
     } };
   const txId = await s.executeContractOperation(input);
   assert.equal(await s.restart().executeContractOperation(input), txId);
-  assert.deepEqual(sequence, [2]);
+  assert.deepEqual(sequence, [1, 2]);
   assert.equal(version, 2);
   assert.equal(s.state.buys, 1);
   assert.equal(s.state.sends, 1);

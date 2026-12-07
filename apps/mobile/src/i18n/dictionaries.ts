@@ -1829,6 +1829,16 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'The original wallet is no longer available.': 'Исходный кошелёк больше недоступен.',
     'The paid rental could not be used. Check the original order.': 'Не удалось использовать оплаченную аренду. Проверьте исходный заказ.',
     'Check status': 'Проверить статус',
+    'Resume paid transfer': 'Продолжить перевод',
+    'Checking the paid rental before sending…': 'Проверяем оплаченную аренду перед отправкой…',
+    'Rental paid. Authenticate to resume the original transfer without paying for another rental.':
+      'Аренда оплачена. Подтвердите личность, чтобы продолжить исходный перевод без повторной оплаты аренды.',
+    'The paid rental was delivered, but the required resources are no longer available. The transfer was not sent.':
+      'Ресурсы по оплаченной аренде были предоставлены, но сейчас их не хватает для перевода. Перевод не отправлен.',
+    'A paid rental is saved. Use the original wallet, token, recipient, and amount to resume.':
+      'Оплата аренды сохранена. Чтобы продолжить, используйте исходный кошелёк и укажите те же токен, получателя и сумму.',
+    'The original paid transfer could not be verified. Check its status before trying again.':
+      'Не удалось проверить исходный перевод с оплаченной арендой. Проверьте его статус перед повторной попыткой.',
     'Close previous transfer': 'Закрыть предыдущий перевод',
     'Closing keeps the rental in history. No transfer, new payment, or refund is sent.':
       'Аренда останется в истории. Перевод, новый платёж и возврат не отправляются.',

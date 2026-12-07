@@ -56,6 +56,22 @@ test('history exposes a transfer recorded only by the contract executor', async 
   assert.equal(pending.send.recipient,'receiver');
 });
 
+test('history exposes an unsent rental-backed SEND only when its recorded payment matches', async () => {
+  const { api, values, ledger } = harness();
+  const quote = { orderId: 'paid-order', paymentAddress: 'broker', amountTrx: '2' };
+  await api.writeOperationLedger({ ...ledger, identity: JSON.stringify(['send','token','receiver','5520000']),
+    approval: { ...ledger.approval, quote }, rentalReservedSun: 2000000 });
+  assert.equal((await api.readPendingWalletOperations('wallet')).paidSend, null);
+  const key = 'recorded-transfer:v1:rental:wallet:paid-order';
+  values.set(key, JSON.stringify({ identity: 'another-payment', txId: 'a'.repeat(64) }));
+  assert.equal((await api.readPendingWalletOperations('wallet')).paidSend, null);
+  values.set(key, JSON.stringify({ identity: JSON.stringify(['wallet','paid-order','broker','2']), txId: 'a'.repeat(64) }));
+  const { paidSend, send } = await api.readPendingWalletOperations('wallet');
+  assert.equal(send, null);
+  assert.equal(paidSend.orderId,'paid-order');
+  assert.equal(paidSend.amountRaw,'5520000');
+});
+
 test('an abandoned pre-payment, pre-signature intent does not block the next transfer', async () => {
   const h = harness();
   h.values.set(h.key, JSON.stringify(h.ledger));
@@ -176,6 +192,27 @@ test('a SEND receipt never closes another rental or another stored hash', async 
   h.values.set(stageKey, JSON.stringify({ txId: hash }));
   assert.equal(await h.api.reconcileConfirmedSendLedger('wallet', hash, { id: hash }, async () => assert.fail()), false);
   assert.equal((await h.api.readOperationLedger('wallet', 'send_transfer')).rentalReservedSun, 100);
+});
+
+test('failed SEND preserves rental evidence and prevents reusing the original approval', async () => {
+  const h = harness();
+  const hash = 'a'.repeat(64);
+  const ledger = { ...h.ledger, approval: { ...h.ledger.approval, quote: { orderId: 'paid-send' } }, rentalReservedSun: 100 };
+  h.values.set(h.key, JSON.stringify(ledger));
+  h.values.set('recorded-transfer:v1:operation:wallet:send_transfer:execute', JSON.stringify({ txId: hash }));
+  let closed = 0;
+  const clear = async orderId => { assert.equal(orderId, 'paid-send'); ++closed; };
+  assert.equal(await h.api.reconcileConfirmedSendLedger('wallet', hash, { id: hash }, clear, 'failed'), false);
+  assert.equal(await h.api.reconcileConfirmedSendLedger('wallet', hash, {
+    id: hash, blockNumber: 42, receipt: { result: 'OUT_OF_ENERGY' }, fee: 3,
+  }, clear, 'failed'), true);
+  assert.equal(closed, 1);
+  assert.equal(await h.api.readOperationLedger('wallet', 'send_transfer'), null);
+  assert.equal(await h.api.readCompletedOperation(ledger.approval), null);
+  assert.equal(await h.api.isSupersededOperation(ledger.approval), true);
+  const archived = JSON.parse(h.values.get(`operation-failed:v1:wallet:send_transfer:${hash}`));
+  assert.equal(archived.approval.quote.orderId, 'paid-send');
+  assert.equal(archived.stages.execute.feeSun, 3);
 });
 
 test('a paid Swap is renewed with the same order only if no contract stage has been signed', async () => {

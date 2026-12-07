@@ -24,6 +24,9 @@ export function sendWithResources(input: SendAssetTransferInput & {
       clearWalletRuntimeCaches(input.wallet);
       let estimate = await estimateAssetTransfer({ ...input, ...binding });
       if (estimate.wallet.address !== input.wallet) throw new Error('Active wallet changed. Reopen the transfer.');
+      if (input.resumePaidRental && (estimate.token.isNative || !input.feeApproval)) {
+        throw new Error('Previous rental requires reconciliation.');
+      }
       if (estimate.token.isNative) {
         return sendAssetTransfer({ ...input, ...binding, feeApproval: undefined,
           requireResources: false, maxNetworkFeeSun: input.approvedFeeSun, beforeBroadcast });

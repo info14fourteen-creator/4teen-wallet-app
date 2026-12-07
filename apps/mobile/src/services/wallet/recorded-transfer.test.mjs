@@ -5,12 +5,12 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import * as receiptHelpers from './confirmation-poll.ts';
 
-function load(values = new Map(), beforeWrite = () => {}) {
+function load(values = new Map(), beforeWrite = () => {}, afterRemove = () => {}) {
   const module = { exports: {} };
   const storage = {
     async getItem(key) { return values.get(key) ?? null; },
     async setItem(key, value) { beforeWrite(); values.set(key, value); },
-    async removeItem(key) { values.delete(key); },
+    async removeItem(key) { values.delete(key); afterRemove(key); },
   };
   const code = ts.transpileModule(readFileSync(new URL('./recorded-transfer.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
@@ -61,6 +61,39 @@ test('Check status uses the saved hash, not a new intent or a conflicting stage'
   const input = { wallet:'wallet', expectedTxId:id, readReceipt: async () => assert.fail('conflicting hash'), finalize: async () => assert.fail() };
   assert.equal((await api.checkRecordedSend({...input,contract:{txId:other}})).status,'pending');
   assert.equal((await api.getRecordedTransfer('send:wallet')).txId,id);
+});
+
+test('a solid failed SEND is archived and releases the old hash, not the different draft', async () => {
+  const id = 'a'.repeat(64), key = 'send:wallet';
+  const identity = JSON.stringify(['wallet', 'token', 'receiver', '5']);
+  const values = new Map([['recorded-transfer:v1:' + key, JSON.stringify({version:1, identity, txId:id})]]);
+  const api = load(values);
+  let attempts = 0;
+  const checked = await api.checkRecordedSend({ wallet:'wallet', nextIdentity:'new',
+    readReceipt: async hash => ({ id: hash, blockNumber: 13, receipt: {result: 'OUT_OF_ENERGY'} }),
+    finalize: async () => assert.fail('not successful'),
+    finalizeFailed: async (hash, receipt) => { assert.equal(hash,id); assert.equal(receipt.id,id); ++attempts; return true; } });
+  assert.equal(checked.status, 'failed');
+  assert.equal(checked.belongsToCurrent, false);
+  assert.equal(await api.getRecordedTransfer(key), null);
+  assert.equal(attempts, 1);
+  assert.equal(JSON.parse(values.get(`recorded-send-failure:v1:wallet:${id}`)).identity, identity);
+});
+
+test('concurrent acknowledgments for a previous hash cannot delete a newer signed SEND', async () => {
+  const oldId = 'a'.repeat(64), newId = 'b'.repeat(64), key = 'send:wallet';
+  const storageKey = 'recorded-transfer:v1:' + key;
+  const encode = (txId) => JSON.stringify({version:1, identity:'send intent', txId});
+  const values = new Map([[storageKey, encode(oldId)]]);
+  let replaced = false;
+  const api = load(values, undefined, removed => {
+    if (removed === storageKey && !replaced) {
+      replaced = true;
+      values.set(storageKey, encode(newId));
+    }
+  });
+  await Promise.allSettled([api.acknowledgeRecordedTransfer(key, oldId), api.acknowledgeRecordedTransfer(key, oldId)]);
+  assert.equal((await api.getRecordedTransfer(key))?.txId, newId);
 });
 
 test('an older inner-only receipt releases recovery without completing a different draft', async () => {
