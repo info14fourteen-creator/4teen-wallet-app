@@ -1829,6 +1829,11 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'The original wallet is no longer available.': 'Исходный кошелёк больше недоступен.',
     'The paid rental could not be used. Check the original order.': 'Не удалось использовать оплаченную аренду. Проверьте исходный заказ.',
     'Check status': 'Проверить статус',
+    'Close previous transfer': 'Закрыть предыдущий перевод',
+    'Closing keeps the rental in history. No transfer, new payment, or refund is sent.':
+      'Аренда останется в истории. Перевод, новый платёж и возврат не отправляются.',
+    'The previous transfer could not be closed. Check its status before trying again.':
+      'Не удалось закрыть предыдущий перевод. Проверьте его статус перед повторной попыткой.',
     'A previous transfer needs confirmation. No new payment was sent.': 'Статус предыдущего перевода ещё проверяется. Новый платёж не отправлен.',
     'Resource delivery is paused. The transfer was not sent. Do not pay again.': 'Выдача ресурсов остановлена. Перевод не отправлен. Не оплачивайте аренду повторно.',
     'Rental refund is in progress. The transfer was not sent.': 'Возврат оплаты за аренду в обработке. Перевод не отправлен.',

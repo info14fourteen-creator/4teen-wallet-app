@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import * as feeSimulation from './tron-fee.ts';
 import * as confirmationPoll from './confirmation-poll.ts';
+import * as transferFee from './transfer-fee.ts';
 
 function load(name, dependencies) {
   const module = { exports: {} };
@@ -22,7 +23,8 @@ function scenario() {
   const storage = { getItem: async k => values.get(k) ?? null,
     setItem: async (k,v) => { if (state.writeFails) throw Error('Disk'); values.set(k,v); }, removeItem: async k => values.delete(k) };
   const recorded = load('./recorded-transfer.ts', { '../../privacy/async-storage': storage, './confirmation-poll': confirmationPoll });
-  const ledger = load('./operation-ledger.ts', { '../../privacy/async-storage': storage, './recorded-transfer': recorded });
+  const ledger = load('./operation-ledger.ts', { '../../privacy/async-storage': storage,
+    './recorded-transfer': recorded, './transfer-fee': transferFee });
   const fee = load('./operation-fee.ts', {});
   const tronWeb = {
     transactionBuilder: {

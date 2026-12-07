@@ -1,0 +1,185 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+import ts from 'typescript';
+import * as queue from './operation-notice-queue.ts';
+
+const source = readFileSync(new URL('./notice-provider.tsx', import.meta.url), 'utf8');
+const code = ts.transpileModule(source, { compilerOptions: {
+  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+  jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
+} }).outputText;
+
+function harness() {
+  const slots = [];
+  const timers = new Map();
+  let cursor = 0;
+  let effects = [];
+  let timerId = 0;
+  let now = 10_000;
+  const jsx = (type, props) => ({ type, props });
+  const memo = (make, deps) => {
+    const index = cursor++;
+    const old = slots[index];
+    if (!old || !deps || deps.length !== old.deps?.length || deps.some((d, i) => !Object.is(d, old.deps[i]))) {
+      slots[index] = { deps, value: make() };
+    }
+    return slots[index].value;
+  };
+  const effect = (run, deps) => {
+    const index = cursor;
+    memo(() => effects.push(() => {
+      slots[index].cleanup?.();
+      slots[index].cleanup = run();
+    }), deps);
+  };
+  // Native animation and layout are external to this provider. Completes
+  // animations immediately; the provider still owns all notice timers.
+  class Value {
+    setValue() {}
+    stopAnimation() {}
+    interpolate() { return 0; }
+  }
+  const parts = {
+    react: {
+      createContext: () => ({ Provider: 'Provider' }),
+      useState(initial) {
+        const index = cursor++;
+        if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
+        return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next; }];
+      },
+      useRef: initial => memo(() => ({ current: initial }), []),
+      useMemo: memo,
+      useCallback: (fn, deps) => memo(() => fn, deps),
+      useEffect: effect,
+    },
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    'react-native': {
+      Animated: {
+        Value, createAnimatedComponent: x => x,
+        timing: () => ({ start() {} }), parallel: () => ({ start: done => done?.({ finished: true }) }),
+      },
+      Easing: { out: () => null },
+      Pressable: 'Pressable', View: 'View', Text: 'Text', TouchableOpacity: 'Button',
+      StyleSheet: { create: styles => styles, absoluteFillObject: {} },
+    },
+    'react-native-svg': { default: 'Svg', Rect: 'Rect' },
+    '@expo/vector-icons': { Ionicons: 'Icon' },
+    'react-native-safe-area-context': { useSafeAreaInsets: () => ({ top: 0 }) },
+    '../theme/tokens': { colors: {}, fontFamilies: {}, radius: {} },
+    '../ui/navigation.constants': { NAV_HEADER_TOP_PADDING: 0, NAV_HEADER_DROP_OFFSET: 0 },
+    './operation-notice-queue': queue,
+  };
+  const exported = {};
+  vm.runInNewContext(code, {
+    exports: exported,
+    require(name) {
+      assert.ok(name in parts, `Unexpected dependency: ${name}`);
+      return parts[name];
+    },
+    Date: { now: () => now },
+    setTimeout(fn, ms) { timers.set(++timerId, { fn, at: now + ms }); return timerId; },
+    clearTimeout: id => timers.delete(id),
+  });
+  function render() {
+    cursor = 0;
+    effects = [];
+    const tree = exported.NoticeProvider({ children: null });
+    effects.forEach(run => run());
+    return tree;
+  }
+  function nodes(tree) {
+    if (Array.isArray(tree)) return tree.flatMap(nodes);
+    if (tree == null || typeof tree !== 'object') return [];
+    return [tree, ...nodes(tree.props.children)];
+  }
+  return {
+    get notice() { return render().props.value; },
+    message() { return nodes(render()).find(node => node.props.onTextLayout)?.props.children; },
+    measure() {
+      const children = nodes(render());
+      children.find(node => node.props.onLayout).props.onLayout({ nativeEvent: { layout: { width: 320, height: 58 } } });
+      children.find(node => node.props.onTextLayout).props.onTextLayout({ nativeEvent: { lines: [{}] } });
+      render();
+    },
+    dismiss() { nodes(render()).find(node => node.type === 'Button').props.onPress(); },
+    advance(ms) {
+      now += ms;
+      for (const [id, timer] of timers) {
+        if (timer.at > now) continue;
+        timers.delete(id);
+        timer.fn();
+      }
+    },
+  };
+}
+
+test('an identical pending notice after the dedupe window still dismisses on its original timer', () => {
+  const h = harness();
+  const pending = 'Confirmation is pending. Do not send another payment.';
+  h.notice.showNeutralNotice(pending, 5000);
+  h.measure();
+  h.advance(3000);
+  h.notice.showNeutralNotice(pending, 5000);
+  assert.equal(h.message(), pending);
+  h.advance(2000);
+  assert.equal(h.message(), undefined);
+});
+
+test('processing hides transient notices and holds distinct background results until it ends', () => {
+  const h = harness();
+  h.notice.showNeutralNotice('Checking status');
+  const overlay = Symbol();
+  h.notice.setPresentationBlocked(overlay, true);
+  h.notice.showNeutralNotice('Still checking');
+  const tx = 'a'.repeat(64);
+  h.notice.showOperationResult(tx, 'success', 'Send confirmed');
+  h.notice.showOperationResult(tx.toUpperCase(), 'success', 'Duplicate send result');
+  h.notice.showOperationResult('different-tx', 'error', 'Swap failed');
+  assert.equal(h.message(), undefined);
+  h.notice.setPresentationBlocked(overlay, false);
+  assert.equal(h.message(), 'Send confirmed');
+  h.dismiss();
+  assert.equal(h.message(), 'Swap failed');
+  h.dismiss();
+  assert.equal(h.message(), undefined);
+});
+
+test('route cleanup never dismisses a real result and overlay release does not bypass the unlock screen', () => {
+  const h = harness();
+  const overlay = Symbol();
+  h.notice.showOperationResult('tx', 'success', 'Send confirmed');
+  h.notice.hideNotice();
+  assert.equal(h.message(), 'Send confirmed');
+  h.notice.setPresentationBlocked(overlay, true);
+  h.notice.onRouteChange('/unlock');
+  h.notice.setPresentationBlocked(overlay, false);
+  assert.equal(h.message(), undefined);
+  h.notice.onRouteChange('/wallet');
+  assert.equal(h.message(), 'Send confirmed');
+});
+
+test('a repeated persistent error occupies one slot without dropping the following transaction result', () => {
+  const h = harness();
+  const warning = { type: 'error', message: 'Could not refresh transfer', persistOnRouteChange: true };
+  h.notice.showNotice(warning);
+  h.advance(3000);
+  h.notice.showNotice(warning);
+  h.notice.showOperationResult('tx', 'success', 'Send confirmed');
+  assert.equal(h.message(), warning.message);
+  h.dismiss();
+  assert.equal(h.message(), 'Send confirmed');
+});
+
+test('a route-persistent rental delivery notice is deferred, not discarded, while processing', () => {
+  const h = harness();
+  const overlay = Symbol();
+  const message = 'Rental delivered. Reopen the original operation to continue.';
+  h.notice.setPresentationBlocked(overlay, true);
+  h.notice.showNotice({ type: 'neutral', message, persistOnRouteChange: true });
+  assert.equal(h.message(), undefined);
+  h.notice.setPresentationBlocked(overlay, false);
+  h.notice.onRouteChange('/wallet');
+  assert.equal(h.message(), message);
+});

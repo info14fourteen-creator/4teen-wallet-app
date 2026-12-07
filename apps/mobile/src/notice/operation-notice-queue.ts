@@ -1,37 +1,37 @@
 // Keep terminal outcomes visible one at a time, even when several jobs settle together.
 export function createOperationNoticeQueue<T>() {
   const seen = new Set<string>();
+  const blockers = new Set<string | symbol>();
   const waiting: { key: string; value: T }[] = [];
   let current: { key: string; value: T } | null = null;
-  let paused = false;
   const next = () => {
-    if (paused || current) return null;
+    if (blockers.size || current) return null;
     current = waiting.shift() ?? null;
     return current;
   };
 
   return {
-    enqueue(key: string, value: T) {
-      if (seen.has(key)) return null;
-      seen.add(key);
+    enqueue(key: string, value: T, remember = true) {
+      if (seen.has(key) || current?.key === key || waiting.some(item => item.key === key)) return null;
+      if (remember) seen.add(key);
       waiting.push({ key, value });
       return next();
     },
     finish(key: string) {
-      if (paused || current?.key !== key) return null;
+      if (blockers.size || current?.key !== key) return null;
       current = null;
       return next();
     },
-    pause() {
-      paused = true;
+    pause(reason: string | symbol = 'route-lock') {
+      blockers.add(reason);
       if (current) waiting.unshift(current);
       current = null;
     },
-    resume() {
-      paused = false;
+    resume(reason: string | symbol = 'route-lock') {
+      blockers.delete(reason);
       return next();
     },
     get active() { return current?.key; },
-    get paused() { return paused; },
+    get paused() { return blockers.size > 0; },
   };
 }

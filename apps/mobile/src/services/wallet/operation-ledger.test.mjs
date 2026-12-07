@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import * as transferFee from './transfer-fee.ts';
 
 function harness() {
   const values = new Map();
@@ -17,8 +18,10 @@ function harness() {
   }).outputText;
   vm.runInNewContext(code, { module, exports: module.exports, require: name => {
     if (name === '../../privacy/async-storage') return storage;
+    if (name === './transfer-fee') return transferFee;
     if (name === './recorded-transfer') return {
       acknowledgeRecordedTransfer: async () => {},
+      isRecordedTransferActive: () => false,
       getRecordedTransfer: async key => JSON.parse(values.get(`recorded-transfer:v1:${key}`) ?? 'null'),
     };
     throw new Error(name);
@@ -40,6 +43,17 @@ test('history retains a paid Swap after Approve and never calls it a completed S
   assert.equal(pending.send, null);
   values.set('recorded-transfer:v1:operation:wallet:swap:swap', JSON.stringify({txId:'b'.repeat(64)}));
   assert.equal((await api.readPendingWalletOperations('wallet')).swap.txId, 'b'.repeat(64));
+});
+
+test('history exposes a transfer recorded only by the contract executor', async () => {
+  const { api, values, ledger } = harness();
+  const txId = 'a'.repeat(64);
+  await api.writeOperationLedger({ ...ledger, identity: JSON.stringify(['send','token','receiver','5520000']),
+    stages: {execute:{txId,feeSun:400}} });
+  values.set('recorded-transfer:v1:operation:wallet:send_transfer:execute', JSON.stringify({txId}));
+  const pending = await api.readPendingWalletOperations('wallet');
+  assert.equal(pending.send.txId,txId);
+  assert.equal(pending.send.recipient,'receiver');
 });
 
 test('an abandoned pre-payment, pre-signature intent does not block the next transfer', async () => {
@@ -77,11 +91,24 @@ test('a detached transfer retains the old payment journal but releases only its 
   assert.equal(await h.api.archiveUnsentTransfer('wallet', 'different-order', async () => assert.fail()), false);
   assert.equal(await h.api.archiveUnsentTransfer('wallet', 'old-paid-order', async previous => {
     assert.equal(previous.orderId, 'old-paid-order');
+    return async () => assert.equal(await h.api.isSupersededOperation(ledger.approval), true);
   }), true);
   assert.equal(await h.api.readOperationLedger('wallet', 'send_transfer'), null);
   assert.equal(await h.api.isSupersededOperation(ledger.approval), true);
   assert.ok(h.values.has(paymentKey));
   assert.ok(h.values.has('operation-closed:v1:wallet:send_transfer:old-id'));
+});
+
+test('a status check does not archive a SEND rental whose broker outcome is still pending', async () => {
+  const h = harness();
+  const ledger = { ...h.ledger, approval: { ...h.ledger.approval, quote: { orderId: 'paid-send' } }, rentalReservedSun: 100 };
+  h.values.set(h.key, JSON.stringify(ledger));
+  await assert.rejects(h.api.archiveUnsentTransfer('wallet', 'paid-send', async () => {
+    throw new Error('Rental delivery pending');
+  }), /pending/);
+  assert.equal(await h.api.isSupersededOperation(ledger.approval), false);
+  assert.deepEqual(JSON.parse(h.values.get(h.key)), ledger);
+  assert.equal(h.values.has('operation-closed:v1:wallet:send_transfer:old-id'), false);
 });
 
 test('a definitively absent rental can retire an unsent Buy but never an already signed Buy', async () => {

@@ -141,7 +141,7 @@ function normalizeAmountInput(value: string) {
     .trim();
 }
 
-function decimalToRaw(amount: string, decimals: number) {
+export function decimalToRaw(amount: string, decimals: number) {
   const safe = normalizeAmountInput(amount);
 
   if (!/^\d+(\.\d+)?$/.test(safe)) {
@@ -465,7 +465,8 @@ export async function sendAssetTransfer(
 }
 
 export function readSolidTransferReceipt(txId: string) {
-  return createTronWeb().trx.getTransactionInfo(txId);
+  return createTronWeb().solidityNode.request<Awaited<ReturnType<TronWeb['trx']['getTransactionInfo']>>>(
+    'walletsolidity/gettransactioninfobyid', { value: txId }, 'post');
 }
 
 export async function waitForTransferConfirmation(

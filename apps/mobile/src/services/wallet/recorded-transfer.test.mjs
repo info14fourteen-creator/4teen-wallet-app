@@ -45,6 +45,73 @@ test('a missing receipt or same intent must not release a recorded transfer', as
   assert.equal((await api.getRecordedTransfer(key)).txId, id);
 });
 
+test('Check status finds and finalizes the inner SEND hash when the outer record was never written', async () => {
+  const id = 'a'.repeat(64), values = new Map();
+  const api = load(values);
+  const checked = await api.checkRecordedSend({ wallet:'wallet', nextIdentity:'current incomplete draft',
+    contract: {txId:id}, readReceipt: async hash => ({id:hash,blockNumber:9,receipt:{result:'SUCCESS'}}),
+    finalize: async (txId, receipt) => { assert.equal(txId,id); assert.equal(receipt.id,txId); return true; } });
+  assert.deepEqual(JSON.parse(JSON.stringify(checked)), {status:'confirmed',txId:id,belongsToCurrent:true});
+});
+
+test('Check status uses the saved hash, not a new intent or a conflicting stage', async () => {
+  const id = 'a'.repeat(64), other = 'b'.repeat(64), identity = JSON.stringify(['wallet','token','receiver','5.52']);
+  const values = new Map([['recorded-transfer:v1:send:wallet', JSON.stringify({version:1, identity, txId:id})]]);
+  const api = load(values);
+  const input = { wallet:'wallet', expectedTxId:id, readReceipt: async () => assert.fail('conflicting hash'), finalize: async () => assert.fail() };
+  assert.equal((await api.checkRecordedSend({...input,contract:{txId:other}})).status,'pending');
+  assert.equal((await api.getRecordedTransfer('send:wallet')).txId,id);
+});
+
+test('an older inner-only receipt releases recovery without completing a different draft', async () => {
+  const id = 'a'.repeat(64);
+  const intent = JSON.stringify(['send', 'token', 'receiver', '2000000']);
+  const api = load();
+  const checked = await api.checkRecordedSend({ wallet: 'wallet',
+    contract: { txId: id, identity: intent },
+    matchesCurrentContract: async saved => { assert.equal(saved, intent); return false; },
+    readReceipt: async hash => ({ id: hash, blockNumber: 9, receipt: { result: 'SUCCESS' } }),
+    finalize: async hash => { assert.equal(hash, id); return true; },
+  });
+  assert.equal(checked.status, 'confirmed');
+  assert.equal(checked.belongsToCurrent, false);
+});
+
+test('formatting the same transfer amount differently does not turn recovery into a fresh SEND', async () => {
+  const id = 'a'.repeat(64);
+  const values = new Map([['recorded-transfer:v1:send:wallet', JSON.stringify({
+    version: 1, identity: JSON.stringify(['wallet', 'token', 'receiver', '1.000']), txId: id,
+  })]]);
+  const api = load(values);
+  const checked = await api.checkRecordedSend({ wallet: 'wallet',
+    nextIdentity: JSON.stringify(['wallet', 'token', 'receiver', '01']),
+    readReceipt: async hash => ({ id: hash, blockNumber: 9, receipt: { result: 'SUCCESS' } }),
+    finalize: async () => true,
+  });
+  assert.equal(checked.status, 'confirmed');
+  assert.equal(checked.belongsToCurrent, true);
+  assert.equal(await api.getRecordedTransfer('send:wallet'), null);
+});
+
+test('checking an active SEND before its hash is saved reports pending without reading a receipt', async () => {
+  const api = load();
+  const checked = await api.checkRecordedSend({ wallet: 'wallet', isBusy: () => true,
+    readReceipt: async () => assert.fail('no hash yet'), finalize: async () => assert.fail('active SEND'),
+  });
+  assert.equal(checked.status, 'pending');
+  assert.equal(checked.txId, undefined);
+});
+
+test('an opened history entry can check its own receipt after cleanup without touching a new send', async () => {
+  const id = 'a'.repeat(64);
+  const api = load();
+  const result = await api.checkRecordedSend({ wallet:'wallet', expectedTxId:id,
+    readReceipt: async hash => ({id:hash,blockNumber:9,receipt:{result:'SUCCESS'}}),
+    finalize: async () => assert.fail('there is no matching journal to clean') });
+  assert.equal(result.status,'confirmed');
+  assert.equal(result.belongsToCurrent,true);
+});
+
 test('lost broadcast response and restart resume the original hash without signing or paying again', async () => {
   const values = new Map();
   const first = load(values);

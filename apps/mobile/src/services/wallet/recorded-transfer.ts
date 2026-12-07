@@ -51,6 +51,69 @@ export async function reconcilePreviousSend(input: {
   return 'confirmed';
 }
 
+function sameSendDraft(saved: string, current?: string) {
+  if (saved === current) return true;
+  if (!current) return false;
+  const normalizeAmount = (amount: unknown) => {
+    if (typeof amount !== 'string') return null;
+    const decimal = amount.trim().replace(',', '.');
+    if (!/^\d+(?:\.\d+)?$/.test(decimal)) return null;
+    const [whole, fraction = ''] = decimal.split('.');
+    return `${whole.replace(/^0+(?=\d)/, '')}.${fraction.replace(/0+$/, '')}`;
+  };
+  try {
+    const a = JSON.parse(saved), b = JSON.parse(current);
+    return Array.isArray(a) && a.length === 4 && Array.isArray(b) && b.length === 4 &&
+      a[0] === b[0] && a[1] === b[1] && a[2] === b[2] &&
+      normalizeAmount(a[3]) !== null && normalizeAmount(a[3]) === normalizeAmount(b[3]);
+  } catch { return false; }
+}
+
+export async function checkRecordedSend(input: {
+  wallet: string; expectedTxId?: string; nextIdentity?: string; contract?: { txId: string; identity?: string } | null;
+  matchesCurrentContract?: (identity: string) => Promise<boolean>;
+  isBusy?: () => boolean;
+  readReceipt: (txId: string) => Promise<TransactionReceipt>;
+  finalize: (txId: string, receipt: TransactionReceipt, isContract: boolean) => Promise<boolean>;
+}) {
+  const key = `send:${input.wallet}`;
+  const outer = await getRecordedTransfer(key);
+  const txId = outer?.txId ?? input.contract?.txId;
+  if (input.expectedTxId && input.expectedTxId !== txId) {
+    const hash = input.expectedTxId;
+    const receipt = /^[a-f0-9]{64}$/i.test(hash) ? await input.readReceipt(hash).catch(() => null) : null;
+    // A stale history entry can read its own status without touching another
+    // operation. Only accept a contract receipt here, not a generic TRX result.
+    return { status: receipt ? receiptOutcome(receipt, hash, true) : 'pending', txId: hash, belongsToCurrent: true } as const;
+  }
+  const busy = () => Boolean(input.isBusy?.() || isRecordedTransferActive(key) ||
+    isRecordedTransferActive(`operation:${input.wallet}:send_transfer:execute`));
+  let belongsToCurrent = Boolean(input.expectedTxId || !outer || sameSendDraft(outer.identity, input.nextIdentity));
+  const pending = { status: 'pending', txId, belongsToCurrent } as const;
+  if (busy() || (input.contract && outer && input.contract.txId !== outer.txId)) return pending;
+  if (!txId) return { status: 'none', txId: undefined, belongsToCurrent: false } as const;
+  if (!/^[a-f0-9]{64}$/i.test(txId)) return pending;
+  let requireContract = Boolean(input.contract);
+  if (outer) {
+    let identity: unknown;
+    try { identity = JSON.parse(outer.identity); } catch { return pending; }
+    if (!Array.isArray(identity) || identity[0] !== input.wallet || typeof identity[1] !== 'string' || !identity[1]) return pending;
+    requireContract ||= identity[1] !== 'trx';
+  }
+  const receipt = await input.readReceipt(txId).catch(() => null);
+  if (!receipt || busy() || (await getRecordedTransfer(key))?.txId !== outer?.txId) return pending;
+  const status = receiptOutcome(receipt, txId, requireContract);
+  if (status !== 'confirmed') return { status, txId, belongsToCurrent };
+  if (!outer && !input.expectedTxId && input.contract?.identity && input.matchesCurrentContract) {
+    belongsToCurrent = await input.matchesCurrentContract(input.contract.identity);
+  }
+  const current = await getRecordedTransfer(key);
+  if (busy() || current?.txId !== outer?.txId) return pending;
+  if (!await input.finalize(txId, receipt, Boolean(input.contract))) return pending;
+  if (outer) await acknowledgeRecordedTransfer(key, txId);
+  return { status: 'confirmed', txId, belongsToCurrent } as const;
+}
+
 // Persist the hash before broadcast. An uncertain response must never authorize
 // a newly signed payment. Pending/failed hashes require reconciliation, not expiry.
 export function runRecordedTransfer<T>(input: {

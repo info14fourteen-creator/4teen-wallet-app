@@ -1,6 +1,7 @@
 import storage from '../../privacy/async-storage';
-import { acknowledgeRecordedTransfer, getRecordedTransfer } from './recorded-transfer';
+import { acknowledgeRecordedTransfer, getRecordedTransfer, isRecordedTransferActive } from './recorded-transfer';
 import type { OperationFeeApproval } from './operation-fee';
+import { readSavedTransferIntent } from './transfer-fee';
 
 export type OperationLedger = {
   intentId?: string;
@@ -70,9 +71,10 @@ export function writeOperationLedger(value: OperationLedger) {
 }
 
 export async function readPendingWalletOperations(wallet: string) {
-  const [ledger, send, finalSwap] = await Promise.all([
+  const [ledger, send, finalSwap, sendLedger, sendStage] = await Promise.all([
     readOperationLedger(wallet, 'swap'), getRecordedTransfer(`send:${wallet}`),
     getRecordedTransfer(`operation:${wallet}:swap:swap`),
+    readOperationLedger(wallet, 'send_transfer'), getRecordedTransfer(`operation:${wallet}:send_transfer:execute`),
   ]);
   const orderId = ledger?.approval.quote?.orderId;
   const txId = ledger?.stages.swap?.txId ?? finalSwap?.txId;
@@ -86,10 +88,13 @@ export async function readPendingWalletOperations(wallet: string) {
       }
     } catch { /* unresolved legacy record */ }
   }
+  const contractSendId = sendLedger?.stages.execute?.txId ?? sendStage?.txId;
+  const contractSend = !send && sendLedger && contractSendId ? readSavedTransferIntent(sendLedger.identity) : null;
   return {
     swap: txId || (orderId && ledger && ledger.rentalReservedSun > 0)
       ? { orderId, txId, approvalConfirmed: Boolean(ledger?.stages.approval) } : null,
-    send: send && sendIntent ? { ...sendIntent, txId: send.txId } : null,
+    send: send && sendIntent ? { ...sendIntent, txId: send.txId }
+      : contractSend && contractSendId ? { ...contractSend, amount: '', txId: contractSendId } : null,
   };
 }
 
@@ -227,14 +232,25 @@ export async function archiveUnsentSwap(wallet: string, operationId: string, ord
   });
 }
 
-export function archiveUnsentTransfer(wallet: string, orderId: string, onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
-  return archiveUnsentRental(wallet, 'send_transfer', orderId, onClose);
+type RentalCloseQuote = NonNullable<OperationFeeApproval['quote']>;
+type PrepareRentalClose = (quote: RentalCloseQuote) => Promise<() => Promise<void>>;
+
+export function archiveUnsentTransfer(wallet: string, orderId: string, prepareClose: PrepareRentalClose) {
+  return archiveUnsentRentalAfterCheck(wallet, 'send_transfer', orderId, prepareClose);
 }
 
-export async function archiveUnsentRental(wallet: string, purpose: ContractPurpose, orderId: string,
-  onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
+export function archiveUnsentRental(wallet: string, purpose: ContractPurpose, orderId: string,
+  onClose: (quote: RentalCloseQuote) => Promise<void>) {
+  return archiveUnsentRentalAfterCheck(wallet, purpose, orderId, async quote => () => onClose(quote));
+}
+
+function archiveUnsentRentalAfterCheck(wallet: string, purpose: ContractPurpose, orderId: string, prepareClose: PrepareRentalClose) {
   return serialize(wallet, purpose, async () => {
-    if (isExecutingContract(wallet)) return false;
+    const sendKey = `send:${wallet}`;
+    const stageKey = `operation:${wallet}:send_transfer:execute`;
+    const sendActive = () => purpose === 'send_transfer' &&
+      (isRecordedTransferActive(sendKey) || isRecordedTransferActive(stageKey));
+    if (isExecutingContract(wallet) || sendActive()) return false;
     setExecutingContract(wallet, true);
     try {
       const ledger = await readOperationLedger(wallet, purpose);
@@ -242,9 +258,14 @@ export async function archiveUnsentRental(wallet: string, purpose: ContractPurpo
           Object.keys(ledger.stages).length || await readCompletedOperation(ledger.approval) ||
           (await Promise.all(['execute','approval','swap'].map(stage => getRecordedTransfer(`operation:${wallet}:${purpose}:${stage}`)))).some(Boolean) ||
           (purpose === 'send_transfer' && await getRecordedTransfer(`send:${wallet}`))) return false;
+      const close = await prepareClose(ledger.approval.quote);
+      // A SEND may start while the broker lookup is in flight. Never release
+      // an original slot if either of its transaction journals is now active.
+      if (purpose === 'send_transfer' &&
+          ((await Promise.all([getRecordedTransfer(sendKey), getRecordedTransfer(stageKey)])).some(Boolean) || sendActive())) return false;
       await storage.setItem(`operation-closed:v1:${wallet}:${purpose}:${ledger.approval.operationId}`, JSON.stringify(ledger));
       await storage.setItem(supersededKey(ledger.approval), ledger.intentId ?? ledger.approval.operationId);
-      await onClose(ledger.approval.quote);
+      await close();
       await storage.removeItem(key(wallet, purpose));
       return true;
     } finally {

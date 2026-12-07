@@ -31,6 +31,10 @@ function harness() {
   function restart() {
     const recorded = load('./wallet/recorded-transfer.ts', { '../../privacy/async-storage': storage,
       './confirmation-poll': confirmationPoll });
+    const transferFee = load('./wallet/transfer-fee.ts', {});
+    const ledger = load('./wallet/operation-ledger.ts', {
+      '../../privacy/async-storage': storage, './recorded-transfer': recorded, './transfer-fee': transferFee,
+    });
     const sender = {
       estimateAssetTransfer: async () => ({ wallet: { address: 'wallet' }, token: { isNative: false }, trxCoverage: { trxBalanceRaw: '100000000', requiredTrxSun: 2000000 }, resources: {
         energyShortfall: state.delivered ? 0 : 60000, bandwidthShortfall: state.delivered ? 0 : 300,
@@ -54,7 +58,8 @@ function harness() {
       '../i18n': { translateNow: text => text },
       './tron/api': { TRX_TOKEN_ID: 'trx' },
       './wallet/recorded-transfer': recorded,
-      './wallet/transfer-fee': load('./wallet/transfer-fee.ts', {}),
+      './wallet/operation-ledger': ledger,
+      './wallet/transfer-fee': transferFee,
       './wallet/send': sender,
     }, {
       fetch: async (url, options) => {
@@ -91,7 +96,7 @@ function harness() {
       './confirmation-poll': confirmationPoll,
       '../tron/api': { TRX_TOKEN_ID: 'trx', clearWalletRuntimeCaches() {} },
     });
-    return { ...rental, ...coordinator };
+    return { ...rental, ...coordinator, ...ledger, ...recorded };
   }
   return { state, restart, input: { purpose: 'send_transfer', wallet: 'wallet', quote: {
     ...quote, energyQuantity: 60000, bandwidthQuantity: 300,
@@ -156,7 +161,7 @@ test('a generic pause or mismatched payment cannot unlock a paid Swap', async ()
   assert.equal(h.state.broadcasts, 1);
 });
 
-test('a new order cannot reuse an unresolved payment; a paused old order can be detached without another broadcast', async () => {
+test('a new order cannot reuse an unresolved payment; a generic pause does not release the SEND rental', async () => {
   const h = harness();
   h.state.ready = false;
   await assert.rejects(h.restart().rentEnergyForPurpose(h.input));
@@ -164,11 +169,119 @@ test('a new order cannot reuse an unresolved payment; a paused old order can be 
   await assert.rejects(client.rentEnergyForPurpose({ ...h.input, quote: { ...quote, orderId: 'new-order' } }));
   await assert.rejects(client.detachSettledTransferRental('wallet', 'order-1', quote));
   h.state.paused = true;
-  await client.detachSettledTransferRental('wallet', 'order-1', quote);
-  assert.equal(await client.getPendingEnergyRentalQuote('send_transfer', 'wallet'), null);
+  await assert.rejects(client.detachSettledTransferRental('wallet', 'order-1', quote));
+  assert.equal((await client.getPendingEnergyRentalQuote('send_transfer', 'wallet')).orderId, 'order-1');
   assert.equal((await client.readRecordedRental(quote))?.txId, 'a'.repeat(64));
   assert.equal(h.state.broadcasts, 1, 'the original simulated payment is the only broadcast');
   assert.equal(h.state.finalBroadcasts, 0);
+});
+
+test('SEND recovery distinguishes a paid processing rental from a terminal expiry without releasing either', async () => {
+  const h = harness();
+  h.state.ready = false;
+  const client = h.restart();
+  await assert.rejects(client.rentEnergyForPurpose(h.input));
+  const confirmsBeforeCheck = h.state.confirms.length;
+  await assert.rejects(client.detachSettledTransferRental('wallet', 'order-1', quote),
+    error => error instanceof client.RentalDeliveryPendingError && error.paymentConfirmed && error.orderId === 'order-1');
+  h.state.paused = true;
+  h.state.fulfillmentClosed = 'resources_expired';
+  await assert.rejects(client.detachSettledTransferRental('wallet', 'order-1', quote),
+    error => error instanceof client.RentalDeliveryFailedError && error.status === 'expired' && error.orderId === 'order-1');
+  await assert.rejects(client.verifyDeliveredRental(quote),
+    error => error instanceof client.RentalDeliveryFailedError && error.status === 'expired');
+  h.state.foreignPayment = true;
+  await assert.rejects(client.detachSettledTransferRental('wallet', 'order-1', quote),
+    error => error instanceof client.RentalDeliveryPendingError && !error.paymentConfirmed);
+  assert.equal((await client.getPendingEnergyRentalQuote('send_transfer', 'wallet')).orderId, 'order-1');
+  assert.equal((await client.readRecordedRental(quote)).txId, 'a'.repeat(64));
+  assert.equal(h.state.confirms.length, confirmsBeforeCheck, 'status checks do not register the payment again');
+  assert.equal(h.state.broadcasts, 1);
+  assert.equal(h.state.finalBroadcasts, 0);
+});
+
+async function expiredSendFixture() {
+  const h = harness();
+  h.state.ready = false;
+  h.state.paused = true;
+  h.state.fulfillmentClosed = 'resources_expired';
+  const client = h.restart();
+  await assert.rejects(client.rentEnergyForPurpose(h.input), /expired|paused/i);
+  const ledger = {
+    identity: JSON.stringify(['send', 'token', 'recipient', '1000000']),
+    approval: { wallet: 'wallet', purpose: 'send_transfer', operationId: 'old-send', quote },
+    stages: {}, rentalReservedSun: 2_000_000,
+  };
+  await client.writeOperationLedger(ledger);
+  return { ...h, client, ledger };
+}
+
+test('explicit close retires only a proven expired SEND while preserving the original rental payment', async () => {
+  const { client, ledger, state } = await expiredSendFixture();
+  const checksBeforeClose = state.statusReads;
+  assert.equal(await client.closeExpiredSendTransfer('wallet', 'order-1'), true);
+  assert.equal(state.statusReads, checksBeforeClose + 1, 'checks fresh broker proof');
+  assert.equal(await client.readOperationLedger('wallet', 'send_transfer'), null);
+  assert.equal(await client.isSupersededOperation(ledger.approval), true);
+  assert.equal(await client.getPendingEnergyRentalQuote('send_transfer', 'wallet'), null);
+  assert.equal((await client.readRecordedRental(quote)).txId, 'a'.repeat(64));
+  assert.equal(await client.closeExpiredSendTransfer('wallet', 'order-1'), false);
+  assert.equal(state.broadcasts, 1, 'only the original simulated rental payment');
+  assert.equal(state.finalBroadcasts, 0);
+  assert.equal(state.confirms.length, 0);
+});
+
+test('explicit close refuses a generic pause or an expiry for a different payment', async () => {
+  const { client, ledger, state } = await expiredSendFixture();
+  state.fulfillmentClosed = undefined;
+  assert.equal(await client.closeExpiredSendTransfer('wallet', 'order-1'), false);
+  state.fulfillmentClosed = 'resources_expired';
+  state.foreignPayment = true;
+  assert.equal(await client.closeExpiredSendTransfer('wallet', 'order-1'), false);
+  assert.equal(await client.isSupersededOperation(ledger.approval), false);
+  assert.ok(await client.readOperationLedger('wallet', 'send_transfer'));
+  assert.equal((await client.getPendingEnergyRentalQuote('send_transfer', 'wallet')).orderId, 'order-1');
+  assert.equal(state.broadcasts, 1);
+});
+
+for (const key of ['send:wallet', 'operation:wallet:send_transfer:execute']) {
+  test(`explicit close refuses a signed SEND in ${key} even when its rental expired`, async () => {
+    const { client, ledger, state } = await expiredSendFixture();
+    const hash = 'b'.repeat(64);
+    await assert.rejects(client.runRecordedTransfer({ key, identity: ledger.identity,
+      send: async save => { await save(hash); throw new Error('receipt unknown'); },
+      confirm: async () => assert.fail('receipt unknown'),
+    }), /receipt unknown/);
+    const checksBeforeClose = state.statusReads;
+    assert.equal(await client.closeExpiredSendTransfer('wallet', 'order-1'), false);
+    assert.equal(state.statusReads, checksBeforeClose, 'signed records stop close before broker IO');
+    assert.equal((await client.getRecordedTransfer(key)).txId, hash);
+    assert.equal(await client.isSupersededOperation(ledger.approval), false);
+  });
+}
+
+test('explicit close refuses even an active SEND that has not written its hash yet', async () => {
+  const { client, ledger } = await expiredSendFixture();
+  let release;
+  const waiting = client.runRecordedTransfer({ key: 'send:wallet', identity: ledger.identity,
+    send: async () => { await new Promise(resolve => { release = resolve; }); throw new Error('cancelled fixture'); },
+    confirm: async () => assert.fail('no signature'),
+  });
+  const rejected = assert.rejects(waiting, /cancelled fixture/);
+  try { assert.equal(await client.closeExpiredSendTransfer('wallet', 'order-1'), false); }
+  finally { release(); }
+  await rejected;
+  assert.equal(await client.isSupersededOperation(ledger.approval), false);
+});
+
+test('explicit close refuses a confirmed SEND stage even if its broadcast journal is gone', async () => {
+  const { client, ledger, state } = await expiredSendFixture();
+  const txId = 'c'.repeat(64);
+  await client.writeOperationLedger({ ...ledger, stages: { execute: { txId, feeSun: 10 } } });
+  const checksBeforeClose = state.statusReads;
+  assert.equal(await client.closeExpiredSendTransfer('wallet', 'order-1'), false);
+  assert.equal(state.statusReads, checksBeforeClose);
+  assert.equal((await client.readOperationLedger('wallet', 'send_transfer')).stages.execute.txId, txId);
 });
 for (const failure of ['confirm']) {
   test(`${failure} failure resumes the same paid order and rejects a different quote`, async () => {
