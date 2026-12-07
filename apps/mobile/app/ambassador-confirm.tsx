@@ -112,7 +112,7 @@ export default function AmbassadorConfirmScreen() {
   const burnWarningShownRef = useRef(false);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const preserveNoticeOnExitRef = useRef(false);
-  const { runApproved, continueApproved } = useApprovedOperationReview('/ambassador-program', preserveNoticeOnExitRef);
+  const { runApproved, continueApproved, warnIfActive } = useApprovedOperationReview('/ambassador-program', preserveNoticeOnExitRef);
 
   useChromeLoading(loading || refreshing);
 
@@ -495,12 +495,13 @@ export default function AmbassadorConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
+    if (review && warnIfActive(review.wallet.address, 'ambassador_registration')) return;
     if (!operationFee.plan) return;
     operationFee.approved.current = operationFee.plan;
     if (!review || submitting || missingTrxSun > 0) return;
 
     openApprovalAuth('burn');
-  }, [missingTrxSun, operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting]);
+  }, [missingTrxSun, operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting, warnIfActive]);
 
 
   if (loading && !review && !errorText) {

@@ -26,6 +26,7 @@ import { archiveUnsentTransfer, isSupersededOperation, readCompletedOperation, r
 import { matchPaidSend, paidSendResourcesReady, samePaidSend, type PaidSendResume } from '../src/services/wallet/paid-send-resume';
 import { bandwidthRentalAfterPayment, matchesSavedTransferIntent, practicalTransferRental, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
 import { isApprovedOperationActive } from '../src/services/wallet/approved-operation';
+import { operationLabels } from '../src/services/wallet/operation-receipts';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import { useNavigationInsets } from '../src/ui/navigation';
@@ -167,7 +168,7 @@ export default function SendConfirmScreen() {
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'send' | 'rent'>('send');
   const burnWarningShownRef = useRef(false);
   const preserveNoticeOnExitRef = useRef(false);
-  const { runApproved, continueApproved } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
+  const { runApproved, continueApproved, warnIfActive } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
 
   useChromeLoading(loading || refreshing);
@@ -243,7 +244,9 @@ export default function SendConfirmScreen() {
         } else if (outcome.status !== 'none') {
           setCheckingPrevious(true);
           if (outcome.txId && /^[a-f0-9]{64}$/i.test(outcome.txId)) setPreviousTxId(outcome.txId);
-          throw new Error(t('A previous transfer needs confirmation. No new payment was sent.'));
+          throw new Error(isApprovedOperationActive(wallet.address, 'send_transfer')
+            ? t('In progress: {{operation}}. Do not submit it again.', { operation: t(operationLabels.send_transfer) })
+            : t('A previous transfer needs confirmation. No new payment was sent.'));
         }
       }
       if (historyTxId || !tokenId || !address || !amount) throw new Error(t('Send request is incomplete. Go back and enter address and amount again.'));
@@ -759,6 +762,7 @@ export default function SendConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
+    if (estimate && warnIfActive(estimate.wallet.address, 'send_transfer')) return;
     if (isApproveDisabled || !estimate || authRequest.current || statusActionInFlight.current) return;
     const expiresAt = operationFee.plan?.quote?.expiresAt;
     if (expiresAt && Date.parse(expiresAt) <= Date.now()) {
@@ -769,14 +773,15 @@ export default function SendConfirmScreen() {
     approvedFeeRef.current = estimate?.token.isNative ? transactionFeeSun : operationFee.plan?.maxFeeSun ?? null;
     authRequest.current = { review: estimate, resume: null };
     openApprovalAuth(operationFee.plan?.quote ? 'rent' : 'send');
-  }, [isApproveDisabled, load, openApprovalAuth, transactionFeeSun, operationFee.plan, operationFee.approved, estimate]);
+  }, [isApproveDisabled, load, openApprovalAuth, transactionFeeSun, operationFee.plan, operationFee.approved, estimate, warnIfActive]);
 
   const handleResume = useCallback(() => {
+    if (estimate && warnIfActive(estimate.wallet.address, 'send_transfer')) return;
     if (!estimate || visiblePaidSend?.status !== 'ready' || !visiblePaidSend.resume ||
         sending || loading || refreshing || sendLock.current || authRequest.current || statusActionInFlight.current) return;
     authRequest.current = { review: estimate, resume: visiblePaidSend.resume };
     openApprovalAuth('send');
-  }, [estimate, loading, openApprovalAuth, refreshing, sending, visiblePaidSend]);
+  }, [estimate, loading, openApprovalAuth, refreshing, sending, visiblePaidSend, warnIfActive]);
 
   const handleRefresh = useCallback(async () => {
     if (sending || authRequest.current || statusActionInFlight.current) return;

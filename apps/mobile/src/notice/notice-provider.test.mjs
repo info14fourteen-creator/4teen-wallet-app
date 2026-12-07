@@ -183,3 +183,55 @@ test('a route-persistent rental delivery notice is deferred, not discarded, whil
   h.notice.onRouteChange('/wallet');
   assert.equal(h.message(), message);
 });
+
+test('active transaction status survives navigation and disappears when the job settles', () => {
+  const h = harness();
+  const overlay = Symbol();
+  h.notice.setPresentationBlocked(overlay, true);
+  const clear = h.notice.showOperationProgress('Transfer in progress');
+  assert.equal(h.message(), undefined);
+  h.notice.onRouteChange('/wallet');
+  h.notice.setPresentationBlocked(overlay, false);
+  assert.equal(h.message(), 'Transfer in progress');
+  h.measure();
+  h.advance(12_000);
+  assert.equal(h.message(), 'Transfer in progress');
+  h.notice.showOperationResult('tx', 'success', 'Transfer confirmed');
+  clear();
+  assert.equal(h.message(), 'Transfer confirmed');
+  h.dismiss();
+  assert.equal(h.message(), undefined);
+});
+
+test('a job that settles while the app is locked leaves no stale transaction status', () => {
+  const h = harness();
+  h.notice.onRouteChange('/unlock');
+  const clear = h.notice.showOperationProgress('Purchase in progress');
+  h.notice.showOperationResult('tx', 'error', 'Purchase failed');
+  clear();
+  h.notice.onRouteChange('/wallet');
+  assert.equal(h.message(), 'Purchase failed');
+  h.dismiss();
+  assert.equal(h.message(), undefined);
+});
+
+test('a duplicate tap cannot replace the active status with a stale temporary warning', () => {
+  const h = harness();
+  const message = 'Transfer in progress';
+  const clear = h.notice.showOperationProgress(message);
+  h.notice.showNeutralNotice(message, 4500);
+  clear();
+  assert.equal(h.message(), undefined);
+});
+
+test('retrying while an active status was dismissed shows the status again', () => {
+  const h = harness();
+  const message = 'Swap in progress';
+  const clear = h.notice.showOperationProgress(message);
+  h.dismiss();
+  assert.equal(h.message(), undefined);
+  h.notice.showNeutralNotice(message, 4500);
+  assert.equal(h.message(), message);
+  clear();
+  assert.equal(h.message(), undefined);
+});

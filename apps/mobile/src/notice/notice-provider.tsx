@@ -59,6 +59,7 @@ type InternalNotice = {
 
 type NoticeContextValue = {
   showNotice: (options: NoticeOptions) => void;
+  showOperationProgress: (message: string) => () => void;
   showOperationResult: (key: string, type: 'success' | 'error', message: string) => void;
   hideNotice: () => void;
   showSuccessNotice: (message: string, duration?: number) => void;
@@ -132,6 +133,9 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const recentNoticeKeysRef = useRef<Map<string, number>>(new Map());
   const routeNotice = useRef<{ pathname: string; options: NoticeOptions } | null>(null);
   const operationQueue = useRef(createOperationNoticeQueue<NoticeOptions>());
+  const progressNotices = useRef(new Map<symbol, string>());
+  const presentedProgress = useRef<symbol | null>(null);
+  const restoreProgress = useRef<(except?: symbol | null) => void>(() => {});
   const displayedNotice = useRef<InternalNotice | null>(null);
   const advanceResult = useRef<(key: string) => void>(() => {});
   const noticeRevision = useRef(0);
@@ -197,6 +201,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const clearPresentation = useCallback(() => {
     animatedNoticeIdRef.current = null;
     displayedNotice.current = null;
+    presentedProgress.current = null;
     setNotice(null);
     setBoxSize({ width: 0, height: 0 });
     setMessageLineCount(0);
@@ -205,6 +210,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
   const dismissNotice = useCallback(() => {
     if (!displayedNotice.current) return;
     const resultKey = operationQueue.current.active;
+    const progressKey = presentedProgress.current;
     const revision = ++noticeRevision.current;
     clearHideTimer();
     stopBorderProgress();
@@ -213,16 +219,22 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
       if (revision !== noticeRevision.current) return;
       clearPresentation();
       if (resultKey) advanceResult.current(resultKey);
+      else restoreProgress.current(progressKey);
     });
   }, [animateOut, clearHideTimer, clearPresentation, stopBorderProgress]);
 
   // Screens clear their own chrome when leaving or rebuilding a review. Only
   // the banner's Close action or timeout may consume a queued result.
   const hideNotice = useCallback(() => {
-    if (!operationQueue.current.active) dismissNotice();
+    if (!operationQueue.current.active && !presentedProgress.current) dismissNotice();
   }, [dismissNotice]);
 
-  const showNotice = useCallback((input: NoticeOptions, resultKey?: string) => {
+  const showNotice = useCallback((input: NoticeOptions, resultKey?: string, progressKey?: symbol) => {
+    if (!resultKey && !progressKey && (input.type ?? 'neutral') === 'neutral' &&
+        Array.from(progressNotices.current.values()).includes(input.message)) {
+      restoreProgress.current();
+      return;
+    }
     if (!resultKey && (input.persistOnRouteChange || operationQueue.current.active || operationQueue.current.paused)) {
       if (input.persistOnRouteChange || input.type === 'error') {
         const item = operationQueue.current.enqueue(`local:${buildNoticeDedupeKey(input)}`, input, false);
@@ -240,7 +252,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     }
 
     const current = displayedNotice.current;
-    if (!resultKey && !input.actions?.length) {
+    if (!resultKey && !progressKey && !input.actions?.length) {
       const lastSeenAt = recentNoticeKeysRef.current.get(dedupeKey);
       if ((current && buildNoticeDedupeKey(current) === dedupeKey) ||
           (lastSeenAt !== undefined && now - lastSeenAt < NOTICE_DEDUPE_WINDOW_MS)) return;
@@ -256,14 +268,35 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
 
     const prepared = normalizeNotice(input, nextIdRef.current++);
     displayedNotice.current = prepared;
+    presentedProgress.current = progressKey ?? null;
     setBoxSize({ width: 0, height: 0 });
     setMessageLineCount(0);
     setNotice(prepared);
   }, [clearHideTimer, opacity, stopBorderProgress, translateY]);
 
+  restoreProgress.current = except => {
+    if (operationQueue.current.active || operationQueue.current.paused || displayedNotice.current) return;
+    for (const [key, message] of progressNotices.current) {
+      if (key === except) continue;
+      showNotice({ message, type: 'neutral', dismissMode: 'sticky' }, undefined, key);
+      break;
+    }
+  };
+
+  const showOperationProgress = useCallback((message: string) => {
+    const key = Symbol();
+    progressNotices.current.set(key, message);
+    restoreProgress.current();
+    return () => {
+      progressNotices.current.delete(key);
+      if (presentedProgress.current === key) dismissNotice();
+    };
+  }, [dismissNotice]);
+
   advanceResult.current = key => {
     const next = operationQueue.current.finish(key);
     if (next) showNotice(next.value, next.key);
+    else restoreProgress.current();
   };
   const showOperationResult = useCallback((key: string, type: 'success' | 'error', message: string) => {
     const resultKey = /^[a-f0-9]{64}$/i.test(key) ? key.toLowerCase() : key;
@@ -290,6 +323,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     }
     const result = operationQueue.current.resume(reason);
     if (result) showNotice(result.value, result.key);
+    else restoreProgress.current();
   }, [clearHideTimer, clearPresentation, opacity, showNotice, stopBorderProgress, translateY]);
 
   const onRouteChange = useCallback((pathname: string) => {
@@ -297,6 +331,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     routeNotice.current = null;
     setPresentationBlocked('route-lock', pathname === '/unlock');
     if (operationQueue.current.paused || operationQueue.current.active) return;
+    if (presentedProgress.current) return;
     if (queued?.pathname === pathname) showNotice(queued.options);
     else hideNotice();
   }, [hideNotice, setPresentationBlocked, showNotice]);
@@ -379,6 +414,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<NoticeContextValue>(() => ({
     showNotice,
+    showOperationProgress,
     showOperationResult,
     hideNotice,
     showNoticeOnRoute,
@@ -396,7 +432,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
       showNotice({ type, message, dismissMode: 'sticky' }),
     showAckNotice: (message, actions, type = 'neutral') =>
       showNotice({ type, message, dismissMode: 'ack', actions }),
-  }), [hideNotice, onRouteChange, setPresentationBlocked, showNotice, showNoticeOnRoute, showOperationResult]);
+  }), [hideNotice, onRouteChange, setPresentationBlocked, showNotice, showNoticeOnRoute, showOperationProgress, showOperationResult]);
 
   const borderGlowColor =
     notice?.type === 'success'

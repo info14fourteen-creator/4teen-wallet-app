@@ -11,18 +11,13 @@ import { listWallets } from '../services/wallet/storage';
 import { isExecutingContract } from '../services/wallet/operation-ledger';
 import { getRecordedTransfer, isRecordedTransferActive } from '../services/wallet/recorded-transfer';
 import { isApprovedOperationActive } from '../services/wallet/approved-operation';
-import { finalReceiptTarget, getFinalReceiptOutcome, operationPurposes } from '../services/wallet/operation-receipts';
+import { finalReceiptTarget, getFinalReceiptOutcome, operationLabels, operationPurposes } from '../services/wallet/operation-receipts';
 import { useWalletSession } from '../wallet/wallet-session';
 
 const screenForPurpose = {
   send_transfer: '/send-confirm', direct_buy: '/buy-confirm', swap: '/swap-confirm',
   ambassador_registration: '/ambassador-confirm', ambassador_withdraw: '/ambassador-withdraw-confirm',
   liquidity_execute: '/liquidity-confirm',
-} as const;
-const operationLabels = {
-  send_transfer: 'Operation: Send', direct_buy: 'Operation: Buy', swap: 'Operation: Swap',
-  ambassador_registration: 'Operation: Ambassador registration', ambassador_withdraw: 'Operation: Ambassador withdrawal',
-  liquidity_execute: 'Operation: Liquidity',
 } as const;
 
 const journalPrefix = 'recorded-transfer:v1:';

@@ -69,6 +69,19 @@ test('operation success, failure, and pending notices are localized in every app
   }
   assert.deepEqual(missing, []);
 });
+test('the in-progress warning names the operation in every app language without English fallback', () => {
+  const key = 'In progress: {{operation}}. Do not submit it again.';
+  for (const { code } of getLanguageOptions()) {
+    const labels = ['Send', 'Buy', 'Swap', 'Ambassador registration', 'Ambassador withdrawal', 'Liquidity'];
+    if (code !== 'en') assert.ok(Object.hasOwn(dictionaries[code], key), code);
+    for (const label of labels) {
+      const operation = code === 'en' ? label : translateNow(`Operation: ${label}`, undefined, code);
+      const message = translateNow(key, { operation }, code);
+      assert.ok(message.includes(operation) && !message.includes('{{'), code);
+      if (code !== 'en') assert.notEqual(message, `In progress: ${operation}. Do not submit it again.`, code);
+    }
+  }
+});
 test('publication copy preserves brands and uses linked buyers consistently', () => {
   for (const code of languages) {
     for (const brand of ['Telegram', 'Instagram', 'Facebook', 'YouTube', 'X']) {

@@ -164,7 +164,7 @@ function AndroidBuyConfirmScreen() {
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'buy' | 'rent'>('buy');
   const preserveNoticeOnExitRef = useRef(false);
-  const { runApproved, continueApproved } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
+  const { runApproved, continueApproved, warnIfActive } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
   const burnWarningShownRef = useRef(false);
   useChromeLoading(loading || refreshing);
 
@@ -516,6 +516,7 @@ function AndroidBuyConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
+    if (review && warnIfActive(review.wallet.address, 'direct_buy')) return;
     if (!operationFee.plan || awaitingReceipt || buyInFlight.current) return;
     operationFee.approved.current = operationFee.plan;
     if (!review || submitting) return;
@@ -532,7 +533,7 @@ function AndroidBuyConfirmScreen() {
     }
 
     openApprovalAuth('buy');
-  }, [awaitingReceipt, missingTrxSun, operationFee.plan, operationFee.approved, notice, openApprovalAuth, review, submitting, t]);
+  }, [awaitingReceipt, missingTrxSun, operationFee.plan, operationFee.approved, notice, openApprovalAuth, review, submitting, t, warnIfActive]);
 
 
   const handlePasscodeDigit = useCallback((digit: string) => {

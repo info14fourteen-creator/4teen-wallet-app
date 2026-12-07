@@ -60,6 +60,7 @@ import { useWalletSession } from '../../wallet/wallet-session';
 import { completeEnergyRental, RentalDeliveryPendingError } from '../../services/energy-resale';
 import { ConfirmationPendingError, TransactionFailedError } from '../../services/wallet/confirmation-poll';
 import { getRecordedTransfer } from '../../services/wallet/recorded-transfer';
+import { operationLabels } from '../../services/wallet/operation-receipts';
 import { SwapEnergyRequoteError } from '../../services/wallet/contract-operation';
 import { isSwapSubmissionActive, startSwapSubmission, SwapSubmissionPendingError } from '../../services/swap/submission';
 
@@ -325,10 +326,11 @@ export default function SwapConfirmScreen() {
     if (!submission.current?.sendToBackground()) leaveToWallet();
   }, [leaveToWallet]);
 
+  const swapProgressMessage = t('In progress: {{operation}}. Do not submit it again.', { operation: t(operationLabels.swap) });
   const performSwap = useCallback(async () => {
     if (!review || submission.current || !focusedRef.current) return;
     if (isSwapSubmissionActive(review.wallet.address)) {
-      notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 4500);
+      notice.showNeutralNotice(swapProgressMessage, 4500);
       leaveToWallet();
       return;
     }
@@ -338,6 +340,7 @@ export default function SwapConfirmScreen() {
       return;
     }
     let needsRequote = false;
+    let clearProgress: (() => void) | undefined;
     const job = startSwapSubmission(review.wallet.address, async ({ isBackground, sendToBackground }) => {
       try {
       const result = await executeSwap({
@@ -465,8 +468,14 @@ export default function SwapConfirmScreen() {
         }
         notice.showNotice({ type: 'error', message, duration: 4500, persistOnRouteChange: true });
       }
-    }, leaveToWallet);
-    if (!job) return;
+    }, () => {
+      clearProgress = notice.showOperationProgress(swapProgressMessage);
+      leaveToWallet();
+    });
+    if (!job) {
+      notice.showNeutralNotice(swapProgressMessage, 4500);
+      return;
+    }
     submission.current = job;
     setSubmitting(true);
     setApprovalStatusTitle(t('Starting swap'));
@@ -474,6 +483,7 @@ export default function SwapConfirmScreen() {
     try {
       await job.done;
     } finally {
+      clearProgress?.();
       submission.current = null;
       setSubmitting(false);
       setApprovalStatusTitle('');
@@ -485,7 +495,7 @@ export default function SwapConfirmScreen() {
       notice.showNeutralNotice(t('Swap resources changed. Review the updated fee. No rental payment was sent.'), 4500);
       await load();
     }
-  }, [finishSwap, leaveToWallet, load, notice, review, t]);
+  }, [finishSwap, leaveToWallet, load, notice, review, swapProgressMessage, t]);
 
   const handlePasscodeSubmit = useCallback(async () => {
     if (submitting || passcodeDigits.length !== 6) return;
@@ -607,13 +617,17 @@ export default function SwapConfirmScreen() {
       return;
     }
     if (!review) return;
+    if (isSwapSubmissionActive(review.wallet.address)) {
+      notice.showNeutralNotice(swapProgressMessage, 4500);
+      return;
+    }
     if (review.expiresAt <= Date.now()) {
       notice.showNeutralNotice(t('Transaction fee expired. Refresh before approval.'), 3200);
       await load();
       return;
     }
     openApprovalAuth();
-  }, [load, loading, notice, openApprovalAuth, passcodeOpen, refreshing, rentalPending, review, submitting, t]);
+  }, [load, loading, notice, openApprovalAuth, passcodeOpen, refreshing, rentalPending, review, submitting, swapProgressMessage, t]);
 
 
   if (loading && !review && !rentalPending) {
