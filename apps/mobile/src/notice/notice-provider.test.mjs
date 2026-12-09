@@ -107,6 +107,7 @@ function harness() {
   }
   return {
     center: wallet => center.operationCenter.read(wallet),
+    record: (...args) => center.operationCenter.record(...args),
     get notice() { return render().props.value; },
     message() { return nodes(render()).find(node => node.props.accessibilityLiveRegion === 'polite')?.props.children; },
     measure() {
@@ -250,6 +251,24 @@ test('a pre-broadcast error appears in the center and does not claim a chain fai
   assert.deepEqual((await h.center('alice')).map(({ type, message }) => [type, message]), [
     ['error', 'Buy could not complete.'],
   ]);
+});
+
+test('a receipt banner waits behind existing errors and does not resurrect an outgoing success banner', async () => {
+  const h = harness();
+  h.notice.showOperationResult('swap', 'success', 'Swap confirmed', 'alice');
+  h.notice.showOperationResult('send', 'error', 'Send failed', 'alice');
+  const deposit = { key: 'incoming:abc:trx', message: 'Received 1.5 TRX', timestamp: 42, type: 'success' };
+  assert.equal(await h.record('alice', deposit, () => false), false);
+  assert.equal(await h.record('alice', deposit), true);
+  assert.equal(await h.record('alice', deposit), false);
+  h.notice.showIncomingTransfer(deposit.key, deposit.message);
+  h.notice.showIncomingTransfer(deposit.key, deposit.message);
+  assert.equal(h.message(), 'Send failed');
+  h.dismiss();
+  assert.equal(h.message(), 'Received 1.5 TRX');
+  h.dismiss();
+  assert.equal(h.message(), undefined);
+  assert.equal((await h.center('alice')).filter(item => item.key === deposit.key).length, 1);
 });
 
 test('layout and duplicate results do not restart the dismissal clock', () => {

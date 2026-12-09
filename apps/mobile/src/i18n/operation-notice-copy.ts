@@ -144,11 +144,31 @@ const walletStatusCopy = {
   ko: ['처리 대기 중인 출금: {{amount}}', '작업 알림', '아직 작업 알림이 없습니다.'],
 } satisfies Record<AppLanguageCode, [string, string, string]>;
 
+const incomingCopy = {
+  en: 'Received {{amount}}',
+  ru: 'Поступило {{amount}}',
+  uz: '{{amount}} kelib tushdi',
+  tr: '{{amount}} alındı',
+  de: '{{amount}} erhalten',
+  fr: '{{amount}} reçu',
+  es: 'Recibido: {{amount}}',
+  it: 'Ricevuto: {{amount}}',
+  pt: 'Recebido: {{amount}}',
+  nl: '{{amount}} ontvangen',
+  pl: 'Otrzymano {{amount}}',
+  ar: 'تم استلام {{amount}}',
+  hi: '{{amount}} प्राप्त हुआ',
+  ja: '{{amount}} を受け取りました',
+  'zh-CN': '收到 {{amount}}',
+  ko: '{{amount}} 입금됨',
+} satisfies Record<AppLanguageCode, string>;
+
 for (const language of Object.keys(walletStatusCopy) as AppLanguageCode[]) {
   const [pending, center, empty] = walletStatusCopy[language];
   Object.assign(OPERATION_NOTICE_COPY[language], {
     'Pending outgoing: {{amount}}': pending,
     'Operation notifications': center,
     'No operation notifications yet.': empty,
+    'Received {{amount}}': incomingCopy[language],
   });
 }

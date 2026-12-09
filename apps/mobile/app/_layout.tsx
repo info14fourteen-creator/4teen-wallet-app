@@ -16,6 +16,7 @@ import process from 'process';
 
 import { NoticeProvider, useNotice } from '../src/notice/notice-provider';
 import { useOperationReceiptMonitor } from '../src/notice/use-operation-receipt-monitor';
+import { useIncomingTransferNotifications } from '../src/notice/use-incoming-transfer-notifications';
 import { invalidateApprovedSigningAfterAppBackground } from '../src/services/wallet/approved-operation';
 import { I18nProvider } from '../src/i18n';
 import { useWalletSession, WalletSessionProvider } from '../src/wallet/wallet-session';
@@ -90,6 +91,7 @@ function LayoutContent() {
   const [appRecoveryVisible, setAppRecoveryVisible] = useState(false);
   const [boundaryResetKey, setBoundaryResetKey] = useState(0);
   useOperationReceiptMonitor(hasWallet && !resumeShieldVisible && !appRecoveryVisible, pathname);
+  useIncomingTransferNotifications(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock', pathname);
   const showSharedNavigation = shouldRenderSharedNavigation(pathname, rootSegment, { hasWallet });
   const backgroundedAtRef = useRef<number | null>(null);
   const protectedAppRef = useRef(false);

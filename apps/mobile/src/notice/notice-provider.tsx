@@ -64,6 +64,7 @@ type NoticeContextValue = {
   showNotice: (options: NoticeOptions) => void;
   showOperationProgress: (message: string) => () => void;
   showOperationResult: (key: string, type: 'success' | 'error', message: string, wallet: string) => void;
+  showIncomingTransfer: (key: string, message: string) => void;
   showOperationError: (wallet: string, message: string, summary: string) => void;
   hideNotice: () => void;
   showSuccessNotice: (message: string, duration?: number) => void;
@@ -317,6 +318,11 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     if (item) showNotice(item.value, item.key);
   }, [showNotice]);
 
+  const showIncomingTransfer = useCallback((key: string, message: string) => {
+    const item = operationQueue.current.enqueue(key, { type: 'success', message, duration: 4500, persistOnRouteChange: true });
+    if (item) showNotice(item.value, item.key);
+  }, [showNotice]);
+
   const showNoticeOnRoute = useCallback((pathname: string, options: NoticeOptions) => {
     routeNotice.current = { pathname, options };
   }, []);
@@ -397,6 +403,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     showNotice,
     showOperationProgress,
     showOperationResult,
+    showIncomingTransfer,
     showOperationError,
     hideNotice,
     showNoticeOnRoute,
@@ -414,7 +421,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
       showNotice({ type, message, dismissMode: 'sticky' }),
     showAckNotice: (message, actions, type = 'neutral') =>
       showNotice({ type, message, dismissMode: 'ack', actions }),
-  }), [hideNotice, onRouteChange, setPresentationBlocked, showNotice, showNoticeOnRoute, showOperationError, showOperationProgress, showOperationResult]);
+  }), [hideNotice, onRouteChange, setPresentationBlocked, showNotice, showNoticeOnRoute, showOperationError, showOperationProgress, showOperationResult, showIncomingTransfer]);
 
   const borderGlowColor =
     notice?.type === 'success'

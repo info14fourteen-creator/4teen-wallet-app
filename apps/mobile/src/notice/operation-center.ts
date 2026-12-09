@@ -2,7 +2,7 @@ import storage from '../privacy/async-storage';
 
 export type OperationCenterItem = { key: string; type: 'success' | 'error'; message: string; timestamp: number };
 const storageKey = (wallet: string) => `operation-center:v1:${wallet}`;
-const writes = new Map<string, Promise<void>>();
+const writes = new Map<string, Promise<boolean>>();
 const listeners = new Set<(wallet: string) => void>();
 
 async function load(wallet: string): Promise<OperationCenterItem[]> {
@@ -19,12 +19,15 @@ export const operationCenter = {
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   },
-  record(wallet: string, item: OperationCenterItem) {
+  record(wallet: string, item: OperationCenterItem, allowed: () => boolean = () => true) {
     const write = (writes.get(wallet) ?? Promise.resolve()).catch(() => {}).then(async () => {
       const previous = await load(wallet).catch(() => []);
-      if (previous.some(entry => entry.key === item.key)) return;
+      if (!allowed() || previous.some(entry => entry.key === item.key)) return false;
       await storage.setItem(storageKey(wallet), JSON.stringify([item, ...previous].slice(0, 50)));
-      for (const listener of listeners) listener(wallet);
+      for (const listener of listeners) {
+        try { listener(wallet); } catch { /* A subscriber is not part of persistence. */ }
+      }
+      return true;
     });
     writes.set(wallet, write);
     void write.catch(() => {}).finally(() => {

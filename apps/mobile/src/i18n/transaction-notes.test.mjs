@@ -57,6 +57,16 @@ test('the alternative fee label is local in every app language', () => {
   }
   assert.equal(translateNow('Without rental', undefined, 'ru'), 'Без аренды');
 });
+
+test('incoming transfers show the amount in all supported app languages', () => {
+  const key = 'Received {{amount}}';
+  for (const { code } of getLanguageOptions()) {
+    const message = translateNow(key, { amount: '2.14 USDT' }, code);
+    assert.ok(message.includes('2.14 USDT') && !message.includes('{{'), code);
+    if (code !== 'en') assert.notEqual(message, 'Received 2.14 USDT', code);
+  }
+  assert.equal(translateNow(key, { amount: '2.14 USDT' }, 'ru'), 'Поступило 2.14 USDT');
+});
 test('operation success, failure, and pending notices are localized in every app language', () => {
   const keys = ['{{operation}} confirmed on TRON.', '{{operation}} failed on TRON.',
     'Confirmation is pending. Do not send another payment.', 'Continue in background',
