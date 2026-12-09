@@ -728,7 +728,9 @@ async function confirmTronixRentPayment({
   }
 
   const [payment, tronixOrder] = await Promise.all([
-    readTrxPayment(paymentTxid),
+    // The wallet-funded broker verifies canonical block inclusion and exact
+    // payment fields itself. Do not wait for a redundant solidity lookup here.
+    readTrxPayment(paymentTxid, { brokerVerifiesInclusion: walletAdvanceRecoveryVersion === 1 }),
     getTronixEnergyOrder(orderId)
   ]);
 
