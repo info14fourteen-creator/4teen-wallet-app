@@ -48,3 +48,26 @@ test('native Send requires its own successful transfer and does not stand in for
   } } } ] } };
   assert.equal(classifyOutgoingReceipt({ ...watch, purpose: 'send_transfer' }, rental, receipt, timestamp), null);
 });
+
+test('token Send reports success only for the matching solid Transfer of a reviewed token', () => {
+  const { classifyOutgoingReceipt } = require('./outgoing');
+  const token = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+  const word = address => TronWeb.address.toHex(address).slice(2).toLowerCase().padStart(64, '0');
+  const amount = (1500000n).toString(16).padStart(64, '0');
+  const send = { ...tx, raw_data: { contract: [{ type: 'TriggerSmartContract', parameter: { value: {
+    owner_address: wallet, contract_address: token, data: 'a9059cbb' + word(router) + amount,
+  } } }] } };
+  const entry = { address: TronWeb.address.toHex(token).slice(2), topics: [
+    'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef', word(wallet), word(router),
+  ], data: amount };
+  const check = (receipt, transaction = send) => classifyOutgoingReceipt(
+    { ...watch, purpose: 'send_transfer' }, transaction, receipt, timestamp);
+  assert.equal(check(info), null);
+  assert.equal(check({ ...info, log: [{ ...entry, data: '1'.padStart(64, '0') }] }), null);
+  assert.equal(check({ ...info, log: [{ ...entry, topics: [entry.topics[0], word(router), word(wallet)] }] }), null);
+  assert.equal(check({ ...info, log: [entry] }).type, 'success');
+  assert.equal(check({ ...info, receipt: { result: 'REVERT' } }).type, 'error');
+  const spoof = structuredClone(send);
+  spoof.raw_data.contract[0].parameter.value.contract_address = router;
+  assert.equal(check({ ...info, log: [{ ...entry, address: TronWeb.address.toHex(router).slice(2) }] }, spoof), null);
+});
