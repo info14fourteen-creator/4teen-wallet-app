@@ -42,6 +42,7 @@ test('wallet status shows separate pending principal for the selected wallet onl
   assert.doesNotMatch(render('alice'), /Operation notifications/);
   const panel = renderToStaticMarkup(React.createElement(exports.WalletNotificationPanel, { items: [] }));
   assert.match(panel, /No operation notifications yet/);
+  assert.doesNotMatch(panel, /Operation notifications/);
   const button = renderToStaticMarkup(React.createElement(exports.WalletNotificationBell, {
     expanded: false, unread: 2, animate: true, onPress() {},
   }));

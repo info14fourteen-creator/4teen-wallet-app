@@ -163,12 +163,39 @@ const incomingCopy = {
   ko: '{{amount}} 입금됨',
 } satisfies Record<AppLanguageCode, string>;
 
+const pushCopy = {
+  en: ['Incoming transfer alerts', 'Get an alert when a transfer arrives, even when the app is closed.', 'Turn on alerts', 'Turn off alerts', 'Could not update incoming alerts.', 'Incoming alerts are not available for this wallet.', 'Could not turn off incoming alerts. Check your connection and try again.'],
+  ru: ['Уведомления о поступлениях', 'Получайте уведомления о переводах, даже когда приложение закрыто.', 'Включить уведомления', 'Выключить уведомления', 'Не удалось изменить настройки уведомлений.', 'Уведомления о поступлениях недоступны для этого кошелька.', 'Не удалось отключить уведомления. Проверьте подключение и попробуйте ещё раз.'],
+  uz: ['Kirim bildirishnomalari', 'Ilova yopiq bo‘lganda ham kirim haqida bildirishnoma oling.', 'Bildirishnomalarni yoqish', 'Bildirishnomalarni o‘chirish', 'Bildirishnomalarni yangilab bo‘lmadi.', 'Bu hamyonda kirim bildirishnomalari mavjud emas.', 'Bildirishnomalarni o‘chirib bo‘lmadi. Ulanishni tekshirib, qayta urinib ko‘ring.'],
+  tr: ['Gelen transfer bildirimleri', 'Uygulama kapalıyken bile gelen transferlerden haberdar olun.', 'Bildirimleri aç', 'Bildirimleri kapat', 'Gelen transfer bildirimleri güncellenemedi.', 'Bu cüzdan için gelen transfer bildirimleri kullanılamıyor.', 'Bildirimler kapatılamadı. Bağlantınızı kontrol edip tekrar deneyin.'],
+  de: ['Benachrichtigungen für Eingänge', 'Erhalte bei eingehenden Transfers auch bei geschlossener App eine Benachrichtigung.', 'Benachrichtigungen einschalten', 'Benachrichtigungen ausschalten', 'Benachrichtigungen konnten nicht aktualisiert werden.', 'Für diese Wallet sind keine Eingangsbenachrichtigungen verfügbar.', 'Benachrichtigungen konnten nicht ausgeschaltet werden. Prüfe die Verbindung und versuche es erneut.'],
+  fr: ['Alertes de transferts entrants', 'Recevez une alerte à chaque transfert entrant, même si l’application est fermée.', 'Activer les alertes', 'Désactiver les alertes', 'Impossible de mettre à jour les alertes.', 'Les alertes entrantes ne sont pas disponibles pour ce portefeuille.', 'Impossible de désactiver les alertes. Vérifiez votre connexion et réessayez.'],
+  es: ['Alertas de transferencias entrantes', 'Recibe un aviso cuando llegue una transferencia, incluso con la app cerrada.', 'Activar alertas', 'Desactivar alertas', 'No se pudieron actualizar las alertas.', 'Las alertas de ingresos no están disponibles para esta cartera.', 'No se pudieron desactivar las alertas. Comprueba la conexión e inténtalo de nuevo.'],
+  it: ['Avvisi per i trasferimenti in entrata', 'Ricevi un avviso quando arriva un trasferimento, anche ad app chiusa.', 'Attiva gli avvisi', 'Disattiva gli avvisi', 'Impossibile aggiornare gli avvisi.', 'Gli avvisi in entrata non sono disponibili per questo portafoglio.', 'Impossibile disattivare gli avvisi. Controlla la connessione e riprova.'],
+  pt: ['Alertas de transferências recebidas', 'Receba um aviso quando chegar uma transferência, mesmo com o app fechado.', 'Ativar alertas', 'Desativar alertas', 'Não foi possível atualizar os alertas.', 'Os alertas de recebimento não estão disponíveis para esta carteira.', 'Não foi possível desativar os alertas. Verifique sua conexão e tente de novo.'],
+  nl: ['Meldingen voor inkomende transfers', 'Ontvang een melding bij een inkomende transfer, ook als de app gesloten is.', 'Meldingen aanzetten', 'Meldingen uitzetten', 'Kon meldingen niet bijwerken.', 'Meldingen zijn niet beschikbaar voor deze wallet.', 'Kon meldingen niet uitzetten. Controleer je verbinding en probeer het opnieuw.'],
+  pl: ['Alerty o przychodzących przelewach', 'Otrzymuj alerty o przelewach, nawet gdy aplikacja jest zamknięta.', 'Włącz alerty', 'Wyłącz alerty', 'Nie udało się zmienić ustawień alertów.', 'Alerty nie są dostępne dla tego portfela.', 'Nie udało się wyłączyć alertów. Sprawdź połączenie i spróbuj ponownie.'],
+  ar: ['تنبيهات التحويلات الواردة', 'تلقي تنبيه عند وصول تحويل حتى عندما يكون التطبيق مغلقًا.', 'تفعيل التنبيهات', 'إيقاف التنبيهات', 'تعذر تحديث التنبيهات.', 'تنبيهات التحويلات الواردة غير متاحة لهذه المحفظة.', 'تعذر إيقاف التنبيهات. تحقق من الاتصال وحاول مجددًا.'],
+  hi: ['आने वाले ट्रांसफ़र की सूचनाएँ', 'ऐप बंद होने पर भी ट्रांसफ़र आने की सूचना पाएँ।', 'सूचनाएँ चालू करें', 'सूचनाएँ बंद करें', 'सूचनाएँ अपडेट नहीं हो सकीं।', 'इस वॉलेट के लिए आने वाले ट्रांसफ़र की सूचनाएँ उपलब्ध नहीं हैं।', 'सूचनाएँ बंद नहीं हो सकीं। अपना कनेक्शन जाँचें और फिर कोशिश करें।'],
+  ja: ['入金通知', 'アプリを閉じていても入金時に通知を受け取れます。', '通知をオンにする', '通知をオフにする', '通知設定を更新できませんでした。', 'このウォレットでは入金通知を利用できません。', '通知をオフにできませんでした。接続を確認して再試行してください。'],
+  'zh-CN': ['转账到账提醒', '即使应用已关闭，收到转账时也会提醒你。', '开启提醒', '关闭提醒', '无法更新到账提醒。', '此钱包不支持到账提醒。', '无法关闭到账提醒。请检查网络连接后重试。'],
+  ko: ['입금 알림', '앱이 닫혀 있어도 입금 알림을 받을 수 있습니다.', '알림 켜기', '알림 끄기', '알림 설정을 업데이트하지 못했습니다.', '이 지갑에서는 입금 알림을 사용할 수 없습니다.', '입금 알림을 끄지 못했습니다. 연결을 확인하고 다시 시도해 주세요.'],
+} satisfies Record<AppLanguageCode, [string, string, string, string, string, string, string]>;
+
 for (const language of Object.keys(walletStatusCopy) as AppLanguageCode[]) {
   const [pending, center, empty] = walletStatusCopy[language];
+  const [alerts, help, enable, disable, failure, unavailable, revokeFailure] = pushCopy[language];
   Object.assign(OPERATION_NOTICE_COPY[language], {
     'Pending outgoing: {{amount}}': pending,
     'Operation notifications': center,
     'No operation notifications yet.': empty,
     'Received {{amount}}': incomingCopy[language],
+    'Incoming transfer alerts': alerts,
+    'Get an alert when a transfer arrives, even when the app is closed.': help,
+    'Turn on alerts': enable,
+    'Turn off alerts': disable,
+    'Could not update incoming alerts.': failure,
+    'Incoming alerts are not available for this wallet.': unavailable,
+    'Could not turn off incoming alerts. Check your connection and try again.': revokeFailure,
   });
 }

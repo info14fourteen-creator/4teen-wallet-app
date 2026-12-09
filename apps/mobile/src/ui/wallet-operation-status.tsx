@@ -102,7 +102,6 @@ export function WalletNotificationPanel({ items }: { items: OperationCenterItem[
   const dateLocale = getLanguageLocaleTag(language);
   return (
     <View style={styles.results}>
-      <Text accessibilityRole="header" style={styles.title}>{t('Operation notifications')}</Text>
       {items === null ? <ActivityIndicator color={colors.accent} style={styles.loading} /> : null}
       {items?.length === 0 ? <Text style={styles.detail}>{t('No operation notifications yet.')}</Text> : null}
       {items?.map((item, index) => (
@@ -122,7 +121,6 @@ const styles = StyleSheet.create({
     width: 44, height: 44 },
   unreadDot: { position: 'absolute', right: -1, top: -1, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.accent },
   results: { marginTop: 8, borderTopColor: colors.lineStrong, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12 },
-  title: { color: colors.lightCool, fontSize: 14, fontFamily: 'Sora_600SemiBold' },
   loading: { alignSelf: 'flex-start', marginTop: 8 },
   result: { paddingVertical: 8, borderBottomColor: colors.lineSoft, borderBottomWidth: StyleSheet.hairlineWidth },
   lastResult: { borderBottomWidth: 0, paddingBottom: 0 },

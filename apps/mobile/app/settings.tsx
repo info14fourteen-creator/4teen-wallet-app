@@ -22,6 +22,7 @@ import {
 import { getCachedDisplayCurrency, getDisplayCurrency } from '../src/settings/display-currency';
 import SettingsRow from '../src/ui/settings-row';
 import { isDirectBuyEnabled } from '../src/features/native-swap-access';
+import { incomingPushClientEnabled } from '../src/notice/incoming-push-subscription';
 
 const CLEAR_HOLD_MS = 3500;
 const CLEAR_DISPLAY_MAX = 114;
@@ -195,6 +196,9 @@ export default function SettingsScreen() {
               hint={t('Delete a local wallet or all saved wallets and wallet data.')}
               onPress={() => router.push('/delete-wallet')}
             />
+            {incomingPushClientEnabled
+              ? <SettingsRow label={t('Incoming transfer alerts')} onPress={() => router.push('/incoming-alerts')} />
+              : null}
           </View>
     </ProductScreen>
   );

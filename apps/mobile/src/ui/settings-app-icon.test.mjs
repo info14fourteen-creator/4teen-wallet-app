@@ -45,6 +45,7 @@ function settings(rtl) {
     '../src/wallet/wallet-session': { useWalletSession: () => ({}) }, '../src/security/local-auth': {},
     '../src/settings/display-currency': { getCachedDisplayCurrency: () => 'USD' },
     '../src/ui/settings-row': row, '../src/features/native-swap-access': { isDirectBuyEnabled: () => true },
+    '../src/notice/incoming-push-subscription': { incomingPushClientEnabled: false },
   });
   function buttons(value) {
     if (Array.isArray(value)) return value.flatMap(buttons);

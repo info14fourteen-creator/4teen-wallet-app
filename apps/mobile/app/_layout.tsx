@@ -17,6 +17,7 @@ import process from 'process';
 import { NoticeProvider, useNotice } from '../src/notice/notice-provider';
 import { useOperationReceiptMonitor } from '../src/notice/use-operation-receipt-monitor';
 import { useIncomingTransferNotifications } from '../src/notice/use-incoming-transfer-notifications';
+import { useIncomingPush } from '../src/notice/use-incoming-push';
 import { invalidateApprovedSigningAfterAppBackground } from '../src/services/wallet/approved-operation';
 import { I18nProvider } from '../src/i18n';
 import { useWalletSession, WalletSessionProvider } from '../src/wallet/wallet-session';
@@ -73,6 +74,7 @@ const WALLET_REQUIRED_ROUTES = new Set([
   '/add-custom-token',
   '/select-wallet',
   '/connections',
+  '/incoming-alerts',
 ]);
 
 function routeRequiresWallet(pathname: string) {
@@ -92,6 +94,7 @@ function LayoutContent() {
   const [boundaryResetKey, setBoundaryResetKey] = useState(0);
   useOperationReceiptMonitor(hasWallet && !resumeShieldVisible && !appRecoveryVisible, pathname);
   useIncomingTransferNotifications(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock', pathname);
+  useIncomingPush(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock');
   const showSharedNavigation = shouldRenderSharedNavigation(pathname, rootSegment, { hasWallet });
   const backgroundedAtRef = useRef<number | null>(null);
   const protectedAppRef = useRef(false);
