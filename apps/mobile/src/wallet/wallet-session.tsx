@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import AsyncStorage from '../privacy/async-storage';
 
 import { getWalletPortfolio, walletPortfolioSnapshots } from '../services/wallet/portfolio';
+import { invalidateWalletHistory } from './wallet-view';
 import {
   buildWalletHomeVisibleTokensStorageKey,
   getActiveWallet,
@@ -239,6 +240,7 @@ export function WalletSessionProvider({ children }: { children: React.ReactNode 
 
   const triggerWalletDataRefresh = useCallback((address?: string) => {
     if (typeof address === 'string' && address.trim()) {
+      invalidateWalletHistory(address);
       setWalletChainRevisions(previous => ({ ...previous, [address]: (previous[address] ?? 0) + 1 }));
       void getWalletPortfolio(address, { force: true }).catch(() => {});
       return;

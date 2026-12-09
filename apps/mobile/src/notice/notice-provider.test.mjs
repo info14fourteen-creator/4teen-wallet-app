@@ -107,6 +107,7 @@ function harness() {
   }
   return {
     center: wallet => center.operationCenter.read(wallet),
+    centerSnapshot: wallet => center.operationCenter.snapshot?.(wallet),
     record: (...args) => center.operationCenter.record(...args),
     markRead: (...args) => center.operationCenter.markRead(...args),
     get notice() { return render().props.value; },
@@ -127,6 +128,18 @@ function harness() {
     },
   };
 }
+
+test('the notification center publishes one live wallet view for both reads and updates', async () => {
+  const h = harness();
+  await h.center('first');
+  assert.deepEqual(h.centerSnapshot('first'), []);
+  await h.record('first', { key: 'same-hash', type: 'success', message: 'Confirmed', timestamp: 1 });
+  await h.record('first', { key: 'same-hash', type: 'success', message: 'Confirmed', timestamp: 1 });
+  assert.equal(h.centerSnapshot('first').length, 1);
+  assert.equal(h.centerSnapshot('second'), undefined);
+  await h.markRead('first', ['same-hash']);
+  assert.equal(h.centerSnapshot('first')[0].unread, false);
+});
 
 test('an identical pending notice after the dedupe window still dismisses on its original timer', () => {
   const h = harness();

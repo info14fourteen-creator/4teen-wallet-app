@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -28,9 +28,7 @@ import { ui } from '../src/theme/ui';
 import { useNotice } from '../src/notice/notice-provider';
 import { ensureSigningWalletActive, getActiveWallet } from '../src/services/wallet/storage';
 import {
-  clearTokenHistoryCache,
   getTokenDetails,
-  getTokenHistoryPage,
   type TokenDetails,
   type TokenHistoryItem,
   type TokenPerformancePoint,
@@ -39,6 +37,7 @@ import {
 import { formatCompactDisplayCurrency, formatDisplayCurrency } from '../src/ui/currency-format';
 import { openInAppBrowser } from '../src/utils/open-in-app-browser';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { loadSharedTokenHistory, useTokenHistorySnapshot, useWalletPortfolioSnapshot } from '../src/wallet/wallet-view';
 import { isNativeSwapEnabled } from '../src/features/native-swap-access';
 import { getNoteTarget, HistoryNote } from '../src/features/transaction-notes/history-note';
 import { TransactionCard } from '../src/features/transaction-notes/transaction-card';
@@ -130,25 +129,12 @@ function getTokenHistoryBadgeLabel(details: TokenDetails | null) {
   return translateNow('TOKEN');
 }
 
-function dedupeHistory(items: TokenHistoryItem[]) {
-  const map = new Map<string, TokenHistoryItem>();
-
-  for (const item of items) {
-    const key = `${item.txHash}:${item.displayType}:${item.amountRaw}`;
-    if (!map.has(key)) {
-      map.set(key, item);
-    }
-  }
-
-  return Array.from(map.values()).sort((a, b) => b.timestamp - a.timestamp);
-}
-
 export default function TokenDetailsScreen() {
   const { t } = useI18n();
   const nativeSwapEnabled = isNativeSwapEnabled();
   const router = useRouter();
   const notice = useNotice();
-  const { walletDataRefreshKey } = useWalletSession();
+  const { walletChainRevisions } = useWalletSession();
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const params = useLocalSearchParams<{ tokenId?: string }>();
 
@@ -169,6 +155,8 @@ export default function TokenDetailsScreen() {
   const [shareAnimating, setShareAnimating] = useState(false);
   const [sharePlayToken, setSharePlayToken] = useState(0);
   const [details, setDetails] = useState<TokenDetails | null>(null);
+  const requestId = useRef(0);
+  const portfolio = useWalletPortfolioSnapshot(details?.walletAddress);
   const transactionCard = useTransactionCard(details?.walletAddress);
   const copyIconScale = useRef(new Animated.Value(1)).current;
   const [errorText, setErrorText] = useState('');
@@ -182,6 +170,12 @@ export default function TokenDetailsScreen() {
       : Array.isArray(params.tokenId)
         ? params.tokenId[0]
         : '';
+  const history = useTokenHistorySnapshot(details?.tokenId === tokenId ? details.walletAddress : undefined, tokenId);
+  const revision = details ? walletChainRevisions[details.walletAddress] ?? 0 : 0;
+  const asset = portfolio?.assets.find(item => item.id === tokenId);
+  const balanceFormatted = asset?.amountDisplay ?? (portfolio ? '0' : details?.balanceFormatted ?? '—');
+  const balanceValueUsd = asset?.valueInUsd ?? (portfolio ? 0 : details?.balanceValueUsd ?? 0);
+  const historyRows = history?.items ?? [];
 
   const performance = useMemo(() => {
     const source = details?.performance ?? [];
@@ -197,6 +191,7 @@ export default function TokenDetailsScreen() {
 
   const load = useCallback(
     async (options?: { forceHistoryRefresh?: boolean }) => {
+      const request = ++requestId.current;
       try {
         setLoading(true);
         setErrorText('');
@@ -211,23 +206,17 @@ export default function TokenDetailsScreen() {
           throw new Error(t('Token id is missing.'));
         }
 
-        if (options?.forceHistoryRefresh) {
-          await clearTokenHistoryCache(wallet.address, tokenId);
-        }
-
-        const nextDetails = await getTokenDetails(wallet.address, tokenId, true);
-
-        setDetails({
-          ...nextDetails,
-          history: dedupeHistory(nextDetails.history),
-        });
+        const nextDetails = await getTokenDetails(wallet.address, tokenId, false, wallet.id);
+        if (requestId.current !== request) return;
+        setDetails(nextDetails);
+        await loadSharedTokenHistory(wallet.address, tokenId, nextDetails.decimals, { force: options?.forceHistoryRefresh });
       } catch (error) {
+        if (requestId.current !== request) return;
         console.warn(error);
-        setDetails(null);
         setErrorText(t('Failed to load token details.'));
         notice.showErrorNotice(t('Token details failed to load.'), 2600);
       } finally {
-        setLoading(false);
+        if (requestId.current === request) setLoading(false);
       }
     },
     [notice, t, tokenId]
@@ -245,13 +234,15 @@ export default function TokenDetailsScreen() {
   useFocusEffect(
     useCallback(() => {
       void load();
+      return () => { requestId.current++; };
     }, [load])
   );
 
-  useEffect(() => {
-    if (!tokenId || walletDataRefreshKey === 0) return;
-    void load();
-  }, [load, tokenId, walletDataRefreshKey]);
+  const historyWallet = details?.tokenId === tokenId ? details.walletAddress : undefined;
+  const historyDecimals = details?.decimals ?? 6;
+  useFocusEffect(useCallback(() => {
+    if (historyWallet && revision) void loadSharedTokenHistory(historyWallet, tokenId, historyDecimals).catch(() => {});
+  }, [historyWallet, tokenId, historyDecimals, revision]));
 
   const handleCopyAddress = useCallback(async () => {
     if (!details?.address) return;
@@ -310,22 +301,7 @@ export default function TokenDetailsScreen() {
     try {
       setHistoryLoading(true);
 
-      const page = await getTokenHistoryPage(
-        details.walletAddress,
-        tokenId,
-        details.decimals
-      );
-
-      setDetails((current) => {
-        if (!current) return current;
-
-        return {
-          ...current,
-          history: dedupeHistory(page.items),
-          historyNextFingerprint: page.nextFingerprint,
-          historyHasMore: page.hasMore,
-        };
-      });
+      await loadSharedTokenHistory(details.walletAddress, tokenId, details.decimals, { force: true });
     } catch (error) {
       console.warn(error);
       notice.showErrorNotice(t('Token history failed to load.'), 2200);
@@ -361,32 +337,14 @@ export default function TokenDetailsScreen() {
   }, [details?.address, shareAnimating]);
 
   const handleLoadMoreHistory = async () => {
-    if (!details?.historyHasMore || !details.historyNextFingerprint || historyLoadingMore) {
+    if (!details || !history?.hasMore || !history.nextFingerprint || historyLoadingMore) {
       return;
     }
 
     try {
       setHistoryLoadingMore(true);
 
-      const page = await getTokenHistoryPage(
-        details.walletAddress,
-        details.tokenId,
-        details.decimals,
-        details.historyNextFingerprint
-      );
-
-      setDetails((current) => {
-        if (!current) return current;
-
-        const merged = dedupeHistory([...current.history, ...page.items]);
-
-        return {
-          ...current,
-          history: merged,
-          historyNextFingerprint: page.nextFingerprint,
-          historyHasMore: page.hasMore,
-        };
-      });
+      await loadSharedTokenHistory(details.walletAddress, details.tokenId, details.decimals, { more: true });
     } catch (error) {
       console.warn(error);
       notice.showErrorNotice(t('More token history failed to load.'), 2200);
@@ -468,7 +426,7 @@ export default function TokenDetailsScreen() {
                   )}
                 </View>
 
-                <Text style={styles.balanceAmount}>{details.balanceFormatted}</Text>
+                <Text style={styles.balanceAmount}>{balanceFormatted}</Text>
 
                 <View style={styles.valueToggleRow}>
                   <Text
@@ -477,7 +435,7 @@ export default function TokenDetailsScreen() {
                     adjustsFontSizeToFit
                     minimumFontScale={0.58}
                   >
-                    {formatDisplayCurrency(details.balanceValueUsd)}
+                    {formatDisplayCurrency(balanceValueUsd)}
                   </Text>
 
                   <TouchableOpacity
@@ -796,9 +754,9 @@ export default function TokenDetailsScreen() {
               </View>
 
               <View style={styles.historyBlock}>
-                {details.history.length > 0 ? (
+                {historyRows.length > 0 ? (
                   <View style={styles.historyList}>
-                    {details.history.map((item, index) => {
+                    {historyRows.map((item, index) => {
                       const noteTarget = getNoteTarget(details.walletAddress, item.txHash);
                       return (
                       <View
@@ -878,7 +836,7 @@ export default function TokenDetailsScreen() {
                   </View>
                 )}
 
-                {details.history.length >= 10 && details.historyHasMore ? (
+                {historyRows.length > 0 && history?.hasMore ? (
                   <TouchableOpacity
                     activeOpacity={0.9}
                     style={styles.loadMoreButton}

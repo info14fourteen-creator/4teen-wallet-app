@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AsyncStorage from '../src/privacy/async-storage';
 import {
   ActivityIndicator,
@@ -49,25 +49,21 @@ import {
   getAllWalletPortfolios,
   getCachedWalletPortfolio,
   getWalletPortfolio,
-  walletPortfolioSnapshots,
   type PortfolioAsset,
   type WalletPortfolioAggregate,
   type WalletPortfolioSnapshot,
 } from '../src/services/wallet/portfolio';
-import { refreshWalletView } from '../src/services/wallet/wallet-view-refresh';
+import { loadSharedWalletHistory, useWalletHistorySnapshot, useWalletPortfolioIndex } from '../src/wallet/wallet-view';
 import {
   clampResourcePercent,
   formatResourceAmount,
   normalizeResourceAmount,
 } from '../src/services/wallet/resources';
 import {
-  clearWalletHistoryCache,
   FOURTEEN_CONTRACT,
   getAccountResources,
-  getCachedWalletHistoryPage,
   getCustomTokenCatalog,
   getTokenDetails,
-  getWalletHistoryPage,
   TRX_TOKEN_ID,
   USDT_CONTRACT,
   type CustomTokenCatalogItem,
@@ -595,8 +591,6 @@ export default function HomeScreen() {
   const walletSelectionInFlightRef = useRef<string | null>(null);
   const suppressNextWalletRefreshForIdRef = useRef<string | null>(null);
   const walletViewRequestIdRef = useRef(0);
-  const historyChainRevisionsApplied = useRef<Record<string, number>>({});
-  const firstHistoryRequestIds = useRef<Record<string, number>>({});
   const resourceLoadingWalletIdRef = useRef<string | null>(null);
   const copyIconScale = useRef(new Animated.Value(1)).current;
   const assetSortIconScale = useRef(new Animated.Value(1)).current;
@@ -616,9 +610,7 @@ export default function HomeScreen() {
   const [portfolioCache, setPortfolioCache] = useState<Record<string, WalletPortfolioSnapshot>>({});
   const [portfolioLoadingWalletId, setPortfolioLoadingWalletId] = useState<string | null>(null);
 
-  const [historyCache, setHistoryCache] = useState<Record<string, WalletHistoryItem[]>>({});
-  const [historyNextCursorCache, setHistoryNextCursorCache] = useState<Record<string, string | undefined>>({});
-  const [historyHasMoreCache, setHistoryHasMoreCache] = useState<Record<string, boolean>>({});
+  const sharedHistory = useWalletHistorySnapshot(activeWallet?.address);
   const [historyLoadingWalletId, setHistoryLoadingWalletId] = useState<string | null>(null);
   const [historyLoadingMoreWalletId, setHistoryLoadingMoreWalletId] = useState<string | null>(null);
   const [resourceExpandedWalletId, setResourceExpandedWalletId] = useState<string | null>(null);
@@ -914,11 +906,8 @@ export default function HomeScreen() {
     return nextPreferences;
   }, [applyHomePreferencesState, homePreferencesCache, readHomePreferences]);
 
-  const readActivePortfolio = useCallback(
-    () => activeWallet?.address ? walletPortfolioSnapshots.read(activeWallet.address) : undefined,
-    [activeWallet?.address]
-  );
-  const publishedPortfolio = useSyncExternalStore(walletPortfolioSnapshots.subscribe, readActivePortfolio, readActivePortfolio);
+  const portfolioIndex = useWalletPortfolioIndex();
+  const publishedPortfolio = activeWallet?.address ? portfolioIndex.get(activeWallet.address) : undefined;
   const resolvedActivePortfolio = useMemo(() => {
     if (!activeWallet?.id) {
       return null;
@@ -1077,19 +1066,11 @@ export default function HomeScreen() {
   }, [activeWallet?.address, customTokenCatalog, homeVisibleTokenIds, resolvedActivePortfolio?.assets]);
 
 
-  const visibleHistory = useMemo(() => {
-    if (!activeWallet?.id) return [];
-    return historyCache[activeWallet.id] ?? [];
-  }, [activeWallet?.id, historyCache]);
-
   const visibleHistoryRows = useMemo(() => {
-    return buildWalletHistoryRows(visibleHistory);
-  }, [visibleHistory]);
+    return buildWalletHistoryRows(sharedHistory?.items ?? []);
+  }, [sharedHistory?.items]);
 
-  const activeHistoryHasMore = useMemo(() => {
-    if (!activeWallet?.id) return false;
-    return Boolean(historyHasMoreCache[activeWallet.id]);
-  }, [activeWallet?.id, historyHasMoreCache]);
+  const activeHistoryHasMore = Boolean(sharedHistory?.hasMore);
 
   const visibleHomeAssets = useMemo(() => {
     const activeVisibleTokenIds =
@@ -1108,7 +1089,7 @@ export default function HomeScreen() {
     );
 
     if (activeWallet?.id) {
-      const historyItems = historyCache[activeWallet.id] ?? [];
+      const historyItems = sharedHistory?.items ?? [];
       const historyIndex = new Map(
         historyItems.map((item) => [normalizeHistoryTokenKey(item), item] as const)
       );
@@ -1193,7 +1174,7 @@ export default function HomeScreen() {
     activeWallet?.id,
     assetSortMode,
     customTokenCatalog,
-    historyCache,
+    sharedHistory?.items,
     homeVisibleTokenIds,
     resolvedActivePortfolio,
     visibleTokenMetaMap,
@@ -1287,124 +1268,41 @@ export default function HomeScreen() {
   }, [notice, qrWallet?.address, t]);
 
   const ensureWalletHistoryLoaded = useCallback(
-    async (wallet: WalletMeta, options?: { force?: boolean; silent?: boolean; revision?: number }) => {
-      const force = Boolean(options?.force);
-
-      if (!force && historyCache[wallet.id]) {
-        return historyCache[wallet.id];
-      }
-      const requestId = (firstHistoryRequestIds.current[wallet.id] ?? 0) + 1;
-      firstHistoryRequestIds.current[wallet.id] = requestId;
-      const currentRequest = () => firstHistoryRequestIds.current[wallet.id] === requestId;
-
+    async (wallet: WalletMeta, options?: { force?: boolean; silent?: boolean }) => {
       try {
         if (!options?.silent) setHistoryLoadingWalletId(wallet.id);
-
-        const page = await getWalletHistoryPage(wallet.address, {
-          force,
-          requireFresh: force,
-          limit: 20,
-        });
-        if (!currentRequest()) return page.items;
-        if (options?.revision) historyChainRevisionsApplied.current[wallet.id] = options.revision;
-
-        setHistoryCache((prev) => ({
-          ...prev,
-          [wallet.id]: page.items,
-        }));
-
-        setHistoryNextCursorCache((prev) => ({
-          ...prev,
-          [wallet.id]: page.nextFingerprint,
-        }));
-
-        setHistoryHasMoreCache((prev) => ({
-          ...prev,
-          [wallet.id]: page.hasMore,
-        }));
-
-        return page.items;
+        return (await loadSharedWalletHistory(wallet.address, options))?.items ?? [];
       } catch (error) {
-        if (currentRequest() && !options?.silent) {
+        if (!options?.silent && wallet.id === activeWalletIdRef.current) {
           console.error(error);
           notice.showErrorNotice(t('Wallet history failed to load.'), 2400);
         }
         return [];
       } finally {
-        if (currentRequest()) setHistoryLoadingWalletId((current) => (current === wallet.id ? null : current));
+        if (!options?.silent) setHistoryLoadingWalletId((current) => (current === wallet.id ? null : current));
       }
     },
-    [historyCache, notice, t]
+    [notice, t]
   );
 
   const refreshWalletFromChain = useCallback(async (wallet: WalletMeta, includeHistory: boolean, eligible: () => boolean) => {
-    const results = await refreshWalletView({
-      eligible,
-      loadPortfolio: () => getWalletPortfolio(wallet.address, { force: true }),
-      applyPortfolio: (snapshot) => {
-        setPortfolioCache(prev => prev[wallet.id] === snapshot ? prev : { ...prev, [wallet.id]: snapshot });
-      },
-      loadHistory: () => includeHistory
-        ? getWalletHistoryPage(wallet.address, { force: true, requireFresh: true, limit: 20 })
-        : Promise.resolve(null),
-      applyHistory: page => {
-        if (!page) return;
-        setHistoryCache(prev => ({ ...prev, [wallet.id]: page.items }));
-        setHistoryNextCursorCache(prev => ({ ...prev, [wallet.id]: page.nextFingerprint }));
-        setHistoryHasMoreCache(prev => ({ ...prev, [wallet.id]: page.hasMore }));
-      },
-    });
-    return results;
+    return Promise.allSettled([
+      getWalletPortfolio(wallet.address, { force: true }).then(snapshot => {
+        if (eligible()) setPortfolioCache(prev => prev[wallet.id] === snapshot ? prev : { ...prev, [wallet.id]: snapshot });
+      }),
+      includeHistory ? loadSharedWalletHistory(wallet.address, { force: true }) : undefined,
+    ]);
   }, []);
 
   const handleLoadMoreHistory = useCallback(async () => {
     if (!activeWallet?.id) return;
-    if (!historyHasMoreCache[activeWallet.id]) return;
+    if (!sharedHistory?.hasMore || !sharedHistory.nextFingerprint) return;
     if (historyLoadingMoreWalletId === activeWallet.id) return;
-
-    const fingerprint = historyNextCursorCache[activeWallet.id];
-    if (!fingerprint) return;
 
     try {
       setHistoryLoadingMoreWalletId(activeWallet.id);
 
-      const page = await getWalletHistoryPage(activeWallet.address, {
-        limit: 20,
-        fingerprint,
-      });
-
-      setHistoryCache((prev) => {
-        const current = prev[activeWallet.id] ?? [];
-        const seen = new Set(
-          current.map((item) => `${item.tokenId}:${item.txHash}:${item.displayType}:${item.amountRaw}`)
-        );
-
-        const merged = [...current];
-        for (const item of page.items) {
-          const key = `${item.tokenId}:${item.txHash}:${item.displayType}:${item.amountRaw}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            merged.push(item);
-          }
-        }
-
-        merged.sort((a, b) => b.timestamp - a.timestamp);
-
-        return {
-          ...prev,
-          [activeWallet.id]: merged,
-        };
-      });
-
-      setHistoryNextCursorCache((prev) => ({
-        ...prev,
-        [activeWallet.id]: page.nextFingerprint,
-      }));
-
-      setHistoryHasMoreCache((prev) => ({
-        ...prev,
-        [activeWallet.id]: page.hasMore,
-      }));
+      await loadSharedWalletHistory(activeWallet.address, { more: true });
     } catch (error) {
       console.error(error);
       notice.showErrorNotice(t('More history failed to load.'), 2200);
@@ -1413,9 +1311,8 @@ export default function HomeScreen() {
     }
   }, [
     activeWallet,
-    historyHasMoreCache,
+    sharedHistory,
     historyLoadingMoreWalletId,
-    historyNextCursorCache,
     notice,
     t,
   ]);
@@ -1533,32 +1430,7 @@ export default function HomeScreen() {
         setActiveWallet(nextActiveWallet);
         applyHomePreferencesState(nextHomePreferences);
 
-        if (contentMode === 'history') {
-          const cachedHistory = await getCachedWalletHistoryPage(nextActiveWallet.address, 20);
-
-          if (walletViewRequestIdRef.current !== requestId) {
-            return;
-          }
-
-          if (cachedHistory?.items?.length) {
-            setHistoryCache((prev) => ({
-              ...prev,
-              [nextActiveWallet.id]: cachedHistory.items,
-            }));
-
-            setHistoryNextCursorCache((prev) => ({
-              ...prev,
-              [nextActiveWallet.id]: cachedHistory.nextFingerprint,
-            }));
-
-            setHistoryHasMoreCache((prev) => ({
-              ...prev,
-              [nextActiveWallet.id]: cachedHistory.hasMore,
-            }));
-          }
-
-          await ensureWalletHistoryLoaded(nextActiveWallet, { force });
-        }
+        if (contentMode === 'history') await ensureWalletHistoryLoaded(nextActiveWallet);
       } catch (error) {
         if (walletViewRequestIdRef.current !== requestId) {
           return;
@@ -1626,10 +1498,9 @@ export default function HomeScreen() {
   const ensureWalletHistoryLoadedRef = useRef(ensureWalletHistoryLoaded);
   useEffect(() => { ensureWalletHistoryLoadedRef.current = ensureWalletHistoryLoaded; }, [ensureWalletHistoryLoaded]);
   useEffect(() => {
-    if (!activeWallet || contentMode !== 'history' ||
-        activeChainRevision <= (historyChainRevisionsApplied.current[activeWallet.id] ?? 0)) return;
-    void ensureWalletHistoryLoadedRef.current(activeWallet, { force: true, silent: true, revision: activeChainRevision });
-  }, [activeWallet, activeChainRevision, contentMode]);
+    if (!walletScreenFocused || !activeWallet || contentMode !== 'history') return;
+    void ensureWalletHistoryLoadedRef.current(activeWallet, { silent: Boolean(activeChainRevision) });
+  }, [activeWallet, activeChainRevision, contentMode, walletScreenFocused]);
 
   useFocusEffect(
     useCallback(() => {
@@ -1681,27 +1552,6 @@ export default function HomeScreen() {
         suppressNextWalletRefreshForIdRef.current = null;
         return;
       }
-
-      setHistoryCache((prev) => {
-        if (!(walletId in prev)) return prev;
-        const next = { ...prev };
-        delete next[walletId];
-        return next;
-      });
-
-      setHistoryNextCursorCache((prev) => {
-        if (!(walletId in prev)) return prev;
-        const next = { ...prev };
-        delete next[walletId];
-        return next;
-      });
-
-      setHistoryHasMoreCache((prev) => {
-        if (!(walletId in prev)) return prev;
-        const next = { ...prev };
-        delete next[walletId];
-        return next;
-      });
 
       setHomePreferencesCache((prev) => {
         if (!(walletId in prev)) return prev;
@@ -1846,7 +1696,6 @@ export default function HomeScreen() {
           portfolioCache[nextItem.wallet.id] ??
           nextItem.portfolio ??
           (await getCachedWalletPortfolio(nextItem.wallet.address, { allowStale: true }));
-        const cachedHistory = await getCachedWalletHistoryPage(nextItem.wallet.address, 20);
         const nextHomePreferences = homePreferencesCache[nextItem.wallet.id]
           ? cachedPreferences
           : await primeHomePreferences(
@@ -1883,23 +1732,6 @@ export default function HomeScreen() {
           setPortfolioCache((prev) => ({
             ...prev,
             [nextItem.wallet.id]: nextPortfolio,
-          }));
-        }
-
-        if (cachedHistory?.items?.length) {
-          setHistoryCache((prev) => ({
-            ...prev,
-            [nextItem.wallet.id]: cachedHistory.items,
-          }));
-
-          setHistoryNextCursorCache((prev) => ({
-            ...prev,
-            [nextItem.wallet.id]: cachedHistory.nextFingerprint,
-          }));
-
-          setHistoryHasMoreCache((prev) => ({
-            ...prev,
-            [nextItem.wallet.id]: cachedHistory.hasMore,
           }));
         }
 
@@ -1954,14 +1786,11 @@ export default function HomeScreen() {
 
     if (contentMode !== 'history') {
       setContentMode('history');
-      if (activeChainRevision <= (historyChainRevisionsApplied.current[activeWallet.id] ?? 0)) {
-        await ensureWalletHistoryLoaded(activeWallet);
-      }
       return;
     }
 
     setContentMode('assets');
-  }, [activeChainRevision, activeWallet, contentMode, ensureWalletHistoryLoaded, notice, t]);
+  }, [activeWallet, contentMode, notice, t]);
 
   const handleToggleMoreMode = useCallback(() => {
     if (!activeWallet) {
@@ -2234,25 +2063,6 @@ export default function HomeScreen() {
     try {
       setHistoryRefreshAnimating(true);
       setHistoryRefreshPlayToken((current) => current + 1);
-      setHistoryCache((prev) => {
-        const next = { ...prev };
-        delete next[activeWallet.id];
-        return next;
-      });
-
-      setHistoryNextCursorCache((prev) => {
-        const next = { ...prev };
-        delete next[activeWallet.id];
-        return next;
-      });
-
-      setHistoryHasMoreCache((prev) => {
-        const next = { ...prev };
-        delete next[activeWallet.id];
-        return next;
-      });
-
-      await clearWalletHistoryCache(activeWallet.address, 20);
       await ensureWalletHistoryLoaded(activeWallet, { force: true });
     } catch (error) {
       console.error(error);
@@ -2515,7 +2325,7 @@ export default function HomeScreen() {
                   const resourcesExpanded = resourceExpandedWalletId === wallet.id;
                   const resourcesLoading = resourceLoadingWalletId === wallet.id;
 
-                  const fallbackPortfolio = portfolioCache[wallet.id] ?? item.portfolio ?? null;
+                  const fallbackPortfolio = portfolioIndex.get(wallet.address) ?? portfolioCache[wallet.id] ?? item.portfolio ?? null;
                   const visiblePortfolio =
                     isActive && resolvedActivePortfolio?.address === wallet.address
                       ? resolvedActivePortfolio
@@ -3180,7 +2990,7 @@ export default function HomeScreen() {
                       </View>
                     ))}
                   </View>
-                ) : visibleHistory.length > 0 ? (
+                ) : visibleHistoryRows.length > 0 ? (
                   <>
                     <View style={styles.historyList}>
                       {visibleHistoryRows.map((row) => {

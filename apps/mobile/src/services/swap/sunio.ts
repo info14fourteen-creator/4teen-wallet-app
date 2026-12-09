@@ -26,7 +26,7 @@ import {
 } from '../wallet/resources';
 import { translateNow } from '../../i18n';
 import { SUNIO_UNIVERSAL_ROUTER_ADDRESS as ROUTER } from './disclosure';
-import { buildUniversalCall, MAX_SWAP_BANDWIDTH, measureSwapBandwidth, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, selectFundedSwapRoute, simulateSwapCall, simulationSucceeded, swapRentalDeficits, validateRoute } from './universal-route';
+import { buildUniversalCall, isFourteenTrxPair, MAX_SWAP_BANDWIDTH, measureSwapBandwidth, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, selectFundedSwapRoute, simulateSwapCall, simulationSucceeded, swapRentalDeficits, validateRoute, verifyFourteenRouteLiquidity } from './universal-route';
 import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
 import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental, verifySwapRentalCanBeClosed } from '../energy-resale';
 import { archiveApprovalOnlySwap, archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, readSwapAfterApproval, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
@@ -84,6 +84,7 @@ const TRC20_ABI = [
 export type SwapTargetToken = 'TRX' | 'USDT';
 
 export type SwapTokenMeta = {
+  amountRaw?: string;
   tokenId: string;
   name?: string;
   symbol: string;
@@ -222,8 +223,9 @@ function getProtectedSwapReserveRaw(token: Pick<SwapTokenMeta, 'tokenId'>) {
 }
 
 function getSwapTokenBalanceRaw(
-  token: Pick<SwapTokenMeta, 'balanceFormatted' | 'balance' | 'decimals'>
+  token: Pick<SwapTokenMeta, 'amountRaw' | 'balanceFormatted' | 'balance' | 'decimals'>
 ) {
+  if (token.amountRaw && /^\d+$/.test(token.amountRaw)) return BigInt(token.amountRaw);
   const formattedBalance = String(token.balanceFormatted || '').replace(/,/g, '').trim();
 
   if (formattedBalance) {
@@ -241,7 +243,7 @@ function getSwapTokenBalanceRaw(
 }
 
 function assertSwapAmountWithinSpendableBalance(
-  token: Pick<SwapTokenMeta, 'tokenId' | 'symbol' | 'balanceFormatted' | 'balance' | 'decimals'>,
+  token: Pick<SwapTokenMeta, 'tokenId' | 'symbol' | 'amountRaw' | 'balanceFormatted' | 'balance' | 'decimals'>,
   amountIn: string
 ) {
   const balanceRaw = getSwapTokenBalanceRaw(token);
@@ -553,8 +555,19 @@ export async function getIndicativeSwapQuote(input: {
     fromToken: source.address, toToken: target.address, amountIn: amountRaw,
     typeList: '', maxCost: '3', includeUnverifiedV4Hook: 'false',
   }), source, target, amountRaw, 8, input.signal);
-  const best = highestIndicativeOutput(routes);
+  const eligible = isFourteenTrxPair(source.address, target.address)
+    ? await verifyFourteenTrxRoutes(routes, createReadOnlyTronWeb(), TRX_CONTRACT, 50n)
+    : routes;
+  if (input.signal?.aborted) return null;
+  const best = highestIndicativeOutput(eligible);
   return best ? rawToDecimalString(best.expectedOutRaw, target.decimals) : null;
+}
+
+async function verifyFourteenTrxRoutes(routes: SunioRoute[], tron: TronWeb, owner: string, slippage: bigint) {
+  const direct = routes.filter(route => route.poolVersion.length === 1 && route.poolVersion[0] === 'v4').slice(0, 3);
+  const accepted = await Promise.all(direct.map(async route =>
+    await verifyFourteenRouteLiquidity(tron, owner, route.apiRoute, slippage).catch(() => false) ? route : null));
+  return accepted.filter((route): route is SunioRoute => route !== null);
 }
 
 export async function getSwapQuotes(input: {
@@ -757,6 +770,9 @@ export async function buildSwapReview(input: {
     checkAllowance(createReadOnlyTronWeb(), owner, source, amountIn),
     getTrxUsdPrice(), tron.trx.getBalance(owner),
   ]);
+  const guardedPair = isFourteenTrxPair(source.address, target.address);
+  const eligibleRoutes = guardedPair ? await verifyFourteenTrxRoutes(routes, tron, owner, slippage) : routes;
+  if (guardedPair && !eligibleRoutes.length) throw new Error(translateNow('No routes available right now.'));
   // Use the widest fee_limit encoding the network allows, for sizing only.
   // It adds no arbitrary Bandwidth margin and is never signed or broadcast.
   const sizingFeeLimit = pricing.maxContractFeeSun;
@@ -798,8 +814,8 @@ export async function buildSwapReview(input: {
   // Bound parallel preview traffic to avoid flooding the chain proxy and rental service.
   // If the last authorized simulation changed this review, stick to routes
   // with a measured cost rather than swapping in another provisional estimate.
-  const measuredRoutes = routes.filter(route => getPermitEnergy(route) !== undefined);
-  const reviewedRoutes = measuredRoutes.length ? measuredRoutes : routes;
+  const measuredRoutes = eligibleRoutes.filter(route => getPermitEnergy(route) !== undefined);
+  const reviewedRoutes = measuredRoutes.length ? measuredRoutes : eligibleRoutes;
   let missingFirstUseRental = false;
   for (let i = 0; i < reviewedRoutes.length; i += 3) {
     const batch = await Promise.allSettled(reviewedRoutes.slice(i, i + 3).map(async route => {
@@ -992,6 +1008,10 @@ export async function executeSwap(input: {
       message: 'Checking token approval...',
     });
 
+    if (isFourteenTrxPair(route.tokens[0], route.tokens.at(-1)!) &&
+        !await verifyFourteenRouteLiquidity(tronWeb, owner, route, slippage).catch(() => false)) {
+      throw new Error(translateNow('No routes available right now.'));
+    }
     let approvalTxid: string | null = null;
     const onRentalProgress = (progress: { step: 'payment-submitted' | 'waiting-energy' | 'energy-ready'; message: string }) => {
       report({ step: progress.step === 'energy-ready' ? 'rental-ready' : 'rental-waiting', message: progress.message });

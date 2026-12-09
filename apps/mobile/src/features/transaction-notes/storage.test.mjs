@@ -433,6 +433,7 @@ test('real clearAllAppCaches execution leaves notes intact across storage restar
     ['./wallet/portfolio', 'clearAllWalletPortfolioCaches'],
     ['./wallet/resources', 'clearWalletResourcePricingCache'],
     ['./wallet/send', 'clearSendAssetCaches'],
+    ['../wallet/wallet-view', 'clearSharedWalletHistory'],
   ]) {
     const cache = new Map([['cached-item', 'disposable']]);
     caches.push(cache);

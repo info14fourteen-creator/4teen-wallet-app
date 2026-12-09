@@ -40,3 +40,21 @@ test('an outgoing result and a deposit can share a cursor without duplicating lo
   assert.equal(saved.size, 2);
   assert.deepEqual(cursor, ['8','9']);
 });
+
+test('a slow token renewal cannot delay importing an already active push subscription', async () => {
+  const module = await import(file.href);
+  const calls = [];
+  let finishRenewal;
+  const renewal = new Promise(done => { finishRenewal = done; });
+  let finishFeed;
+  const feed = new Promise(done => { finishFeed = done; });
+  const run = module.syncPushFeedAndRegistration?.({
+    allowed: () => true,
+    feed: () => { calls.push('feed'); return feed; },
+    renew: () => { calls.push('renew'); return renewal; },
+  });
+  finishFeed(true);
+  assert.equal(await run, true);
+  assert.deepEqual(calls, ['feed', 'renew']);
+  finishRenewal();
+});

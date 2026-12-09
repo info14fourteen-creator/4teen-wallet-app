@@ -6,6 +6,7 @@ import { isLocalDeletionInProgress } from '../privacy/deletion-barrier';
 import { useWalletSession } from '../wallet/wallet-session';
 import { incomingPushClientEnabled, registerOutgoingPush, startOrRefreshIncomingPush, syncIncomingPushFeed } from './incoming-push-subscription';
 import { setOutgoingPushRegistration } from '../services/wallet/recorded-transfer';
+import { syncPushFeedAndRegistration } from './incoming-push-feed';
 
 export function useIncomingPush(enabled: boolean) {
   const { language, t } = useI18n();
@@ -19,16 +20,19 @@ export function useIncomingPush(enabled: boolean) {
     const allowed = () => live && AppState.currentState === 'active' && !isLocalDeletionInProgress();
     function wake(force = false) {
       if (!allowed()) return;
-      if (running) { if (force) wakeAgain = true; return; }
+      if (running) { wakeAgain = true; return; }
       running = true;
       const snapshot = revision;
       const guard = () => allowed() && revision === snapshot;
       void (async () => {
         const wallet = await getActiveWallet();
         if (!wallet || !guard()) return;
-        await startOrRefreshIncomingPush(wallet, latest.current.language, false, guard, force).catch(() => false);
-        if (!guard()) return;
-        if (await syncIncomingPushFeed(wallet.address, latest.current.t, guard) && guard()) {
+        const imported = await syncPushFeedAndRegistration({
+          allowed: guard,
+          feed: () => syncIncomingPushFeed(wallet.address, latest.current.t, guard),
+          renew: () => startOrRefreshIncomingPush(wallet, latest.current.language, false, guard, force),
+        });
+        if (imported && guard()) {
           triggerWalletDataRefresh(wallet.address);
         }
       })().catch(() => {}).finally(() => {
@@ -40,8 +44,9 @@ export function useIncomingPush(enabled: boolean) {
     void import('expo-notifications').then(sdk => {
       if (!live) return;
       const push = sdk.addNotificationReceivedListener(() => wake());
+      const opened = sdk.addNotificationResponseReceivedListener(() => wake());
       const rotation = sdk.addPushTokenListener(() => wake(true));
-      remove = () => { push.remove(); rotation.remove(); };
+      remove = () => { push.remove(); opened.remove(); rotation.remove(); };
     }).catch(() => {});
     const state = AppState.addEventListener('change', next => {
       if (next === 'active') wake(true); else revision++;

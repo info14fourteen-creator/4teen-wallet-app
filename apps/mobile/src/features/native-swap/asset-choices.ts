@@ -5,10 +5,10 @@ type SwapAssetChoice = PortfolioAsset & SwapTokenMeta;
 
 export function buildSwapAssetChoices(input: {
   assets: PortfolioAsset[];
-  trc20Assets: { tokenId: string; tokenDecimal?: number }[];
+  trc20Assets?: { tokenId: string; tokenDecimal?: number }[];
   trx: { tokenId: string; contract: string; logo: string };
 }): SwapAssetChoice[] {
-  const { assets, trc20Assets, trx } = input;
+  const { assets, trc20Assets = [], trx } = input;
   const trc20Map = new Map(trc20Assets.map((asset) => [asset.tokenId, asset]));
 
   return assets.map((asset) => {
@@ -33,7 +33,7 @@ export function buildSwapAssetChoices(input: {
       symbol: asset.symbol,
       name: asset.name,
       address: token?.tokenId || asset.id,
-      decimals: token?.tokenDecimal ?? 6,
+      decimals: asset.decimals ?? token?.tokenDecimal ?? 6,
       logo: asset.logo,
       isNative: false,
       balance: asset.amount,

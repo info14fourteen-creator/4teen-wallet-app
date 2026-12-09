@@ -16,6 +16,7 @@ const source = ts.transpileModule(readFileSync(new URL('./sunio.ts', import.meta
 
 const trx = routes.TRX_ROUTE_ADDRESS;
 const usdt = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+const fourteen = 'TMLXiCW2ZAkvjmn79ZXa4vdHX5BE3n9x4A';
 const router = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4';
 const wallet = { id: 'fixture-wallet', address: 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR', kind: 'private-key' };
 const input = {
@@ -34,10 +35,18 @@ const missingPermit = { result: { result: true }, transaction: { ret: [{ ret: 'F
 
 // Run the real review and requote path with local node/provider responses.
 // The executor can only return a simulated requote error; it cannot sign or send.
-function fixture({ permit = true, energy = 120_000 } = {}) {
+function fixture({ permit = true, energy = 120_000, sellFourteen = false } = {}) {
   let now = Date.parse('2026-12-10T00:00:00Z');
   const state = { permit, energy, tokenAllowance: '50000000', requoteEnergy: null };
   const rentals = [];
+  const reviewed = sellFourteen ? {
+    ...input,
+    sourceToken: { tokenId: fourteen, address: fourteen, symbol: '4TEEN', decimals: 6, amountRaw: '340713716', balance: 340.7 },
+  } : input;
+  const quoted = sellFourteen ? {
+    ...quote, tokens: [fourteen, trx], symbols: ['4TEEN', 'TRX'],
+    poolKeys: [{ ...quote.poolKeys[0], token1: fourteen }], amountOutRaw: '496769',
+  } : quote;
   const unexpected = () => assert.fail('Signing and broadcasting are not available to this test');
   class LocalTronWeb {
     static isAddress = TronWeb.isAddress;
@@ -64,7 +73,9 @@ function fixture({ permit = true, energy = 120_000 } = {}) {
     fullNode = {
       request: async (path, body) => {
         assert.equal(path, 'wallet/triggerconstantcontract');
-        if (body.contract_address === usdt && body.function_selector === 'approve(address,uint256)') {
+        if (body.function_selector.startsWith('quoteExactInputSingle')) return { result: { result: false } };
+        if (body.contract_address === reviewed.sourceToken.address && body.function_selector === 'approve(address,uint256)') {
+          if (sellFourteen) assert.fail('The first approval must not even be sized after a rejected pool quote');
           return success(41_000);
         }
         assert.equal(body.contract_address, router);
@@ -84,7 +95,7 @@ function fixture({ permit = true, energy = 120_000 } = {}) {
     tronweb: { TronWeb: LocalTronWeb },
     'expo-crypto': { randomUUID: () => 'fixture-operation' },
     '../../config/tron': { TRONGRID_BASE_URL: 'https://rpc.invalid', buildTrongridHeaders: () => ({}) },
-    '../tron/api': { TRX_TOKEN_ID: 'trx', USDT_CONTRACT: usdt, getTrxUsdPrice: async () => 0.25 },
+    '../tron/api': { TRX_TOKEN_ID: 'trx', USDT_CONTRACT: usdt, FOURTEEN_CONTRACT: fourteen, getTrxUsdPrice: async () => 0.25 },
     '../wallet/storage': {
       getActiveWallet: async () => wallet,
       // Only a format-valid fixture for executeSwap's mocked signing context.
@@ -128,20 +139,27 @@ function fixture({ permit = true, energy = 120_000 } = {}) {
     require: id => { assert.ok(id in deps, id); return deps[id]; },
     fetch: async url => {
       assert.equal(new URL(url).searchParams.get('amountIn'), '10000000');
-      return { ok: true, json: async () => ({ code: 0, data: [quote] }) };
+      return { ok: true, json: async () => ({ code: 0, data: [quoted] }) };
     },
     Date: class extends Date { static now() { return now; } },
     URLSearchParams, AbortController, setTimeout, clearTimeout,
   });
   return {
     state, rentals, advance: ms => { now += ms; },
-    review: () => exports.buildSwapReview(input),
+    review: () => exports.buildSwapReview(reviewed),
     async requote(review, units) {
       state.requoteEnergy = units;
       await assert.rejects(exports.executeSwap({ ...review, sourceToken: review.inputToken }), SwapEnergyRequoteError);
     },
   };
 }
+
+test('an unfillable first 4TEEN sale cannot create a rental or advance to Approval', async () => {
+  const h = fixture({ sellFourteen: true });
+  h.state.tokenAllowance = '0';
+  await assert.rejects(h.review(), /No routes available right now/);
+  assert.deepEqual(h.rentals, []);
+});
 
 test('fresh Permit2 Energy includes the permit in both sizing and the recommended fee limit', async () => {
   const h = fixture();

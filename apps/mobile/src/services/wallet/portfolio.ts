@@ -19,6 +19,8 @@ export type PortfolioAsset = {
   deltaTone: 'green' | 'red' | 'dim';
   logo?: string;
   amount: number;
+  amountRaw?: string;
+  decimals?: number;
   valueInUsd: number;
   priceChange24h?: number;
   deltaUsd24h: number;
@@ -100,6 +102,8 @@ function buildAsset(input: {
   name: string;
   symbol: string;
   amount: number;
+  amountRaw: string;
+  decimals: number;
   amountDisplay: string;
   valueInUsd: number;
   priceChange24h?: number;
@@ -127,6 +131,8 @@ function buildAsset(input: {
     deltaTone: normalizeDeltaTone(safePriceChange),
     logo: input.logo,
     amount: input.amount,
+    amountRaw: input.amountRaw,
+    decimals: input.decimals,
     valueInUsd: safeValueInUsd,
     priceChange24h: safePriceChange,
     deltaUsd24h,
@@ -142,6 +148,8 @@ function buildTrxAsset(
     name: 'TRX',
     symbol: 'TRX',
     amount: snapshot.trx.balanceTrx,
+    amountRaw: String(Math.round(snapshot.trx.balanceTrx * 1_000_000)),
+    decimals: 6,
     amountDisplay: snapshot.trx.balanceTrx.toLocaleString(undefined, {
       minimumFractionDigits: 0,
       maximumFractionDigits: 6,
@@ -167,6 +175,8 @@ function buildTokenAsset(asset: Trc20Asset, currency: DisplayCurrencyCode): Port
     name: asset.tokenName || asset.tokenAbbr || 'TOKEN',
     symbol: asset.tokenAbbr || asset.tokenName || 'T',
     amount,
+    amountRaw: asset.balance,
+    decimals: asset.tokenDecimal,
     amountDisplay: asset.balanceFormatted,
     valueInUsd,
     priceChange24h: asset.priceChange24h,
@@ -421,7 +431,9 @@ export async function getWalletPortfolio(
 
   if (!force) {
     const cached = await readPortfolioCache(normalizedAddress);
-    if (cached) {
+    // An older app's snapshot is still useful offline, but refresh it to fill
+    // exact on-chain units and decimals before an amount is used in Swap.
+    if (cached && cached.assets.every(asset => asset.amountRaw !== undefined && asset.decimals !== undefined)) {
       return cached;
     }
   }
@@ -497,6 +509,10 @@ export async function getAllWalletPortfolios(
     }
   }
 
+  return buildWalletPortfolioAggregate(items, currency);
+}
+
+export function buildWalletPortfolioAggregate(items: WalletPortfolioListItem[], currency: DisplayCurrencyCode): WalletPortfolioAggregate {
   const totalBalanceUsd = items.reduce((sum, item) => {
     if (!item.includedInTotal || !item.portfolio) return sum;
     return sum + item.portfolio.totalBalanceUsd;

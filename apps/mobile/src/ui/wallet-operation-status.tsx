@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { AccessibilityInfo, ActivityIndicator, AppState, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { getLanguageLocaleTag, useI18n } from '../i18n';
 import { operationCenter, type OperationCenterItem } from '../notice/operation-center';
@@ -34,9 +34,10 @@ export function WalletOperationStatus({ wallet }: { wallet: string }) {
 
 export function useWalletNotificationPanel(wallet: string | undefined, focused: boolean) {
   const [openedWallet, setOpenedWallet] = useState<string>();
-  const [snapshot, setSnapshot] = useState<{ wallet: string; items: OperationCenterItem[] }>();
   const [active, setActive] = useState(() => AppState.currentState === 'active');
-  const items = wallet && snapshot?.wallet === wallet ? snapshot.items : null;
+  const read = useCallback(() => wallet ? operationCenter.snapshot(wallet) : undefined, [wallet]);
+  const snapshot = useSyncExternalStore(operationCenter.subscribe, read, read);
+  const items = useMemo(() => snapshot ? latestNotices(snapshot) : null, [snapshot]);
   const expanded = Boolean(focused && wallet && wallet === openedWallet);
 
   useEffect(() => {
@@ -46,19 +47,7 @@ export function useWalletNotificationPanel(wallet: string | undefined, focused: 
   useEffect(() => { setOpenedWallet(undefined); }, [wallet, focused]);
   useEffect(() => {
     if (!wallet || !focused) return;
-    let live = true;
-    let revision = 0;
-    const refresh = () => {
-      const next = ++revision;
-      void operationCenter.read(wallet).then(items => {
-        if (live && revision === next) setSnapshot({ wallet, items: latestNotices(items) });
-      }, () => {
-        if (live && revision === next) setSnapshot({ wallet, items: [] });
-      });
-    };
-    const unsubscribe = operationCenter.subscribe(address => { if (address === wallet) refresh(); });
-    refresh();
-    return () => { live = false; unsubscribe(); };
+    void operationCenter.read(wallet).catch(() => {});
   }, [wallet, focused]);
 
   useEffect(() => {

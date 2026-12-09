@@ -30,3 +30,12 @@ export async function mergeIncomingPushFeed(rows: unknown, after: string,
   }
   return inserted;
 }
+
+export async function syncPushFeedAndRegistration({ allowed, feed, renew }: {
+  allowed: () => boolean; feed: () => Promise<boolean>; renew: () => Promise<unknown>;
+}) {
+  if (!allowed()) return false;
+  const result = feed();
+  void renew().catch(() => {});
+  return result;
+}

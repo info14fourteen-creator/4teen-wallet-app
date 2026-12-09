@@ -4,6 +4,7 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { getActiveWallet, subscribeActiveWalletChange } from '../../services/wallet/storage';
 import { getWalletPortfolio, type WalletPortfolioSnapshot } from '../../services/wallet/portfolio';
+import { useWalletPortfolioSnapshot } from '../../wallet/wallet-view';
 import { loadHistory, loadTokenBalances, PROTOCOL_CONTRACTS } from '../protocol-readonly/data';
 import type { HistoryRow } from '../protocol-readonly/model';
 import { formatUnits } from '../protocol-readonly/model';
@@ -25,6 +26,7 @@ export default function IOSExchangeInfoScreen({ mode }: { mode: Mode }) {
   const router = useRouter();
   const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const portfolio = useWalletPortfolioSnapshot(snapshot?.address) ?? snapshot?.portfolio;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [infoExpanded, setInfoExpanded] = useState(false);
@@ -76,7 +78,7 @@ export default function IOSExchangeInfoScreen({ mode }: { mode: Mode }) {
   const description = mode === 'buy'
     ? 'The 4TEEN contract issues tokens according to its on-chain rules. This page shows your confirmed contract records; it does not submit a mint transaction.'
     : 'Review your wallet assets here. This page does not quote, connect to, or execute an exchange.';
-  const swapAssets = snapshot?.portfolio?.assets ?? [];
+  const swapAssets = portfolio?.assets ?? [];
   const token4teen = swapAssets.find(asset => asset.symbol === '4TEEN');
   const tokenTrx = swapAssets.find(asset => asset.symbol === 'TRX');
 
@@ -107,7 +109,7 @@ export default function IOSExchangeInfoScreen({ mode }: { mode: Mode }) {
             <Text style={styles.heroBottomLabel}>{t('Locked')}</Text>
             <Text style={styles.heroBottomValue}>{formatUnits(snapshot.balance?.locked ?? '0')} 4TEEN</Text>
           </View></> : <>
-            <View style={styles.heroBottom}><Text style={styles.heroBottomLabel}>{t('Wallet assets')}</Text><Text style={styles.heroBottomValue}>{snapshot.portfolio?.totalBalanceDisplay ?? '—'}</Text></View>
+            <View style={styles.heroBottom}><Text style={styles.heroBottomLabel}>{t('Wallet assets')}</Text><Text style={styles.heroBottomValue}>{portfolio?.totalBalanceDisplay ?? '—'}</Text></View>
           </>}
         </View>
         {mode === 'buy' ? <View style={styles.flow}>
@@ -139,7 +141,7 @@ export default function IOSExchangeInfoScreen({ mode }: { mode: Mode }) {
         {action('UNLOCK TIMELINE', () => router.push('/unlock-timeline'))}
         {action('View on Tronscan', () => void openInAppBrowser(router, `https://tronscan.org/#/contract/${PROTOCOL_CONTRACTS.token}`))}
       </View> : null}
-      {mode === 'swap' && snapshot?.portfolio ? <View style={styles.section}>
+      {mode === 'swap' && portfolio ? <View style={styles.section}>
         {action('Wallet', () => router.push('/wallet'))}
         {action('Manage Crypto', () => router.push('/manage-crypto'))}
       </View> : null}

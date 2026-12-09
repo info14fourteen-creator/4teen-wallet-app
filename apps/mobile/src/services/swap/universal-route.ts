@@ -9,6 +9,9 @@ export const MAX_SWAP_BANDWIDTH = 4096;
 export const PERMIT2_ADDRESS = 'TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9';
 export const TRX_ROUTE_ADDRESS = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
 const WTRX_ADDRESS = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR';
+const FOURTEEN_ADDRESS = 'TMLXiCW2ZAkvjmn79ZXa4vdHX5BE3n9x4A';
+const SUN_CL_QUOTER = 'TSupQTJWWoVpUqA7KGVYb8dB97n3civwiJ';
+const EXACT_INPUT_V4_TYPE = '((address,address,address,uint24,bytes32),bool,uint128,bytes)';
 export const PERMIT2_TYPES = {
   PermitDetails: [
     { name: 'token', type: 'address' }, { name: 'amount', type: 'uint160' },
@@ -75,6 +78,46 @@ export async function simulateSwapCall(tron: TronWeb, owner: string, call: {
 export function missingPermitAllowance(response: Awaited<ReturnType<typeof simulateSwapCall>>) {
   const selector = response.constant_result?.[0]?.replace(/^0x/i, '').slice(0, 8).toLowerCase();
   return !simulationSucceeded(response) && (selector === 'd81b2f2e' || selector === 'f96fb071');
+}
+
+export function isFourteenTrxPair(from: string, to: string) {
+  return (from === FOURTEEN_ADDRESS && to === TRX_ROUTE_ADDRESS) ||
+    (from === TRX_ROUTE_ADDRESS && to === FOURTEEN_ADDRESS);
+}
+
+// A router API quote can show output for the filled portion of the input.
+// The verified CL quoter reverts if the pool cannot consume the exact amount.
+export async function verifyFourteenRouteLiquidity(
+  tron: TronWeb, owner: string, route: RouteData, slippageBips = 0n,
+) {
+  const from = route.tokens[0], to = route.tokens.at(-1);
+  if (!to || !isFourteenTrxPair(from, to) || route.poolVersions.length !== 1 ||
+      route.poolVersions[0] !== 'v4') return false;
+  const pool = route.poolKeys[0];
+  if (!pool || pool.hooks !== TRX_ROUTE_ADDRESS) return false;
+  const input = BigInt(route.amountInRaw);
+  if (input <= 0n || input >= 2n ** 127n || slippageBips < 0n || slippageBips >= 10_000n) return false;
+  const evm = (address: string) => address === TRX_ROUTE_ADDRESS ? '0x' + '0'.repeat(40)
+    : '0x' + TronWeb.address.toHex(address).slice(2);
+  const parameter = utils.abi.encodeParams([EXACT_INPUT_V4_TYPE], [[
+    [evm(pool.token0), evm(pool.token1), evm(pool.hooks), pool.fee, pool.parameters],
+    from === pool.token0, route.amountInRaw, '0x',
+  ]]).slice(2);
+  const result = await tron.fullNode.request<{
+    result?: { result?: boolean }; transaction?: { ret?: { ret?: string; contractRet?: string }[] }; constant_result?: string[];
+  }>('wallet/triggerconstantcontract', {
+    owner_address: owner, contract_address: SUN_CL_QUOTER,
+    function_selector: `quoteExactInputSingle(${EXACT_INPUT_V4_TYPE})`,
+    parameter, visible: true,
+  }, 'post');
+  const encoded = result.constant_result?.[0]?.replace(/^0x/i, '');
+  // Constant quoter results omit ret on some TRON nodes. The exact two ABI
+  // words distinguish a successful return from a selector-bearing revert.
+  if (result.result?.result !== true || (result.transaction?.ret?.length && !simulationSucceeded(result)) ||
+      !encoded || !/^[a-f\d]{128}$/i.test(encoded)) return false;
+  const output = BigInt('0x' + encoded.slice(0, 64));
+  const minimum = BigInt(route.amountOutRaw) * (10_000n - slippageBips) / 10_000n;
+  return minimum > 0n && output >= minimum;
 }
 const validAddress = (value: unknown): value is string => typeof value === 'string' &&
   /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(value) && TronWeb.isAddress(value);

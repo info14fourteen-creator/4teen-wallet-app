@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { utils } from 'tronweb';
+import * as routes from './universal-route.ts';
 import { buildUniversalCall, chooseNetRoute, selectFundedSwapRoute, resourceDeficits, swapRentalDeficits, measureSwapBandwidth, validateRoute, encodeUniversalTrade, simulationSucceeded, preparePermit } from './universal-route.ts';
 
 const trx = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
@@ -9,6 +11,33 @@ const quote = {
   poolKeys: [{ token0: trx, token1: usdt, hooks: trx, fee: 500, parameters: '0x' + '0'.repeat(58) + '0a0000' }],
   amountInRaw: '10000000', amountOutRaw: '2500000', outUsd: '2.5', containsUnverifiedHook: false,
 };
+
+test('the SUN V4 pool must accept the entire amount before any token approval or rental', async () => {
+  const fourteen = 'TMLXiCW2ZAkvjmn79ZXa4vdHX5BE3n9x4A';
+  const quoted = (from, to, amount, expected) => validateRoute({
+    ...quote, tokens: [from, to], symbols: ['4TEEN', 'TRX'],
+    poolKeys: [{ ...quote.poolKeys[0], token1: fourteen }],
+    amountInRaw: amount, amountOutRaw: expected,
+  }, from, to, amount);
+  const fmt = n => n.toString(16).padStart(64, '0');
+  const calls = [];
+  const client = { fullNode: { request: async (path, body, verb) => {
+    assert.equal(path, 'wallet/triggerconstantcontract');
+    assert.equal(verb, 'post');
+    assert.equal(body.contract_address, 'TSupQTJWWoVpUqA7KGVYb8dB97n3civwiJ');
+    assert.equal(body.function_selector, 'quoteExactInputSingle(((address,address,address,uint24,bytes32),bool,uint128,bytes))');
+    const [args] = utils.abi.decodeParams([], ['((address,address,address,uint24,bytes32),bool,uint128,bytes)'], '0x' + body.parameter);
+    assert.equal(args[0][0], '0x' + '0'.repeat(40));
+    assert.equal(args[0][2], '0x' + '0'.repeat(40));
+    calls.push([args[1], String(args[2])]);
+    if (args[2] === 10000000n) return { result: { result: false } };
+    return { result: { result: true }, constant_result: [fmt(args[1] ? 9887363n : 100079n) + fmt(1n)] };
+  } } };
+  assert.equal(await routes.verifyFourteenRouteLiquidity?.(client, trx, quoted(fourteen, trx, '1000000', '100079')), true);
+  assert.equal(await routes.verifyFourteenRouteLiquidity?.(client, trx, quoted(fourteen, trx, '10000000', '496769')), false);
+  assert.equal(await routes.verifyFourteenRouteLiquidity?.(client, trx, quoted(trx, fourteen, '1000000', '9887363')), true);
+  assert.deepEqual(calls, [[false, '1000000'], [false, '10000000'], [true, '1000000']]);
+});
 
 test('official encoder produces a V4 command with a positive minimum', () => {
   const result = encodeUniversalTrade(validateRoute(quote, trx, usdt, '10000000'), 50n);

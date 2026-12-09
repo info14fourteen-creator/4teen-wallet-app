@@ -3507,7 +3507,8 @@ export async function getTokenHistoryPage(
   walletAddress: string,
   tokenId: string,
   decimals: number,
-  fingerprint?: string
+  fingerprint?: string,
+  requireFresh = false
 ): Promise<TokenHistoryPage> {
   const limit = 10;
 
@@ -3526,6 +3527,8 @@ export async function getTokenHistoryPage(
         const walletPage = await getWalletHistoryPage(walletAddress, {
           limit: Math.max(limit * 2, DEFAULT_WALLET_HISTORY_LIMIT),
           fingerprint: nextWalletFingerprint,
+          force: requireFresh,
+          requireFresh,
         });
 
         const trxItems = walletPage.items
@@ -3587,6 +3590,7 @@ export async function getTokenHistoryPage(
       };
     }
 
+    if (requireFresh) throw error;
     console.error('Failed to load token history page:', tokenId, error);
 
     return {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Keyboard,
@@ -46,7 +46,6 @@ import {
   getCustomTokenCatalog,
   getTokenDetails,
   getTronscanTokenList,
-  getWalletSnapshot,
 } from '../../services/tron/api';
 import {
   FOURTEEN_SWAP_INPUT,
@@ -70,6 +69,7 @@ import {
   type WalletMeta,
 } from '../../services/wallet/storage';
 import { useWalletSession } from '../../wallet/wallet-session';
+import { useWalletPortfolioSnapshot } from '../../wallet/wallet-view';
 import { buildSwapAssetChoices } from './asset-choices';
 
 function resolveParam(value: string | string[] | undefined) {
@@ -199,7 +199,7 @@ export default function SwapScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [walletChoices, setWalletChoices] = useState<WalletSwitcherItem[]>([]);
-  const [tokenChoices, setTokenChoices] = useState<SwapAssetChoice[]>([]);
+  const [targetChoices, setTokenChoices] = useState<SwapAssetChoice[]>([]);
   const [walletOptionsOpen, setWalletOptionsOpen] = useState(false);
   const [sourceTokenOptionsOpen, setSourceTokenOptionsOpen] = useState(false);
   const [targetTokenOptionsOpen, setTargetTokenOptionsOpen] = useState(false);
@@ -209,6 +209,18 @@ export default function SwapScreen() {
   const [catalogReady, setCatalogReady] = useState(false);
   const [switchingWalletId, setSwitchingWalletId] = useState<string | null>(null);
   const [activeWallet, setActiveWallet] = useState<WalletMeta | null>(null);
+  const activePortfolio = useWalletPortfolioSnapshot(activeWallet?.address);
+  const tokenChoices = useMemo(() => {
+    if (!activePortfolio) return targetChoices;
+    const chain = buildSwapAssetChoices({
+      assets: sortAssetsByValue(activePortfolio.assets),
+      trx: { tokenId: TRX_TOKEN_ID, contract: TRX_CONTRACT, logo: TRX_LOGO },
+    });
+    return dedupeSwapAssetChoices([...chain, ...targetChoices.map(asset => ({
+      ...asset, amount: 0, amountRaw: '0', amountDisplay: '0', balance: 0,
+      balanceFormatted: '0', valueInUsd: 0, valueDisplay: formatDisplayCurrency(0),
+    }))]);
+  }, [activePortfolio, targetChoices]);
   const [amount, setAmount] = useState('');
   const [indicative, setIndicative] = useState<{ request: string; amountOut: string | null } | null>(null);
   const [quoteRetry, setQuoteRetry] = useState(0);
@@ -280,9 +292,8 @@ export default function SwapScreen() {
         setPendingWalletSelectionId(resolvedWallet.id);
       }
 
-      const [portfolio, walletSnapshot, customCatalog, nextWalletChoices] = await Promise.all([
+      const [portfolio, customCatalog, nextWalletChoices] = await Promise.all([
         getWalletPortfolio(resolvedWallet.address, { force: Boolean(refreshing) }),
-        getWalletSnapshot(resolvedWallet.address, { force: Boolean(refreshing) }),
         getCustomTokenCatalog(resolvedWallet.id).catch(() => []),
         Promise.all(signingWallets.map(async wallet => ({
           id: wallet.id,
@@ -295,7 +306,6 @@ export default function SwapScreen() {
 
       const sendableAssets = buildSwapAssetChoices({
         assets: sortAssetsByValue(getNonZeroAssets(portfolio.assets)),
-        trc20Assets: walletSnapshot.trc20Assets,
         trx: { tokenId: TRX_TOKEN_ID, contract: TRX_CONTRACT, logo: TRX_LOGO },
       });
 
