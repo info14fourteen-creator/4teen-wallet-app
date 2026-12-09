@@ -124,3 +124,31 @@ export const OPERATION_NOTICE_COPY = {
     '‘{{operation}}’ 작업이 전송되지 않았습니다. 기존 임대 주문을 확인하세요.',
     '앱을 벗어났습니다. 앱을 다시 열고 작업을 다시 확인하세요.'),
 } satisfies Record<AppLanguageCode, Record<string, string>>;
+
+const walletStatusCopy = {
+  en: ['Pending outgoing: {{amount}}', 'Operation notifications', 'No operation notifications yet.'],
+  ru: ['Ожидает списания: {{amount}}', 'Уведомления об операциях', 'Уведомлений об операциях пока нет.'],
+  uz: ['Chiqim kutilmoqda: {{amount}}', 'Amallar bo‘yicha bildirishnomalar', 'Amallar bo‘yicha bildirishnomalar hali yo‘q.'],
+  tr: ['Bekleyen çıkış: {{amount}}', 'İşlem bildirimleri', 'Henüz işlem bildirimi yok.'],
+  de: ['Ausstehender Abgang: {{amount}}', 'Vorgangsbenachrichtigungen', 'Noch keine Vorgangsbenachrichtigungen.'],
+  fr: ['Sortie en attente : {{amount}}', 'Notifications d’opérations', 'Aucune notification d’opération pour le moment.'],
+  es: ['Salida pendiente: {{amount}}', 'Notificaciones de operaciones', 'Aún no hay notificaciones de operaciones.'],
+  it: ['Uscita in sospeso: {{amount}}', 'Notifiche delle operazioni', 'Non ci sono ancora notifiche delle operazioni.'],
+  pt: ['Saída pendente: {{amount}}', 'Notificações de operações', 'Ainda não há notificações de operações.'],
+  nl: ['Uitgaande transactie in behandeling: {{amount}}', 'Transactiemeldingen', 'Nog geen transactiemeldingen.'],
+  pl: ['Oczekujący wypływ: {{amount}}', 'Powiadomienia o operacjach', 'Nie ma jeszcze powiadomień o operacjach.'],
+  ar: ['مبلغ صادر قيد الانتظار: {{amount}}', 'إشعارات العمليات', 'لا توجد إشعارات عمليات حتى الآن.'],
+  hi: ['लंबित निकासी: {{amount}}', 'कार्रवाई की सूचनाएँ', 'अभी तक कार्रवाई की कोई सूचना नहीं है।'],
+  ja: ['処理待ちの支出：{{amount}}', '操作のお知らせ', '操作のお知らせはまだありません。'],
+  'zh-CN': ['待处理支出：{{amount}}', '操作通知', '暂无操作通知。'],
+  ko: ['처리 대기 중인 출금: {{amount}}', '작업 알림', '아직 작업 알림이 없습니다.'],
+} satisfies Record<AppLanguageCode, [string, string, string]>;
+
+for (const language of Object.keys(walletStatusCopy) as AppLanguageCode[]) {
+  const [pending, center, empty] = walletStatusCopy[language];
+  Object.assign(OPERATION_NOTICE_COPY[language], {
+    'Pending outgoing: {{amount}}': pending,
+    'Operation notifications': center,
+    'No operation notifications yet.': empty,
+  });
+}

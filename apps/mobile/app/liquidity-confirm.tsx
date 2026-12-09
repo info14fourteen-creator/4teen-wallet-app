@@ -254,7 +254,7 @@ export default function LiquidityConfirmScreen() {
       setPasscodeDigits('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
-      confirmedNotice(receipt.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Liquidity') }), '/liquidity-controller', isBackground());
+      confirmedNotice(receipt.txId, review.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Liquidity') }), '/liquidity-controller', isBackground());
       await completeEnergyRental('liquidity_execute', review.wallet.address, receipt.txId).catch(console.warn);
     } catch (error) {
       console.warn(error);
@@ -267,9 +267,9 @@ export default function LiquidityConfirmScreen() {
         return;
       }
       if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
-        t('{{operation}} failed on TRON.', { operation: t('Operation: Liquidity') }));
-      else notice.showNotice({ type: 'error', message: error instanceof Error ? t(error.message) : t('Liquidity execution failed.'),
-        duration: 3200, persistOnRouteChange: true });
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Liquidity') }), review.wallet.address);
+      else notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Liquidity execution failed.'),
+        t('Liquidity execution failed.'));
     } finally {
       setSubmitting(false);
       setApprovalStatusTitle('');

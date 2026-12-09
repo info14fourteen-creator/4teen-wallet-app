@@ -21,6 +21,7 @@ import ScreenBrow from '../../ui/screen-brow';
 import ScreenLoadingOverlay from '../../ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../../ui/use-brief-operation-overlay';
 import { useOperationNotice } from '../../ui/use-operation-notice';
+import { usePendingDebitLabel } from '../../ui/wallet-operation-status';
 import ScreenLoadingState from '../../ui/screen-loading-state';
 import ApprovalAuthModal from '../../ui/approval-auth-modal';
 import { useNavigationInsets } from '../../ui/navigation';
@@ -30,12 +31,7 @@ import { goBackOrReplace } from '../../ui/safe-back';
 import { colors, layout, radius } from '../../theme/tokens';
 import { useNotice } from '../../notice/notice-provider';
 import { translateNow, useI18n } from '../../i18n';
-import {
-  TRX_TOKEN_ID,
-  clearWalletRuntimeCaches,
-  prependTokenHistoryCacheItem,
-  prependWalletHistoryCacheItem,
-} from '../../services/tron/api';
+import { clearWalletRuntimeCaches } from '../../services/tron/api';
 import {
   clearFourteenSwapDraft,
   getFourteenSwapDraft,
@@ -59,31 +55,14 @@ import {
   verifyPasscode,
 } from '../../security/local-auth';
 import { useWalletSession } from '../../wallet/wallet-session';
-import { completeEnergyRental, RentalDeliveryPendingError } from '../../services/energy-resale';
+import { completeEnergyRental, RentalDeliveryFailedError, RentalDeliveryPendingError } from '../../services/energy-resale';
 import { notifyReceiptBroadcastAcknowledged } from '../../notice/receipt-monitor-events';
 import { ConfirmationPendingError, TransactionFailedError } from '../../services/wallet/confirmation-poll';
 import { getRecordedTransfer } from '../../services/wallet/recorded-transfer';
 import { operationLabels } from '../../services/wallet/operation-receipts';
 import { SwapEnergyRequoteError } from '../../services/wallet/contract-operation';
-import { isSwapSubmissionActive, startSwapSubmission, SwapSubmissionPendingError } from '../../services/swap/submission';
-
-function decimalToRaw(amount: string, decimals: number) {
-  const safe = String(amount || '').replace(',', '.').trim();
-
-  if (!/^\d+(\.\d*)?$/.test(safe)) {
-    return '0';
-  }
-
-  const [wholePart, fractionPart = ''] = safe.split('.');
-  const paddedFraction = fractionPart.padEnd(decimals, '0').slice(0, decimals);
-  const normalized = `${wholePart}${paddedFraction}`.replace(/^0+(?=\d)/, '');
-
-  return normalized || '0';
-}
-
-function buildTronscanTxUrl(txHash: string) {
-  return `https://tronscan.org/#/transaction/${txHash}`;
-}
+import { isSwapSubmissionActive, SwapSubmissionPendingError } from '../../services/swap/submission';
+import { operationHashFromJournal, pendingDebits, startApprovedOperationWithDebit } from '../../services/wallet/pending-debit';
 
 function formatCompactHeroAmount(value: string | number) {
   const safe = Math.max(0, Number(value || 0));
@@ -158,7 +137,7 @@ export default function SwapConfirmScreen() {
   const feeText = review
     ? `${formatOperationSun(review.feeApproval.feeSun)} TRX`
     : t('Calculating...');
-  const submission = useRef<ReturnType<typeof startSwapSubmission<void>>>(null);
+  const submission = useRef<ReturnType<typeof startApprovedOperationWithDebit<void>>>(null);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
   const preserveNoticeOnExitRef = useRef(false);
@@ -167,14 +146,16 @@ export default function SwapConfirmScreen() {
   useChromeLoading(loading || refreshing);
 
   const approvalProcessing = !passcodeOpen && submitting;
+  const pendingDebitLabel = usePendingDebitLabel(review?.wallet.address, 'swap');
   const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
   const finishSwap = useCallback(async (wallet: string, txId: string, isBackground: () => boolean = () => false) => {
+    pendingDebits.settleReceipt(wallet, 'swap', txId, 'confirmed');
     clearWalletRuntimeCaches(wallet);
     triggerWalletDataRefresh();
     preserveNoticeOnExitRef.current = true;
     const message = t('{{operation}} confirmed on TRON.', { operation: t('Operation: Swap') });
-    confirmedNotice(txId, message, '/wallet', isBackground());
+    confirmedNotice(txId, wallet, message, '/wallet', isBackground());
     await completeEnergyRental('swap', wallet, txId).catch(error => console.warn('[4TEEN] Swap cleanup pending', error));
   }, [confirmedNotice, t, triggerWalletDataRefresh]);
 
@@ -192,7 +173,8 @@ export default function SwapConfirmScreen() {
         if (result.recorded) await finishSwap(result.wallet.address, result.txId);
         else {
           preserveNoticeOnExitRef.current = true;
-          confirmedNotice(result.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Swap') }), '/wallet');
+          pendingDebits.settleReceipt(result.wallet.address, 'swap', result.txId, 'confirmed');
+          confirmedNotice(result.txId, result.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Swap') }), '/wallet');
         }
         return;
       }
@@ -356,109 +338,43 @@ export default function SwapConfirmScreen() {
     }
     let needsRequote = false;
     let clearProgress: (() => void) | undefined;
-    const job = startSwapSubmission(review.wallet.address, async ({ isBackground, sendToBackground }) => {
+    const wallet = review.wallet.address;
+    const { tokenId, symbol } = review.inputToken;
+    const amount = review.amountIn.replace(/^(0+)(?=\d)/, '').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+    const principal = { tokenId, symbol, amount,
+      intent: JSON.stringify([tokenId, review.outputToken.tokenId, amount, review.slippage]) };
+    const job = startApprovedOperationWithDebit(wallet, 'swap', principal, async ({ isBackground, sendToBackground }, debit) => {
       try {
-      const result = await executeSwap({
-        feeApproval: review.feeApproval,
-        expiresAt: review.expiresAt,
-        usesPermit: review.usesPermit,
-        route: review.route,
-        amountIn: review.amountIn,
-        slippage: review.slippage,
-        sourceToken: review.inputToken,
-        walletId: review.wallet.id,
-        feeLimitSun: review.resources.swap?.recommendedFeeLimitSun,
-        approvalFeeLimitSun: review.resources.approval?.recommendedFeeLimitSun,
-        swapAfterApproval: review.resources.swap ?? undefined,
-        onProgress(progress) {
-          if (!isBackground() && focusedRef.current) setApprovalStatusMessage(progress.message);
-        },
-      });
-
-      await finishSwap(review.wallet.address, result.txid, isBackground);
-      const timestamp = Date.now();
-      const explorerUrl = buildTronscanTxUrl(result.txid);
-      const sourceAmountRaw = decimalToRaw(review.amountIn, review.inputToken.decimals);
-      const sourceAmountFormatted = `-${review.amountIn}`;
-      const outputAmountRaw = String(review.route.expectedOutRaw || '0');
-      const outputAmountFormatted = `+ ${review.expectedOut}`;
-
-      try {
-        await prependWalletHistoryCacheItem(review.wallet.address, {
-          id: `${review.inputToken.tokenId}:${result.txid}:SEND:${sourceAmountRaw}`,
-          txHash: result.txid,
-          type: 'OUT',
-          displayType: 'SEND',
-          amountRaw: sourceAmountRaw,
-          amountFormatted: sourceAmountFormatted,
-          timestamp,
-          from: review.wallet.address,
-          counterpartyLabel: review.route.providerName,
-          isKnownContact: false,
-          tronscanUrl: explorerUrl,
-          tokenId: review.inputToken.tokenId,
-          tokenName: review.inputToken.name || review.inputToken.symbol,
-          tokenSymbol: review.inputToken.symbol,
-          tokenLogo: review.inputToken.logo || undefined,
+        const result = await executeSwap({
+          feeApproval: review.feeApproval,
+          expiresAt: review.expiresAt,
+          usesPermit: review.usesPermit,
+          route: review.route,
+          amountIn: review.amountIn,
+          slippage: review.slippage,
+          sourceToken: review.inputToken,
+          walletId: review.wallet.id,
+          feeLimitSun: review.resources.swap?.recommendedFeeLimitSun,
+          approvalFeeLimitSun: review.resources.approval?.recommendedFeeLimitSun,
+          swapAfterApproval: review.resources.swap ?? undefined,
+          onProgress(progress) {
+            if (!isBackground() && focusedRef.current) setApprovalStatusMessage(progress.message);
+          },
         });
 
-        await prependTokenHistoryCacheItem(review.wallet.address, review.inputToken.tokenId, {
-          id: `${result.txid}:source`,
-          txHash: result.txid,
-          type: 'OUT',
-          displayType: 'SEND',
-          amountRaw: sourceAmountRaw,
-          amountFormatted: sourceAmountFormatted,
-          timestamp,
-          from: review.wallet.address,
-          counterpartyLabel: review.route.providerName,
-          isKnownContact: false,
-          tronscanUrl: explorerUrl,
-        });
-
-        await prependWalletHistoryCacheItem(review.wallet.address, {
-          id: `${review.outputToken.tokenId}:${result.txid}:RECEIVE:${outputAmountRaw}`,
-          txHash: result.txid,
-          type: 'IN',
-          displayType: 'RECEIVE',
-          amountRaw: outputAmountRaw,
-          amountFormatted: outputAmountFormatted,
-          timestamp,
-          to: review.wallet.address,
-          counterpartyLabel: review.route.providerName,
-          isKnownContact: false,
-          tronscanUrl: explorerUrl,
-          tokenId: review.outputToken.tokenId,
-          tokenName:
-            review.outputToken.name ||
-            (review.outputToken.tokenId === TRX_TOKEN_ID ? 'TRON' : review.outputToken.symbol),
-          tokenSymbol: review.outputToken.symbol,
-          tokenLogo: review.outputToken.logo || undefined,
-        });
-
-        await prependTokenHistoryCacheItem(review.wallet.address, review.outputToken.tokenId, {
-          id: `${result.txid}:output`,
-          txHash: result.txid,
-          type: 'IN',
-          displayType: 'RECEIVE',
-          amountRaw: outputAmountRaw,
-          amountFormatted: outputAmountFormatted,
-          timestamp,
-          to: review.wallet.address,
-          counterpartyLabel: review.route.providerName,
-          isKnownContact: false,
-          tronscanUrl: explorerUrl,
-        });
-      } catch (error) {
-        console.warn('[4TEEN] Swap history refresh pending', error);
-      }
+        debit?.complete();
+        // History refresh uses the actual transfers observed on-chain. A route
+        // quote is not evidence of the received amount.
+        await finishSwap(wallet, result.txid, isBackground);
       } catch (error) {
         if (error instanceof SwapEnergyRequoteError) {
+          debit?.notSubmitted();
           if (focusedRef.current && !isBackground()) needsRequote = true;
           else notice.showNeutralNotice(t('Swap resources changed. Review the updated fee. No rental payment was sent.'), 4500);
           return;
         }
         if (error instanceof ConfirmationPendingError) {
+          debit?.waitForReceipt(error.txId);
           sendToBackground();
           // A token approval is not the swap; retain its resumable state.
           notice.showNotice({ type: 'neutral', message: t('Confirmation is pending. Do not send another payment.'),
@@ -466,14 +382,23 @@ export default function SwapConfirmScreen() {
           return;
         }
         if (error instanceof RentalDeliveryPendingError) {
+          debit?.waitForRental(error.orderId);
           if (focusedRef.current && !isBackground()) setRentalPending(true);
           notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 4500);
           return;
         }
+        if (error instanceof RentalDeliveryFailedError) {
+          if (error.status === 'paused') debit?.waitForRental(error.orderId);
+          else debit?.complete();
+          notice.showOperationResult(`rental:${error.orderId}`, 'error',
+            t('{{operation}} was not sent. Check the original rental order.', { operation: t('Operation: Swap') }), wallet);
+          return;
+        }
         if (error instanceof TransactionFailedError) {
+          debit?.complete();
           const approval = await getRecordedTransfer(`operation:${review.wallet.address}:swap:approval`).catch(() => null);
           const operation = t(approval?.txId === error.txId ? 'Operation: Token approval' : 'Operation: Swap');
-          notice.showOperationResult(error.txId, 'error', t('{{operation}} failed on TRON.', { operation }));
+          notice.showOperationResult(error.txId, 'error', t('{{operation}} failed on TRON.', { operation }), wallet);
           sendToBackground();
           return;
         }
@@ -482,7 +407,10 @@ export default function SwapConfirmScreen() {
           setReview(null);
           setErrorText(message);
         }
-        notice.showNotice({ type: 'error', message, duration: 4500, persistOnRouteChange: true });
+        notice.showOperationError(wallet, message, t('Swap failed.'));
+        await debit?.reconcileFailure(async () => operationHashFromJournal(
+          await getRecordedTransfer(`operation:${wallet}:swap:swap`), review.feeApproval.operationId,
+        ));
       }
     }, () => {
       clearProgress = notice.showOperationProgress(swapProgressMessage);
@@ -492,6 +420,7 @@ export default function SwapConfirmScreen() {
       notice.showNeutralNotice(swapProgressMessage, 4500);
       return;
     }
+    preserveNoticeOnExitRef.current = true;
     submission.current = job;
     setSubmitting(true);
     setApprovalStatusTitle(t('Starting swap'));
@@ -661,7 +590,7 @@ export default function SwapConfirmScreen() {
               ? t('Refreshing confirmation')
               : approvalStatusTitle || t('Processing')
           }
-          message={refreshing ? t('Updating swap review...') : approvalStatusMessage}
+          message={refreshing ? t('Updating swap review...') : [pendingDebitLabel, approvalStatusMessage].filter(Boolean).join('\n')}
         />
         <ScrollView
           style={styles.scroll}

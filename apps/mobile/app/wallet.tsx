@@ -31,6 +31,7 @@ import LottieIcon from '../src/ui/lottie-icon';
 import { colors, layout, radius, spacing } from '../src/theme/tokens';
 import { ui } from '../src/theme/ui';
 import { useNotice } from '../src/notice/notice-provider';
+import { WalletOperationStatus } from '../src/ui/wallet-operation-status';
 import {
   buildWalletHomeVisibleTokensStorageKey,
   canWalletExposeMnemonic,
@@ -2662,6 +2663,8 @@ export default function HomeScreen() {
               </TouchableOpacity>
             </View>
           )}
+
+          {activeWallet ? <WalletOperationStatus key={activeWallet.id} wallet={activeWallet.address} /> : null}
 
           <View style={styles.actionsRow}>
             <View style={styles.actionEdgeSlot}>

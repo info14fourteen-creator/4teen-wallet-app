@@ -13,6 +13,16 @@ const code = ts.transpileModule(source, { compilerOptions: {
 
 function harness() {
   const slots = [];
+  const values = new Map();
+  const center = {};
+  const centerSource = readFileSync(new URL('./operation-center.ts', import.meta.url), 'utf8');
+  const centerCode = ts.transpileModule(centerSource, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
+  } }).outputText;
+  new Function('require', 'exports', centerCode)(() => ({
+    getItem: async key => values.get(key) ?? null,
+    setItem: async (key, value) => values.set(key, value),
+  }), center);
   const timers = new Map();
   let cursor = 0;
   let effects = [];
@@ -70,6 +80,7 @@ function harness() {
     '../theme/tokens': { colors: {}, fontFamilies: {}, radius: {} },
     '../ui/navigation.constants': { NAV_HEADER_TOP_PADDING: 10, NAV_HEADER_DROP_OFFSET: 2, NAV_HEADER_HEIGHT: 52, NAV_HEADER_SIDE_PADDING: 20 },
     './operation-notice-queue': queue,
+    './operation-center': center,
   };
   const exported = {};
   vm.runInNewContext(code, {
@@ -95,6 +106,7 @@ function harness() {
     return [tree, ...nodes(tree.props.children)];
   }
   return {
+    center: wallet => center.operationCenter.read(wallet),
     get notice() { return render().props.value; },
     message() { return nodes(render()).find(node => node.props.accessibilityLiveRegion === 'polite')?.props.children; },
     measure() {
@@ -133,12 +145,12 @@ test('processing hides transient notices and holds distinct background results u
   h.notice.setPresentationBlocked(overlay, true);
   h.notice.showNeutralNotice('Still checking');
   const tx = 'a'.repeat(64);
-  h.notice.showOperationResult(tx, 'success', 'Send confirmed');
-  h.notice.showOperationResult(tx.toUpperCase(), 'success', 'Duplicate send result');
+  h.notice.showOperationResult(tx, 'error', 'Send failed');
+  h.notice.showOperationResult(tx.toUpperCase(), 'error', 'Duplicate send result');
   h.notice.showOperationResult('different-tx', 'error', 'Swap failed');
   assert.equal(h.message(), undefined);
   h.notice.setPresentationBlocked(overlay, false);
-  assert.equal(h.message(), 'Send confirmed');
+  assert.equal(h.message(), 'Send failed');
   h.dismiss();
   assert.equal(h.message(), 'Swap failed');
   h.dismiss();
@@ -148,15 +160,15 @@ test('processing hides transient notices and holds distinct background results u
 test('route cleanup never dismisses a real result and overlay release does not bypass the unlock screen', () => {
   const h = harness();
   const overlay = Symbol();
-  h.notice.showOperationResult('tx', 'success', 'Send confirmed');
+  h.notice.showOperationResult('tx', 'error', 'Send failed');
   h.notice.hideNotice();
-  assert.equal(h.message(), 'Send confirmed');
+  assert.equal(h.message(), 'Send failed');
   h.notice.setPresentationBlocked(overlay, true);
   h.notice.onRouteChange('/unlock');
   h.notice.setPresentationBlocked(overlay, false);
   assert.equal(h.message(), undefined);
   h.notice.onRouteChange('/wallet');
-  assert.equal(h.message(), 'Send confirmed');
+  assert.equal(h.message(), 'Send failed');
 });
 
 test('a repeated persistent error occupies one slot without dropping the following transaction result', () => {
@@ -165,10 +177,10 @@ test('a repeated persistent error occupies one slot without dropping the followi
   h.notice.showNotice(warning);
   h.advance(3000);
   h.notice.showNotice(warning);
-  h.notice.showOperationResult('tx', 'success', 'Send confirmed');
+  h.notice.showOperationResult('tx', 'error', 'Send failed');
   assert.equal(h.message(), warning.message);
   h.dismiss();
-  assert.equal(h.message(), 'Send confirmed');
+  assert.equal(h.message(), 'Send failed');
 });
 
 test('a route-persistent rental delivery notice is deferred, not discarded, while processing', () => {
@@ -196,23 +208,48 @@ test('active transaction status survives navigation for three seconds without be
   assert.equal(h.message(), 'Transfer in progress');
   h.advance(1);
   assert.equal(h.message(), undefined);
-  h.notice.showOperationResult('tx', 'success', 'Transfer confirmed');
   clear();
-  assert.equal(h.message(), 'Transfer confirmed');
-  h.dismiss();
   assert.equal(h.message(), undefined);
 });
 
 test('the final result replaces progress and expires even if native layout never reports dimensions', () => {
   const h = harness();
   const clear = h.notice.showOperationProgress('Transfer in progress');
-  h.notice.showOperationResult('tx', 'success', 'Transfer confirmed');
-  assert.equal(h.message(), 'Transfer confirmed');
-  h.advance(3999);
-  assert.equal(h.message(), 'Transfer confirmed');
+  h.notice.showOperationResult('tx', 'error', 'Transfer failed');
+  assert.equal(h.message(), 'Transfer failed');
+  h.advance(4999);
+  assert.equal(h.message(), 'Transfer failed');
   h.advance(1);
   assert.equal(h.message(), undefined, 'old progress must not return after the final result');
   clear();
+});
+
+test('operation success only enters the wallet center; failure enters the center and surfaces as a toast', async () => {
+  const h = harness();
+  const swap = 'a'.repeat(64);
+  h.notice.showOperationResult(swap, 'success', 'Swap confirmed', 'alice');
+  h.notice.showOperationResult(swap.toUpperCase(), 'success', 'Duplicate swap', 'alice');
+  h.notice.onRouteChange('/wallet');
+  assert.equal(h.message(), undefined);
+  h.notice.showOperationResult('buy-error', 'error', 'Buy failed', 'alice');
+  assert.equal(h.message(), 'Buy failed');
+  assert.deepEqual((await h.center('alice')).map(({ type, message }) => [type, message]), [
+    ['error', 'Buy failed'], ['success', 'Swap confirmed'],
+  ]);
+  assert.deepEqual(await h.center('bob'), []);
+  h.dismiss();
+  assert.equal(h.message(), undefined);
+  h.notice.showSuccessNotice('Address copied');
+  assert.equal(h.message(), 'Address copied', 'unrelated success notices still work');
+});
+
+test('a pre-broadcast error appears in the center and does not claim a chain failure', async () => {
+  const h = harness();
+  h.notice.showOperationError('alice', 'Fee changed. Review and try again.', 'Buy could not complete.');
+  assert.equal(h.message(), 'Fee changed. Review and try again.');
+  assert.deepEqual((await h.center('alice')).map(({ type, message }) => [type, message]), [
+    ['error', 'Buy could not complete.'],
+  ]);
 });
 
 test('layout and duplicate results do not restart the dismissal clock', () => {

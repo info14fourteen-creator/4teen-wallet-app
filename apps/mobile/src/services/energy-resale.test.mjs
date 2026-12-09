@@ -73,8 +73,9 @@ function harness() {
               : state.paused && state.broadcasts ? 'a'.repeat(64) : state.statusReads >= state.confirmationUnavailableUntilRead ? state.confirms.at(-1)?.paymentTxId : undefined,
             paymentStatus: state.paymentStatus ?? (state.failure === 'confirm' ? 'unpaid' : 'confirmed'),
             providerCode: state.providerCode, walletExecutionReady: state.executionReady,
+            walletExecutionStage: state.executionStage,
             walletExecutionExpiresAt: state.executionExpiresAt,
-            fulfillmentStatus: state.ready ? 'completed' : state.paused ? 'partial' : 'pending',
+            fulfillmentStatus: state.fulfillmentStatus ?? (state.ready ? 'completed' : state.paused ? 'partial' : 'pending'),
             fulfillmentPaused: state.paused === true, fulfillmentClosed: state.fulfillmentClosed, energyAmount: 60000, bandwidthAmount: state.bandwidth,
           } }) };
         }
@@ -212,6 +213,28 @@ test('generic submitted and stale advanced resources are never authorization to 
   await assert.rejects(client.rentEnergyForPurpose(h.input), /pending|expired/i);
   assert.equal(h.state.broadcasts, 1);
   assert.equal(h.state.finalBroadcasts, 0);
+});
+
+for (const purpose of ['send_transfer', 'swap', 'direct_buy', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute']) {
+  test(`${purpose}: verified included resources release execution without treating the rental as settled`, async () => {
+    const h = harness();
+    const original = { ...quote, purpose, ...(purpose === 'ambassador_registration' ? { slug: 'test' } : {}) };
+    Object.assign(h.state, { providerCode: 'wallet-funded', paymentStatus: 'submitted', executionReady: true,
+      executionStage: 'included', executionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+      fulfillmentStatus: 'partial' });
+    const api = h.restart();
+    await api.rentEnergyForPurpose({ ...h.input, purpose, quote: original });
+    await assert.rejects(api.verifyDeliveredRental(original), /pending/i, 'settlement still needs a final delivery');
+    assert.equal(h.state.broadcasts, 1);
+  });
+}
+
+test('a readiness flag without included evidence does not authorize a partial managed rental', async () => {
+  const h = harness();
+  Object.assign(h.state, { providerCode: 'wallet-funded', paymentStatus: 'confirmed', executionReady: true,
+    executionExpiresAt: new Date(Date.now() + 60_000).toISOString(), fulfillmentStatus: 'partial' });
+  await assert.rejects(h.restart().rentEnergyForPurpose(h.input), /pending/i);
+  assert.equal(h.state.broadcasts, 1);
 });
 
 test('a blocked proof HTTP request does not block the delivery status check', { timeout: 1000 }, async () => {

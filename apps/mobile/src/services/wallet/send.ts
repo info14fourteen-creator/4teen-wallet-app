@@ -481,7 +481,8 @@ export function readSolidTransferReceipt(txId: string) {
 export async function waitForTransferConfirmation(
   txId: string,
   signedTransaction?: unknown,
-  pollOptions?: { maxWaitMs?: number; requestTimeoutMs?: number; pollDelayMs?: number; requireContractSuccess?: boolean },
+  pollOptions?: { maxWaitMs?: number; requestTimeoutMs?: number; pollDelayMs?: number;
+    requireContractSuccess?: boolean; allowIncludedSuccess?: boolean },
 ): Promise<SendAssetTransferResult> {
   const tronWeb = createTronWeb();
   const storedTransaction = signedTransaction as any;
@@ -493,6 +494,22 @@ export async function waitForTransferConfirmation(
     txId,
     ...pollOptions,
     read: async () => {
+      // Only an intermediate Swap authorization opts in. Failures and final
+      // wallet actions still use the solid receipt, never the latest-head view.
+      if (pollOptions?.allowIncludedSuccess) {
+        try {
+          const included = await tronWeb.trx.getUnconfirmedTransactionInfo(txId);
+          const height = included?.blockNumber;
+          if (included?.id === txId && Number.isSafeInteger(height) && height > 0 &&
+              included.result !== 'FAILED' && included.receipt?.result === 'SUCCESS') {
+            const block = await tronWeb.trx.getBlock(height);
+            if (/^[a-f0-9]{64}$/i.test(block?.blockID ?? '') &&
+                block?.block_header?.raw_data?.number === height &&
+                block?.block_header?.raw_data?.timestamp === included.blockTimeStamp &&
+                block.transactions?.some(tx => tx.txID === txId && tx.ret?.[0]?.contractRet === 'SUCCESS')) return included;
+          }
+        } catch { /* Read the final result from the solidity endpoint below. */ }
+      }
       const receipt = await tronWeb.trx.getTransactionInfo(txId);
       if (!rebroadcastChecked && !receipt?.id && storedTransaction) {
         rebroadcastChecked = true;

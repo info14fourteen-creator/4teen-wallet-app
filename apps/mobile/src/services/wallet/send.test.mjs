@@ -32,6 +32,8 @@ function load() {
         getAccountResources: async () => state.resources,
         sendRawTransaction: async tx => { assert.equal(state.saved, true); assert.equal(tx.txID, txId); state.broadcasts++; state.info = { id: txId, blockNumber: 42, receipt: { result: 'SUCCESS' } }; return { result: !state.rejectBroadcast, txid: txId }; },
         getTransactionInfo: async () => state.hangInfo ? new Promise(() => {}) : state.info,
+        getUnconfirmedTransactionInfo: async () => state.includedInfo ?? {},
+        getBlock: async () => state.includedBlock ?? null,
       };
     }
   }
@@ -106,6 +108,19 @@ test('final contract transfer persists its hash before broadcast', async () => {
   const s = load();
   assert.equal((await s.sendAssetTransfer(s.input)).txId, s.txId);
   assert.equal(s.state.broadcasts, 1);
+});
+
+test('only an intermediate approval can advance on an included successful contract receipt', async () => {
+  const s = load();
+  s.state.includedInfo = { id: s.txId, blockNumber: 42, blockTimeStamp: 1000, receipt: { result: 'SUCCESS' } };
+  s.state.includedBlock = { blockID: 'b'.repeat(64), block_header: { raw_data: { number: 42, timestamp: 1000 } },
+    transactions: [{ txID: s.txId, ret: [{ contractRet: 'SUCCESS' }] }] };
+  const options = { requireContractSuccess: true, maxWaitMs: 20, pollDelayMs: 1 };
+  await assert.rejects(s.waitForTransferConfirmation(s.txId, undefined, options), /pending/);
+  assert.equal((await s.waitForTransferConfirmation(s.txId, undefined, { ...options, allowIncludedSuccess: true })).receipt.blockNumber, 42);
+  s.state.includedBlock.transactions[0].txID = 'c'.repeat(64);
+  await assert.rejects(s.waitForTransferConfirmation(s.txId, undefined, { ...options, allowIncludedSuccess: true }), /pending/);
+  assert.equal(s.state.broadcasts, 0);
 });
 
 test('wakes after an acknowledged journaled send only', async () => {

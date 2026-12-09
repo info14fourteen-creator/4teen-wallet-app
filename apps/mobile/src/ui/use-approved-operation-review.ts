@@ -4,7 +4,8 @@ import { useRouter } from 'expo-router';
 import { useI18n } from '../i18n';
 import { useNotice } from '../notice/notice-provider';
 import { notifyReceiptBroadcastAcknowledged } from '../notice/receipt-monitor-events';
-import { isApprovedOperationActive, startApprovedOperation, type ApprovedOperationContext } from '../services/wallet/approved-operation';
+import { isApprovedOperationActive, type ApprovedOperationContext } from '../services/wallet/approved-operation';
+import { startApprovedOperationWithDebit, type PendingDebit, type OutgoingPrincipal } from '../services/wallet/pending-debit';
 import { operationLabels } from '../services/wallet/operation-receipts';
 import type { EnergyResalePurpose } from '../services/energy-resale';
 
@@ -18,7 +19,7 @@ export function useApprovedOperationReview(destination: Destination, preserveNot
   const router = useRouter();
   const notice = useNotice();
   const { t } = useI18n();
-  const activeJob = useRef<ReturnType<typeof startApprovedOperation<void>>>(null);
+  const activeJob = useRef<ReturnType<typeof startApprovedOperationWithDebit<void>>>(null);
 
   const continueApproved = useCallback(() => activeJob.current?.sendToBackground() ?? false, []);
   const progressMessage = useCallback((purpose: EnergyResalePurpose) =>
@@ -29,10 +30,11 @@ export function useApprovedOperationReview(destination: Destination, preserveNot
     return true;
   }, [notice, progressMessage]);
   const runApproved = useCallback(async (wallet: string, purpose: EnergyResalePurpose,
-    work: (context: ApprovedOperationContext) => Promise<void>) => {
+    work: (context: ApprovedOperationContext, debit: PendingDebit) => Promise<void>,
+    principal?: OutgoingPrincipal) => {
     if (!currentFocus.current) return;
     let clearProgress: (() => void) | undefined;
-    const job = startApprovedOperation(wallet, purpose, work, () => {
+    const job = startApprovedOperationWithDebit(wallet, purpose, principal, work, () => {
       clearProgress = notice.showOperationProgress(progressMessage(purpose));
       preserveNoticeOnExit.current = true;
       if (currentFocus.current) {

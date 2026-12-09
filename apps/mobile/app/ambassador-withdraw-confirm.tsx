@@ -256,11 +256,13 @@ export default function AmbassadorWithdrawConfirmScreen() {
       return true;
     } catch (error) {
       console.warn(error);
+      if (error instanceof RentalDeliveryPendingError) {
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return false;
+      }
       setErrorText(error instanceof Error ? error.message : t('Energy rental failed.'));
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Energy rental failed.'),
-        4200
-      );
+      notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Energy rental failed.'),
+        t('Energy rental failed.'));
       return false;
     } finally {
       setEnergyRenting(false);
@@ -289,7 +291,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
       setPasscodeDigits('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
-      confirmedNotice(receipt.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador withdrawal') }), '/ambassador-program', isBackground());
+      confirmedNotice(receipt.txId, review.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador withdrawal') }), '/ambassador-program', isBackground());
       await completeEnergyRental('ambassador_withdraw', review.wallet.address, receipt.txId).catch(console.warn);
     } catch (error) {
       console.warn(error);
@@ -302,9 +304,9 @@ export default function AmbassadorWithdrawConfirmScreen() {
         return;
       }
       if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
-        t('{{operation}} failed on TRON.', { operation: t('Operation: Ambassador withdrawal') }));
-      else notice.showNotice({ type: 'error', message: error instanceof Error ? t(error.message) : t('Ambassador withdrawal failed.'),
-        duration: 3400, persistOnRouteChange: true });
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Ambassador withdrawal') }), review.wallet.address);
+      else notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Ambassador withdrawal failed.'),
+        t('Ambassador withdrawal failed.'));
     } finally {
       setSubmitting(false);
       setApprovalStatusTitle('');

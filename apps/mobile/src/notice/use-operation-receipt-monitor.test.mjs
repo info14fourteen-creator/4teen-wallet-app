@@ -4,6 +4,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import * as confirmation from '../services/wallet/confirmation-poll.ts';
 import { createOperationNoticeQueue } from './operation-notice-queue.ts';
+import { createPendingDebitStore } from '../services/wallet/pending-debit.ts';
 
 const compile = path => ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
@@ -62,6 +63,7 @@ function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname 
   const journals = new Map(rental ? [[rentalJournal, { txId: hex('b') }]] : []);
   const active = new Set();
   const queue = createOperationNoticeQueue();
+  const pendingDebits = createPendingDebitStore();
   const notices = [];
   const calls = [];
   const reads = [];
@@ -123,6 +125,7 @@ function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname 
     '../services/wallet/recorded-transfer': { isRecordedTransferActive: key => active.has(key),
       getRecordedTransfer: async key => journals.get(key) ?? null },
     '../services/wallet/approved-operation': { isApprovedOperationActive: (wallet, purpose) => active.has(`${wallet}:${purpose}`) },
+    '../services/wallet/pending-debit': { pendingDebits },
     '../services/wallet/operation-receipts': receipts,
     '../wallet/wallet-session': { useWalletSession: () => ({ triggerWalletDataRefresh: () => refresh++ }) },
     './receipt-monitor-events': events,
@@ -138,7 +141,7 @@ function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname 
     return deps[name];
   }, exports, time.setInterval, time.clear, time.setTimeout, time.clear, fetch);
   return {
-    active, journals, calls, notices, reads, time, values,
+    active, journals, calls, notices, reads, time, values, pendingDebits,
     mount: () => exports.useOperationReceiptMonitor(true, pathname),
     unmount: () => cleanup?.(),
     acknowledgeBroadcast: txId => events.notifyReceiptBroadcastAcknowledged?.(txId),
@@ -150,6 +153,43 @@ function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname 
     get refresh() { return refresh; },
   };
 }
+
+test('pending and notification center labels are available in every operation-notice language', () => {
+  for (const [language, messages] of Object.entries(copy.OPERATION_NOTICE_COPY)) {
+    assert.ok(messages['Pending outgoing: {{amount}}']?.includes('{{amount}}'), language);
+    assert.ok(messages['Operation notifications'], language);
+    assert.ok(messages['No operation notifications yet.'], language);
+  }
+});
+
+test('a result found before the screen binds its hash settles the matching preview on the next wake', async () => {
+  const tx = hex('a');
+  const h = monitor({ read: async () => contractReceipt(tx) });
+  const principal = { tokenId: 'token', symbol: 'TOKEN', amount: '1', intent: 'recipient' };
+  const send = h.pendingDebits.begin('wallet', 'send_transfer', principal);
+  h.pendingDebits.begin('wallet', 'direct_buy', principal).waitForReceipt(hex('b'));
+  h.journals.set('send:wallet', sendRecord('wallet', tx));
+  h.mount();
+  await flush();
+  assert.equal(h.pendingDebits.snapshot().length, 2);
+  send.waitForReceipt(tx);
+  h.acknowledgeBroadcast(tx);
+  await flush();
+  assert.deepEqual(h.pendingDebits.snapshot().map(entry => entry.purpose), ['direct_buy']);
+  assert.equal(h.calls.length, 1, 'settlement must not republish a result');
+  h.unmount();
+});
+
+test('only a verified rental stop removes a preview waiting for that same order', async () => {
+  const h = monitor({ rental: true, rentalStatus: 'expired' });
+  const trx = { tokenId: 'trx', symbol: 'TRX', amount: '1', intent: 'recipient' };
+  h.pendingDebits.begin('wallet', 'send_transfer', trx).waitForRental('lease');
+  h.pendingDebits.begin('wallet', 'send_transfer', { ...trx, intent: 'another' }).waitForRental('other');
+  h.mount();
+  await flush();
+  assert.deepEqual(h.pendingDebits.snapshot().map(entry => entry.intent), ['another']);
+  h.unmount();
+});
 
 test('a ready solid receipt publishes while an earlier request is still hung', async () => {
   const a = hex('a'), b = hex('b');

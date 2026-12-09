@@ -22,12 +22,14 @@ import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
 import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
+import { usePendingDebitLabel } from '../src/ui/wallet-operation-status';
 import { closeExpiredSendTransfer, closeSettledSendTransfer, detachSettledTransferRental, prepareSettledTransferRentalDetach, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError } from '../src/services/energy-resale';
 import { archiveUnsentTransfer, isSupersededOperation, readCompletedOperation, readOperationLedger } from '../src/services/wallet/operation-ledger';
 import { matchPaidSend, paidSendResourcesReady, resolvePaidSendForReview, samePaidSend, type PaidSendResume } from '../src/services/wallet/paid-send-resume';
 import { bandwidthRentalAfterPayment, matchesSavedTransferIntent, practicalTransferRental, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
 import { isApprovedOperationActive } from '../src/services/wallet/approved-operation';
 import { operationLabels } from '../src/services/wallet/operation-receipts';
+import { operationHashFromJournal, pendingDebits, type PendingDebit } from '../src/services/wallet/pending-debit';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import { useNavigationInsets } from '../src/ui/navigation';
@@ -48,6 +50,7 @@ import {
 import {
   decimalToRaw,
   estimateAssetTransfer,
+  rawToDecimalString,
   readSolidTransferReceipt,
   type SendAssetTransferEstimate,
 } from '../src/services/wallet/send';
@@ -83,6 +86,9 @@ function resolveParam(value: string | string[] | undefined) {
 }
 
 type SendAuthRequest = { review: SendAssetTransferEstimate; resume: PaidSendResume | null };
+const sendPreviewIdentity = (review: SendAssetTransferEstimate) => JSON.stringify([
+  review.wallet.address, review.token.tokenId, review.recipientAddress, review.token.amount,
+]);
 type PaidSendState = { review: SendAssetTransferEstimate; resume: PaidSendResume | null;
   status: 'ready' | 'resources_unavailable' | 'unverified' };
 
@@ -230,18 +236,20 @@ export default function SendConfirmScreen() {
           }
           clearWalletRuntimeCaches(wallet.address);
           triggerWalletDataRefresh();
-          if (outcome.belongsToCurrent) return;
+          pendingDebits.settleReceipt(wallet.address, 'send_transfer', outcome.txId, 'confirmed');
           preserveNoticeOnExitRef.current = true;
-          confirmedNotice(outcome.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', true);
+          confirmedNotice(outcome.txId, wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', true);
+          if (outcome.belongsToCurrent) return;
         } else if (outcome.status === 'failed' && outcome.txId) {
           const message = t('{{operation}} failed on TRON.', { operation: t('Operation: Send') });
+          pendingDebits.settleReceipt(wallet.address, 'send_transfer', outcome.txId, 'failed');
+          preserveNoticeOnExitRef.current = true;
+          notice.showOperationResult(outcome.txId, 'error', message, wallet.address);
           if (outcome.belongsToCurrent) {
             setPreviousTxId(outcome.txId);
             setErrorText(message);
             return;
           }
-          preserveNoticeOnExitRef.current = true;
-          notice.showOperationResult(outcome.txId, 'error', message);
           // The failed hash has a terminal chain receipt; the new draft will
           // obtain its own fresh price and still requires approval.
         } else if (outcome.status !== 'none') {
@@ -353,6 +361,7 @@ export default function SendConfirmScreen() {
       ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
       : t('Calculating...');
   const approvalProcessing = !passcodeOpen && (sending || energyRenting);
+  const pendingDebitLabel = usePendingDebitLabel(estimate?.wallet.address, 'send_transfer');
   const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
   useEffect(() => {
@@ -507,10 +516,13 @@ export default function SendConfirmScreen() {
 
   const executeApprovedSend = useCallback(async ({ isBackground, sendToBackground }: {
     isBackground: () => boolean; sendToBackground: () => boolean;
-  }, request: SendAuthRequest) => {
+  }, request: SendAuthRequest, debit: PendingDebit) => {
     const { review: estimate, resume } = request;
     const approvedFeeSun = resume?.approval.maxFeeSun ?? approvedFeeRef.current;
-    if (sendLock.current || approvedFeeSun === null) return;
+    if (sendLock.current || approvedFeeSun === null) {
+      debit?.notSubmitted();
+      return;
+    }
     sendLock.current = true;
     let completed = false;
     let verified = !resume;
@@ -530,6 +542,7 @@ export default function SendConfirmScreen() {
         setApprovalStatusMessage(t('Checking the paid rental before sending…'));
         const wallet = await getActiveWallet();
         if (wallet?.id !== resume.walletId || wallet.address !== resume.approval.wallet) {
+          debit?.notSubmitted();
           setPaidSend({ review: estimate, resume: null, status: 'unverified' });
           return;
         }
@@ -542,10 +555,12 @@ export default function SendConfirmScreen() {
         const activeWallet = await getActiveWallet();
         if (paymentTxId !== resume.resumePaidRental.paymentTxId || !samePaidSend(resume, fresh) ||
             activeWallet?.id !== wallet.id || activeWallet.address !== wallet.address) {
+          debit?.notSubmitted();
           setPaidSend({ review: estimate, resume: null, status: 'unverified' });
           return;
         }
         if (!paidSendResourcesReady(resume, freshReview)) {
+          debit?.notSubmitted();
           setPaidSend({ review: estimate, resume, status: 'resources_unavailable' });
           return;
         }
@@ -570,8 +585,9 @@ export default function SendConfirmScreen() {
       });
 
       completed = true;
+      debit?.complete();
       preserveNoticeOnExitRef.current = true;
-      confirmedNotice(result.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', isBackground());
+      confirmedNotice(result.txId, estimate.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', isBackground());
 
       setPasscodeOpen(false);
       setPasscodeDigits('');
@@ -633,6 +649,11 @@ export default function SendConfirmScreen() {
     } catch (error) {
       console.warn(error);
       if (error instanceof RentalDeliveryFailedError) {
+        if (error.status === 'paused') debit?.waitForRental(error.orderId);
+        else debit?.complete();
+        notice.showOperationResult(`rental:${error.orderId}`, 'error',
+          t('{{operation}} was not sent. Check the original rental order.', { operation: t(operationLabels.send_transfer) }),
+          estimate.wallet.address);
         setPaidSend(null);
         setPasscodeOpen(false);
         setPasscodeEntryOpen(false);
@@ -640,11 +661,13 @@ export default function SendConfirmScreen() {
         return;
       }
       if (error instanceof RentalDeliveryPendingError) {
+        debit?.waitForRental(error.orderId);
         setPaidSend(null);
         setPendingTransfer({ rental: error });
         return;
       }
       if (error instanceof ConfirmationPendingError) {
+        debit?.waitForReceipt(error.txId);
         setPaidSend(null);
         setPasscodeOpen(false);
         // The app-wide receipt monitor will publish the confirmed or failed result.
@@ -652,11 +675,27 @@ export default function SendConfirmScreen() {
         return;
       }
       if (resume) setPaidSend({ review: estimate, resume: null, status: 'unverified' });
-      if (!verified) return; // Status recheck failed before submission; show it inline.
-      if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
-        t('{{operation}} failed on TRON.', { operation: t('Operation: Send') }));
-      else notice.showNotice({ type: 'error', message: error instanceof Error ? t(error.message) : t('Transaction broadcast failed.'),
-        duration: 3200, persistOnRouteChange: true });
+      if (!verified) {
+        debit?.notSubmitted();
+        return; // Status recheck failed before submission; show it inline.
+      }
+      if (error instanceof TransactionFailedError) {
+        debit?.complete();
+        notice.showOperationResult(error.txId, 'error',
+          t('{{operation}} failed on TRON.', { operation: t('Operation: Send') }), estimate.wallet.address);
+      } else {
+        notice.showOperationError(estimate.wallet.address, error instanceof Error ? t(error.message) : t('Transaction broadcast failed.'),
+          t('Transaction broadcast failed.'));
+        await debit?.reconcileFailure(async () => {
+          const wallet = estimate.wallet.address;
+          const outer = await getRecordedTransfer(`send:${wallet}`);
+          if (outer?.identity === sendPreviewIdentity(estimate)) return outer.txId;
+          if (!estimate.token.isNative) return operationHashFromJournal(
+            await getRecordedTransfer(`operation:${wallet}:send_transfer:execute`),
+            resume?.approval.operationId ?? operationFee.approved.current?.operationId,
+          );
+        });
+      }
     } finally {
       sendLock.current = completed;
       setSending(false);
@@ -668,7 +707,11 @@ export default function SendConfirmScreen() {
   const performSend = useCallback(async (request: SendAuthRequest) => {
     if (authRequest.current !== request || estimate !== request.review || sendLock.current) return;
     authRequest.current = null;
-    await runApproved(request.review.wallet.address, 'send_transfer', context => executeApprovedSend(context, request));
+    const { wallet, token } = request.review;
+    await runApproved(wallet.address, 'send_transfer', (context, debit) => executeApprovedSend(context, request, debit), {
+      tokenId: token.tokenId, symbol: token.symbol, amount: rawToDecimalString(token.amountRaw, token.decimals),
+      intent: sendPreviewIdentity(request.review),
+    });
   }, [estimate, executeApprovedSend, runApproved]);
 
   const handlePasscodeSubmit = useCallback(async () => {
@@ -889,7 +932,7 @@ export default function SendConfirmScreen() {
               ? t('Refreshing confirmation')
               : approvalStatusTitle || t('Processing')
           }
-          message={refreshing ? t('Updating transfer review...') : approvalStatusMessage}
+          message={refreshing ? t('Updating transfer review...') : [pendingDebitLabel, approvalStatusMessage].filter(Boolean).join('\n')}
         />
         <ScrollView
           style={styles.scroll}

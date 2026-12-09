@@ -32,6 +32,7 @@ import {
   NAV_HEADER_SIDE_PADDING,
 } from '../ui/navigation.constants';
 import { createOperationNoticeQueue } from './operation-notice-queue';
+import { operationCenter } from './operation-center';
 
 type NoticeType = 'neutral' | 'success' | 'error' | 'update';
 type NoticeDismissMode = 'auto' | 'sticky' | 'ack';
@@ -62,7 +63,8 @@ type InternalNotice = {
 type NoticeContextValue = {
   showNotice: (options: NoticeOptions) => void;
   showOperationProgress: (message: string) => () => void;
-  showOperationResult: (key: string, type: 'success' | 'error', message: string) => void;
+  showOperationResult: (key: string, type: 'success' | 'error', message: string, wallet: string) => void;
+  showOperationError: (wallet: string, message: string, summary: string) => void;
   hideNotice: () => void;
   showSuccessNotice: (message: string, duration?: number) => void;
   showErrorNotice: (message: string, duration?: number) => void;
@@ -299,9 +301,19 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     if (next) showNotice(next.value, next.key);
     else restoreProgress.current();
   };
-  const showOperationResult = useCallback((key: string, type: 'success' | 'error', message: string) => {
+  const localOperationErrorId = useRef(0);
+  const showOperationError = useCallback((wallet: string, message: string, summary: string) => {
+    const timestamp = Date.now();
+    void operationCenter.record(wallet, { key: `local:${timestamp}:${++localOperationErrorId.current}`,
+      type: 'error', message: summary, timestamp });
+    showNotice({ type: 'error', message, duration: 4500, persistOnRouteChange: true });
+  }, [showNotice]);
+
+  const showOperationResult = useCallback((key: string, type: 'success' | 'error', message: string, wallet: string) => {
     const resultKey = /^[a-f0-9]{64}$/i.test(key) ? key.toLowerCase() : key;
-    const item = operationQueue.current.enqueue(resultKey, { type, message, duration: type === 'success' ? 4000 : 5000, persistOnRouteChange: true });
+    if (wallet) void operationCenter.record(wallet, { key: resultKey, type, message, timestamp: Date.now() });
+    if (type === 'success') return;
+    const item = operationQueue.current.enqueue(resultKey, { type, message, duration: 5000, persistOnRouteChange: true });
     if (item) showNotice(item.value, item.key);
   }, [showNotice]);
 
@@ -385,6 +397,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
     showNotice,
     showOperationProgress,
     showOperationResult,
+    showOperationError,
     hideNotice,
     showNoticeOnRoute,
     onRouteChange,
@@ -401,7 +414,7 @@ export function NoticeProvider({ children }: { children: React.ReactNode }) {
       showNotice({ type, message, dismissMode: 'sticky' }),
     showAckNotice: (message, actions, type = 'neutral') =>
       showNotice({ type, message, dismissMode: 'ack', actions }),
-  }), [hideNotice, onRouteChange, setPresentationBlocked, showNotice, showNoticeOnRoute, showOperationProgress, showOperationResult]);
+  }), [hideNotice, onRouteChange, setPresentationBlocked, showNotice, showNoticeOnRoute, showOperationError, showOperationProgress, showOperationResult]);
 
   const borderGlowColor =
     notice?.type === 'success'

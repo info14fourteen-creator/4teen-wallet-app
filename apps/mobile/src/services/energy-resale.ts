@@ -109,7 +109,9 @@ function isExpiredResourceDelivery(order: Record<string, unknown>) {
 export async function verifyDeliveredRental(quote: EnergyResaleQuote, options?: { allowActiveAdvance?: boolean }) {
   const saved = await readRecordedRental(quote);
   if (!saved || !quote.orderId) throw new Error('Stored rental requires reconciliation');
-  const response = await fetchWithRentalTimeout(`https://tronix.rent/v1/energy/orders/${encodeURIComponent(quote.orderId)}`, {})
+  const orderUrl = `https://tronix.rent/v1/energy/orders/${encodeURIComponent(quote.orderId)}`;
+  const response = await fetchWithRentalTimeout(
+    options?.allowActiveAdvance === true ? `${orderUrl}?walletExecutionVersion=2` : orderUrl, {})
     .catch(() => { throw new RentalDeliveryPendingError(quote.orderId!); });
   if (!response.ok) throw new RentalDeliveryPendingError(quote.orderId);
   const { ok, result } = (await readJson(response)) ?? {};
@@ -145,7 +147,13 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote, options?: 
     ((result.providerCode !== 'wallet-funded' && result.walletExecutionReady === undefined &&
       result.walletExecutionExpiresAt === undefined) || (result.walletExecutionReady === true &&
       typeof result.walletExecutionExpiresAt === 'string' && Date.parse(result.walletExecutionExpiresAt) > Date.now()));
-  if (result.paymentTxHash !== saved.txId || (!settledReady && !advanceReady) || result.fulfillmentStatus !== 'completed' ||
+  // Early execution is permitted only by the broker's explicit proof for
+  // this delivery. Recovery/closing paths still require a completed rental.
+  const deliveryUsable = result.fulfillmentStatus === 'completed' ||
+    (options?.allowActiveAdvance === true && result.providerCode === 'wallet-funded' &&
+      result.fulfillmentStatus === 'partial' && result.walletExecutionStage === 'included' &&
+      result.fulfillmentPaused !== true && result.walletExecutionReady === true);
+  if (result.paymentTxHash !== saved.txId || (!settledReady && !advanceReady) || !deliveryUsable ||
       !(Number(result.energyAmount) >= Number(quote.energyQuantity)) ||
       !(Number(result.bandwidthAmount) >= Number(quote.bandwidthQuantity ?? 0))) {
     const matchedPayment = result.paymentTxHash === saved.txId;
@@ -790,7 +798,7 @@ async function rentEnergyOnce(input: RentalInput) {
   input.onProgress?.({
     step: 'payment-submitted',
     message: translateNow(
-      'Energy rental payment sent. Waiting for network confirmation before the final transaction can continue...'
+      'Waiting for Energy distribution...'
     ),
   });
 
@@ -812,7 +820,7 @@ async function rentEnergyOnce(input: RentalInput) {
           .catch(() => {})
           .finally(() => { proofInFlight = undefined; });
       }
-      await wait(5000);
+      await wait(attempt < 5 ? 2000 : 5000);
     }
   }
   throw new RentalDeliveryPendingError(orderId);

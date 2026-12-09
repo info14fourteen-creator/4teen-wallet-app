@@ -89,6 +89,7 @@ export async function executeContractOperation(input: {
       // Stage receipts outlive individual journals during interrupted cleanup.
       await waitForTransferConfirmation(confirmed.txId, undefined, {
         requireContractSuccess: true,
+        allowIncludedSuccess: approval.purpose === 'swap' && stage === 'approval',
       });
       await input.beforeBroadcast?.(confirmed.txId);
       return confirmed.txId;
@@ -295,6 +296,7 @@ export async function executeContractOperation(input: {
         maxWaitMs: plan.purpose === 'direct_buy' ? 5000 :
           plan.purpose === 'swap' && stage === 'approval' ? 65_000 : undefined,
         requireContractSuccess: true,
+        allowIncludedSuccess: plan.purpose === 'swap' && stage === 'approval',
       }),
     }).catch(async error => {
       if (error instanceof TransactionFailedError || error instanceof ConfirmationPendingError) throw error;

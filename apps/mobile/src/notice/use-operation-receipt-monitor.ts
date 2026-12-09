@@ -13,6 +13,7 @@ import { listWallets } from '../services/wallet/storage';
 import { isExecutingContract, readOperationLedger } from '../services/wallet/operation-ledger';
 import { getRecordedTransfer, isRecordedTransferActive } from '../services/wallet/recorded-transfer';
 import { isApprovedOperationActive } from '../services/wallet/approved-operation';
+import { pendingDebits } from '../services/wallet/pending-debit';
 import { finalReceiptTarget, getFinalReceiptOutcome, operationLabels, operationPurposes } from '../services/wallet/operation-receipts';
 import type { TransactionReceipt } from '../services/wallet/confirmation-poll';
 import { useWalletSession } from '../wallet/wallet-session';
@@ -103,8 +104,14 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
           (await getRecordedTransfer(sendJournal(wallet)))?.txId === target.txId) return;
       const key = `${wallet}:${target.txId.toLowerCase()}`;
       const seen = `seen-final-receipt:v1:${key}`;
-      if (await storage.getItem(seen) || (seen !== `seen-final-receipt:v1:${wallet}:${target.txId}` &&
-          await storage.getItem(`seen-final-receipt:v1:${wallet}:${target.txId}`))) return;
+      const legacySeen = `seen-final-receipt:v1:${wallet}:${target.txId}`;
+      const previous = await storage.getItem(seen) ?? (seen !== legacySeen ? await storage.getItem(legacySeen) : null);
+      if (previous) {
+        if (eligible() && (previous === 'failed' || (previous === 'confirmed' && !target.stage))) {
+          pendingDebits.settleReceipt(wallet, target.purpose, target.txId, previous);
+        }
+        return;
+      }
       const count = attempts.get(key) ?? 0;
       if (!eligible() || requests.has(key) || count >= receiptAttemptsPerForeground) return;
 
@@ -115,19 +122,24 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
         const receipt = await readSolidReceipt(target.txId, controller);
         if (!eligible() || !receipt || controller.signal.aborted) return;
         const outcome = getFinalReceiptOutcome(receipt, target);
-        if (outcome === 'pending' || outcome === 'intermediate') return;
+        if (outcome === 'pending') return;
         const current = await getRecordedTransfer(journal);
         if (current?.txId !== saved.txId || current.identity !== saved.identity || !eligible() ||
             await storage.getItem(seen) || !eligible()) return;
+        if (outcome === 'intermediate') {
+          pendingDebits.settleReceipt(wallet, target.purpose, target.txId, outcome);
+          return;
+        }
         await storage.setItem(seen, outcome);
         if (!eligible()) {
           if (!isLocalDeletionInProgress()) await storage.removeItem(seen);
           return;
         }
         refresh(wallet);
+        pendingDebits.settleReceipt(wallet, target.purpose, target.txId, outcome);
         const operation = t(target.stage === 'approval' ? 'Operation: Token approval' : operationLabels[target.purpose]);
         notice.showOperationResult(target.txId, outcome === 'failed' ? 'error' : 'success',
-          t(outcome === 'failed' ? '{{operation}} failed on TRON.' : '{{operation}} confirmed on TRON.', { operation }));
+          t(outcome === 'failed' ? '{{operation}} failed on TRON.' : '{{operation}} confirmed on TRON.', { operation }), wallet);
       } finally {
         requests.delete(key);
       }
@@ -165,7 +177,10 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
       if (!before || !eligible()) return;
       const seen = `seen-rental-outcome:v1:${wallet}:${quote.orderId}`;
       const previous = await storage.getItem(seen);
-      if (previous === 'not-sent' || previous === 'failed') return;
+      if (previous === 'not-sent' || previous === 'failed') {
+        if (eligible()) pendingDebits.settleRental(wallet, purpose, quote.orderId);
+        return;
+      }
       const explicitlyStopped = async (operationId?: string) => Boolean(operationId && await readPaidOperationStop({
         wallet, purpose, orderId: quote.orderId!, operationId, paymentTxId: payment.txId,
       }));
@@ -190,8 +205,9 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
         return;
       }
       if (outcome === 'not-sent') {
+        pendingDebits.settleRental(wallet, purpose, quote.orderId);
         notice.showOperationResult(`rental:${quote.orderId}`, 'error',
-          t('{{operation}} was not sent. Check the original rental order.', { operation: t(operationLabels[purpose]) }));
+          t('{{operation}} was not sent. Check the original rental order.', { operation: t(operationLabels[purpose]) }), wallet);
       } else {
         // Delivery changes available resources, not the outcome of the operation.
         refresh(wallet);
