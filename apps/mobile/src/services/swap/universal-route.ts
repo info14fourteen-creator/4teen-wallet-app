@@ -164,6 +164,29 @@ export function encodeUniversalTrade(route: RouteData, slippageBips: bigint, per
   const planner = new TradePlanner([trade], false, { permitOptions: { permitEnabled: true, permit } });
   planner.encode();
   if (!planner.inputs.length) throw new Error('Empty SUN.io trade.');
+  const from = route.tokens[0], to = route.tokens.at(-1);
+  if (to && isFourteenTrxPair(from, to) && route.poolVersions.length === 1 && route.poolVersions[0] === 'v4') {
+    const prefix = permit ? '0x0a' : '0x';
+    const index = permit ? 1 : 0;
+    if (planner.commands.toLowerCase() !== prefix + '1204' || planner.inputs.length !== index + 2)
+      throw new Error('Unable to verify exact-fill SUN.io commands.');
+    const [actions, inputs] = utils.abi.decodeParams([], ['bytes', 'bytes[]'], planner.inputs[index]);
+    if (actions !== '0x0b060e0e' || !Array.isArray(inputs) || inputs.length !== 4)
+      throw new Error('Unable to verify exact-fill SUN.io actions.');
+    const output = to === TRX_ROUTE_ADDRESS ? '0x' + '0'.repeat(40) : '0x' + TronWeb.address.toHex(to).slice(2);
+    const recipient = '0x' + '0'.repeat(39) + '1';
+    // Leave no action that can clear input credit: if less than the funded
+    // exact input is used, the Vault cannot close with a non-zero delta.
+    // Settle the output minimum inside the Vault and deliver to the wallet;
+    // do not use a broad router sweep (which can mix residual balances).
+    const outputTake = utils.abi.encodeParams(['address', 'address', 'uint256'], [output, recipient, trade.minimumAmountOut]);
+    const exactInputPlan = utils.abi.encodeParams(['bytes', 'bytes[]'], ['0x0b060f', [inputs[0], inputs[1], outputTake]]);
+    return {
+      commands: (prefix + '12') as typeof planner.commands,
+      inputs: [...planner.inputs.slice(0, index), exactInputPlan as (typeof planner.inputs)[number]],
+      minimumOut: trade.minimumAmountOut,
+    };
+  }
   return { commands: planner.commands, inputs: planner.inputs, minimumOut: trade.minimumAmountOut };
 }
 

@@ -39,6 +39,33 @@ test('the SUN V4 pool must accept the entire amount before any token approval or
   assert.deepEqual(calls, [[false, '1000000'], [false, '10000000'], [true, '1000000']]);
 });
 
+test('both 4TEEN directions revert a partial fill at vault settlement instead of retaining dust', () => {
+  const fourteen = 'TMLXiCW2ZAkvjmn79ZXa4vdHX5BE3n9x4A';
+  const router = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4';
+  const zero = '41' + '0'.repeat(40);
+  const sender = '41' + '0'.repeat(39) + '1';
+  for (const [from, to] of [[trx, fourteen], [fourteen, trx]]) {
+    const route = validateRoute({ ...quote, tokens: [from, to],
+      poolKeys: [{ ...quote.poolKeys[0], token1: fourteen }] }, from, to, '10000000');
+    const { message } = preparePermit(fourteen, '10000000', router, 0n, 1900000000);
+    const permit = from === trx ? undefined : { ...message, signature: '0x' + '11'.repeat(64) + '1b' };
+    const call = buildUniversalCall(route, 50n, 1900000000, permit);
+    assert.equal(call.parameters[0].value, permit ? '0x0a12' : '0x12');
+    const inputs = call.parameters[1].value;
+    const [actions, args] = utils.abi.decodeParams([], ['bytes','bytes[]'], inputs[permit ? 1 : 0]);
+    assert.equal(actions, '0x0b060f');
+    const [asset, paid, payerIsUser] = utils.abi.decodeParams([], ['address','uint256','bool'], args[0]);
+    assert.equal(paid, 10000000n);
+    assert.equal(payerIsUser, from !== trx);
+    assert.equal(asset, from === trx ? zero : '417cb1bc8f9cd68c4035b224fb1d58b8acfa31696e');
+    const [outputAsset, recipient, min] = utils.abi.decodeParams([], ['address','address','uint256'], args[2]);
+    assert.equal(outputAsset, from === trx ? '417cb1bc8f9cd68c4035b224fb1d58b8acfa31696e' : zero);
+    assert.equal(recipient, sender);
+    assert.equal(min, 2487500n);
+    assert.equal(args.length, 3, 'No action may settle leftover input on a partial fill');
+  }
+});
+
 test('official encoder produces a V4 command with a positive minimum', () => {
   const result = encodeUniversalTrade(validateRoute(quote, trx, usdt, '10000000'), 50n);
   assert.match(result.commands, /^0x12/i);
