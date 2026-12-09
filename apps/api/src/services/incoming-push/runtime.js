@@ -5,9 +5,11 @@ const { proxyRequest } = require('../proxy/apiProxy');
 const { createRepository } = require('./repository');
 const { createIncomingTransferScanner, readSolidTokenAmount } = require('./scanner');
 const { createExpoRequest, deliver } = require('./transport');
+const { classifyOutgoingReceipt } = require('./outgoing');
 
 const repo = createRepository(pool);
 const enabled = () => env.INCOMING_PUSH_ENABLED === 'true' && Boolean(env.DATABASE_URL);
+const outgoingEnabled = () => enabled() && env.OUTGOING_PUSH_ENABLED === 'true';
 const tokens = new Map([
   ['TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', { symbol: 'USDT', decimals: 6 }],
   [env.FOURTEEN_TOKEN_CONTRACT, { symbol: '4TEEN', decimals: 6 }],
@@ -25,6 +27,17 @@ async function readChain(path, query, body) {
   const response = await proxyRequest({ provider: 'trongrid', path, query,
     method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined });
   return JSON.parse(response.body);
+}
+async function checkOutgoing(watch) {
+  const params = { value: watch.tx_id };
+  const info = await readChain('/walletsolidity/gettransactioninfobyid', undefined, params);
+  if (info?.id?.toLowerCase() !== watch.tx_id || !Number.isSafeInteger(info?.blockNumber)) return;
+  const tx = await readChain('/walletsolidity/gettransactionbyid', undefined, params);
+  if (tx?.txID?.toLowerCase() !== watch.tx_id) return;
+  const event = classifyOutgoingReceipt(watch, tx, info);
+  if (!event) return; // Stale, missing or mismatched results never become an alert.
+  await repo.record(watch.wallet, event);
+  await repo.finishOutgoing(watch);
 }
 function scanWallet({ wallet, cursor }) {
   const allowed = () => Date.now() < deadline;
@@ -72,13 +85,19 @@ function startIncomingPushWorker() {
       const jobs = await repo.claimJobs();
       for (let index = 0; index < jobs.length; index += 4) {
         await Promise.allSettled(jobs.slice(index, index + 4).map(async job => {
-          if (!await repo.isCurrent(job)) return;
+          if ((!outgoingEnabled() && job.data?.purpose) || !await repo.isCurrent(job)) return;
           try { await deliver(repo, job, request); } catch { await repo.retry(job); }
         }));
+      }
+      if (outgoingEnabled()) {
+        const watched = await repo.claimOutgoing();
+        for (let index = 0; index < watched.length; index += 4) {
+          await Promise.allSettled(watched.slice(index, index + 4).map(checkOutgoing));
+        }
       }
     } catch { console.error('[incoming-push] tick failed'); } finally { active = false; }
   }
   void tick();
   setInterval(() => void tick(), 10_000);
 }
-module.exports = { repo, enabled, startIncomingPushWorker };
+module.exports = { repo, enabled, outgoingEnabled, startIncomingPushWorker };

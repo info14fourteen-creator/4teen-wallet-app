@@ -189,7 +189,7 @@ function AndroidBuyConfirmScreen() {
   const finishBuy = useCallback(async (txId: string, wallet: string, isBackground: () => boolean = () => false) => {
     pendingDebits.settleReceipt(wallet, 'direct_buy', txId, 'confirmed');
     clearWalletRuntimeCaches(wallet);
-    triggerWalletDataRefresh();
+    triggerWalletDataRefresh(wallet);
     preserveNoticeOnExitRef.current = true;
     confirmedNotice(txId, wallet, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Buy') }), '/wallet', isBackground());
     // Journal cleanup must not delay or replace the confirmed result.

@@ -90,6 +90,7 @@ test('operation success, failure, and pending notices are localized in every app
     'You left the app. Reopen and confirm the operation again.',
     'Pending outgoing: {{amount}}', 'Operation notifications', 'No operation notifications yet.', 'Received {{amount}}',
     'Incoming transfer alerts', 'Get an alert when a transfer arrives, even when the app is closed.',
+    'Wallet alerts', 'Get alerts for incoming transfers and confirmed or failed operations, even when the app is closed.',
     'Turn on alerts', 'Turn off alerts', 'Could not update incoming alerts.',
     'Incoming alerts are not available for this wallet.', 'Could not turn off incoming alerts. Check your connection and try again.');
   keys.push('Cancel operation', 'Operation canceled. Nothing else will be sent.',

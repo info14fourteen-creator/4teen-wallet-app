@@ -81,13 +81,14 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
     const acknowledged = new Set<string>();
     const allowed = () => live && AppState.currentState === 'active' &&
       path.current !== '/unlock' && !isLocalDeletionInProgress();
-    const busy = (wallet: string, purpose: EnergyResalePurpose) => isExecutingContract(wallet) ||
+    const busy = (wallet: string, purpose: EnergyResalePurpose, receiptOnly = false) =>
+      isExecutingContract(wallet, receiptOnly ? purpose : undefined) ||
       isApprovedOperationActive(wallet, purpose) || isRecordedTransferActive(finalJournal(wallet, purpose)) ||
       (purpose === 'send_transfer' && isRecordedTransferActive(sendJournal(wallet))) ||
       (purpose === 'swap' && isRecordedTransferActive(`operation:${wallet}:swap:approval`));
     const refresh = (wallet: string) => {
       clearWalletRuntimeCaches(wallet);
-      triggerWalletDataRefresh();
+      triggerWalletDataRefresh(wallet);
     };
 
     async function checkReceipt(wallet: string, journal: string) {
@@ -96,7 +97,7 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
       const target = finalReceiptTarget(wallet, journal, saved.identity, saved.txId);
       if (!target) return;
       const acknowledgedHere = () => acknowledged.has(target.txId.toLowerCase());
-      const eligible = () => allowed() && (acknowledgedHere() || (!busy(wallet, target.purpose) && !isRecordedTransferActive(journal) &&
+      const eligible = () => allowed() && (acknowledgedHere() || (!busy(wallet, target.purpose, true) && !isRecordedTransferActive(journal) &&
         // BUY and Swap own receipt/quote recovery when their screen is visible.
         !((target.purpose === 'direct_buy' || target.purpose === 'swap') && path.current === screenForPurpose[target.purpose])));
       if (!eligible()) return;

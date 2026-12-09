@@ -1,4 +1,5 @@
 import AsyncStorage from '../../privacy/async-storage';
+import { createWalletSnapshotStore } from './wallet-view-refresh';
 
 import { listWallets, type WalletMeta } from './storage';
 import { getDisplayCurrency, type DisplayCurrencyCode } from '../../settings/display-currency';
@@ -62,7 +63,9 @@ const PORTFOLIO_CACHE_TTL_MS = 2 * 60 * 1000;
 const PORTFOLIO_MARKET_VERSION = 'cmc-pool-v1';
 
 const portfolioMemoryCache = new Map<string, PortfolioCachePayload>();
-const portfolioInflight = new Map<string, Promise<WalletPortfolioSnapshot>>();
+const portfolioInflight = new Map<string, { force: boolean; promise: Promise<WalletPortfolioSnapshot> }>();
+const portfolioQueuedForce = new Map<string, Promise<WalletPortfolioSnapshot>>();
+export const walletPortfolioSnapshots = createWalletSnapshotStore<WalletPortfolioSnapshot>();
 
 function formatSignedPercent(value: number) {
   if (!Number.isFinite(value) || Math.abs(value) < 0.0000001) {
@@ -199,18 +202,21 @@ async function readPortfolioCache(
       typeof parsed.savedAt !== 'number' ||
       parsed.marketVersion !== PORTFOLIO_MARKET_VERSION ||
       !parsed.snapshot ||
-      typeof parsed.snapshot.address !== 'string' ||
+      parsed.snapshot.address !== address.trim() ||
       !Array.isArray(parsed.snapshot.assets)
     ) {
       return null;
     }
 
     if (!options?.allowStale && now - parsed.savedAt >= PORTFOLIO_CACHE_TTL_MS) {
-      await AsyncStorage.removeItem(cacheKey);
       return null;
     }
 
+    // A force refresh may have completed while AsyncStorage was being read.
+    const latest = portfolioMemoryCache.get(cacheKey);
+    if (latest && latest.savedAt >= parsed.savedAt) return latest.snapshot;
     portfolioMemoryCache.set(cacheKey, parsed);
+    walletPortfolioSnapshots.publish(address, parsed.snapshot);
     return parsed.snapshot;
   } catch (error) {
     console.error('Failed to read wallet portfolio cache:', error);
@@ -230,6 +236,7 @@ async function writePortfolioCache(
   };
 
   portfolioMemoryCache.set(cacheKey, payload);
+  walletPortfolioSnapshots.publish(address, snapshot);
 
   try {
     await AsyncStorage.setItem(cacheKey, JSON.stringify(payload));
@@ -387,7 +394,9 @@ async function buildPortfolioSnapshot(
 
 export async function clearAllWalletPortfolioCaches(): Promise<void> {
   portfolioMemoryCache.clear();
+  walletPortfolioSnapshots.clear();
   portfolioInflight.clear();
+  portfolioQueuedForce.clear();
 
   try {
     const allKeys = await AsyncStorage.getAllKeys();
@@ -408,6 +417,7 @@ export async function getWalletPortfolio(
 ): Promise<WalletPortfolioSnapshot> {
   const normalizedAddress = address.trim();
   const force = Boolean(options?.force);
+  const key = normalizedAddress;
 
   if (!force) {
     const cached = await readPortfolioCache(normalizedAddress);
@@ -416,10 +426,19 @@ export async function getWalletPortfolio(
     }
   }
 
-  const inflightKey = `${normalizedAddress.toLowerCase()}:${force ? 'force' : 'normal'}`;
-  const existingInflight = portfolioInflight.get(inflightKey);
+  const existingInflight = portfolioInflight.get(key);
   if (existingInflight) {
-    return existingInflight;
+    if (!force || existingInflight.force) return existingInflight.promise;
+    // The previous read may predate the receipt that triggered the force refresh.
+    const queued = portfolioQueuedForce.get(key);
+    if (queued) return queued;
+    const next = existingInflight.promise.catch(() => {}).then(() => getWalletPortfolio(key, { force: true }));
+    portfolioQueuedForce.set(key, next);
+    try {
+      return await next;
+    } finally {
+      if (portfolioQueuedForce.get(key) === next) portfolioQueuedForce.delete(key);
+    }
   }
 
   const request = (async () => {
@@ -440,12 +459,12 @@ export async function getWalletPortfolio(
     }
   })();
 
-  portfolioInflight.set(inflightKey, request);
+  portfolioInflight.set(key, { force, promise: request });
 
   try {
     return await request;
   } finally {
-    portfolioInflight.delete(inflightKey);
+    if (portfolioInflight.get(key)?.promise === request) portfolioInflight.delete(key);
   }
 }
 

@@ -34,6 +34,33 @@ test('a confirmed older token transfer releases the journal without sending the 
   assert.equal(await api.getRecordedTransfer(key), null);
 });
 
+test('the final outgoing hash is handed off without waiting to broadcast, never for approval or rent', async () => {
+  const values = new Map();
+  const api = load(values);
+  const events = [];
+  api.setOutgoingPushRegistration(async (event) => {
+    assert.equal((await api.getRecordedTransfer(event.purpose === 'swap' ? 'operation:wallet:swap:swap' : 'send:wallet')).txId, event.hash);
+    events.push([event.wallet, event.hash, event.purpose]);
+    if (event.purpose === 'swap') await new Promise(() => {});
+    throw new Error('push API unavailable');
+  });
+  const cases = [
+    ['operation:wallet:swap:approval', 'a'], ['rental:wallet:order-1', 'b'],
+    ['operation:wallet:swap:swap', 'c'], ['send:wallet', 'd'],
+  ];
+  for (const [key, byte] of cases) {
+    const hash = byte.repeat(64);
+    await api.runRecordedTransfer({ key, identity: JSON.stringify(['wallet','trx','recipient','1']),
+      send: async before => { await before(hash); events.push(['broadcast', byte]); },
+      confirm: async () => {},
+    });
+  }
+  assert.deepEqual(events.filter(event => event[0] === 'wallet'), [
+    ['wallet','c'.repeat(64),'swap'], ['wallet','d'.repeat(64),'send_transfer'],
+  ]);
+  assert.deepEqual(events.filter(event => event[0] === 'broadcast').map(event => event[1]), ['a','b','c','d']);
+});
+
 test('a missing receipt or same intent must not release a recorded transfer', async () => {
   const id = 'a'.repeat(64), key = 'send:wallet';
   const identity = JSON.stringify(['wallet', 'token', 'previous', '500']);

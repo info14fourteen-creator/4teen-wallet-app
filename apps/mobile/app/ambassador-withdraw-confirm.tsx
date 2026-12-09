@@ -289,7 +289,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
       setPasscodeDigits('');
-      triggerWalletDataRefresh();
+      triggerWalletDataRefresh(review.wallet.address);
       preserveNoticeOnExitRef.current = true;
       confirmedNotice(receipt.txId, review.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador withdrawal') }), '/ambassador-program', isBackground());
       await completeEnergyRental('ambassador_withdraw', review.wallet.address, receipt.txId).catch(console.warn);

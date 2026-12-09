@@ -1,15 +1,21 @@
 type IncomingPushEvent = { sequence: string; key: string; amount: string; symbol: string; timestamp: number };
-function isEvent(value: unknown): value is IncomingPushEvent {
+type OutgoingPurpose = 'send_transfer' | 'direct_buy' | 'swap' | 'ambassador_registration' | 'ambassador_withdraw' | 'liquidity_execute';
+type OutgoingPushEvent = { sequence: string; key: string; purpose: OutgoingPurpose; type: 'success' | 'error'; timestamp: number };
+function isEvent(value: unknown): value is IncomingPushEvent | OutgoingPushEvent {
   if (!value || typeof value !== 'object') return false;
-  const event = value as IncomingPushEvent;
-  return typeof event.sequence === 'string' && /^[1-9]\d{0,18}$/.test(event.sequence) &&
-    typeof event.key === 'string' && /^incoming:[a-f0-9]{64}:(trx|T[1-9A-HJ-NP-Za-km-z]{33})$/.test(event.key) &&
+  const event = value as IncomingPushEvent & OutgoingPushEvent;
+  if (typeof event.sequence !== 'string' || !/^[1-9]\d{0,18}$/.test(event.sequence) ||
+      typeof event.key !== 'string' || !Number.isSafeInteger(event.timestamp) || event.timestamp <= 0) return false;
+  if (/^[a-f0-9]{64}$/.test(event.key)) {
+    return (event.type === 'success' || event.type === 'error') &&
+      ['send_transfer', 'direct_buy', 'swap', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute'].includes(event.purpose);
+  }
+  return /^incoming:[a-f0-9]{64}:(trx|T[1-9A-HJ-NP-Za-km-z]{33})$/.test(event.key) &&
     ['TRX', 'USDT', '4TEEN'].includes(event.symbol) && typeof event.amount === 'string' &&
-    /^(0|[1-9]\d{0,77})(\.\d{1,6})?$/.test(event.amount) && /[1-9]/.test(event.amount) &&
-    Number.isSafeInteger(event.timestamp) && event.timestamp > 0;
+    /^(0|[1-9]\d{0,77})(\.\d{1,6})?$/.test(event.amount) && /[1-9]/.test(event.amount);
 }
 export async function mergeIncomingPushFeed(rows: unknown, after: string,
-  record: (event: IncomingPushEvent) => Promise<boolean>,
+  record: (event: IncomingPushEvent | OutgoingPushEvent) => Promise<boolean>,
   checkpoint: (sequence: string) => Promise<unknown>,
   allowed: () => boolean) {
   if (!Array.isArray(rows) || rows.length > 50) throw new Error('Invalid incoming push feed');

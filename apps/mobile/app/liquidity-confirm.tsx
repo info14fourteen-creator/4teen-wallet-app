@@ -252,7 +252,7 @@ export default function LiquidityConfirmScreen() {
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
       setPasscodeDigits('');
-      triggerWalletDataRefresh();
+      triggerWalletDataRefresh(review.wallet.address);
       preserveNoticeOnExitRef.current = true;
       confirmedNotice(receipt.txId, review.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Liquidity') }), '/liquidity-controller', isBackground());
       await completeEnergyRental('liquidity_execute', review.wallet.address, receipt.txId).catch(console.warn);

@@ -115,7 +115,7 @@ export function useIncomingTransferNotifications(enabled: boolean, pathname: str
         const posted = await scanner.scan(wallet.address, tokens, allowed);
         if (posted && allowed()) {
           clearWalletRuntimeCaches(wallet.address);
-          triggerWalletDataRefresh();
+          triggerWalletDataRefresh(wallet.address);
         }
       })().catch(() => {
         // Retry the same cursor on the next eligible scan; never infer a

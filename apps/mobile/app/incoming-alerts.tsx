@@ -28,13 +28,13 @@ export default function IncomingAlertsScreen() {
   }, []));
   const canEnable = incomingPushClientEnabled && wallet && wallet.kind !== 'watch-only';
   return (
-    <ProductScreen eyebrow={t('Incoming transfer alerts')} browVariant="back">
+    <ProductScreen eyebrow={t('Wallet alerts')} browVariant="back">
       <View style={styles.content}>
         {wallet ? <Text style={styles.wallet}>{wallet.name}</Text> : null}
-        <Text style={styles.info}>{t('Get an alert when a transfer arrives, even when the app is closed.')}</Text>
+        <Text style={styles.info}>{t('Get alerts for incoming transfers and confirmed or failed operations, even when the app is closed.')}</Text>
         {wallet && (canEnable || status !== 'off') ? (
           <>
-            {status === 'on' || status === 'pending' ? (
+            {status !== 'off' ? (
               <SettingsRow label={t('Turn off alerts')} disabled={busy} onPress={() => {
                 if (locked.current) return;
                 locked.current = true;
@@ -43,7 +43,8 @@ export default function IncomingAlertsScreen() {
                   .catch(() => notice.showErrorNotice(t('Could not update incoming alerts.')))
                   .finally(() => { locked.current = false; setBusy(false); });
               }} />
-            ) : (
+            ) : null}
+            {status === 'off' || status === 'incoming-only' ? (
               <SettingsRow label={t('Turn on alerts')} disabled={busy} onPress={() => {
                 if (locked.current) return;
                 locked.current = true;
@@ -56,7 +57,7 @@ export default function IncomingAlertsScreen() {
                     locked.current = false; setBusy(false);
                   });
               }} />
-            )}
+            ) : null}
           </>
         ) : <Text style={styles.info}>{t('Incoming alerts are not available for this wallet.')}</Text>}
       </View>

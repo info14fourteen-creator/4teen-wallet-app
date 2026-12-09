@@ -152,7 +152,7 @@ export default function SwapConfirmScreen() {
   const finishSwap = useCallback(async (wallet: string, txId: string, isBackground: () => boolean = () => false) => {
     pendingDebits.settleReceipt(wallet, 'swap', txId, 'confirmed');
     clearWalletRuntimeCaches(wallet);
-    triggerWalletDataRefresh();
+    triggerWalletDataRefresh(wallet);
     preserveNoticeOnExitRef.current = true;
     const message = t('{{operation}} confirmed on TRON.', { operation: t('Operation: Swap') });
     confirmedNotice(txId, wallet, message, '/wallet', isBackground());
@@ -174,6 +174,7 @@ export default function SwapConfirmScreen() {
         else {
           preserveNoticeOnExitRef.current = true;
           pendingDebits.settleReceipt(result.wallet.address, 'swap', result.txId, 'confirmed');
+          triggerWalletDataRefresh(result.wallet.address);
           confirmedNotice(result.txId, result.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Swap') }), '/wallet');
         }
         return;
@@ -218,7 +219,7 @@ export default function SwapConfirmScreen() {
     } finally {
       setLoading(false);
     }
-  }, [afterApproval, confirmedNotice, finishSwap, historyApprovalTxId, historyOperationId, historyOrderId, historyTxId, historyWalletId, t]);
+  }, [afterApproval, confirmedNotice, finishSwap, historyApprovalTxId, historyOperationId, historyOrderId, historyTxId, historyWalletId, t, triggerWalletDataRefresh]);
 
   const restoreRentalSwap = async (original: SavedSwapRentalError) => {
     setRecovering(true);

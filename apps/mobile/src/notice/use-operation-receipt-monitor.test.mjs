@@ -119,7 +119,8 @@ function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname 
     } },
     '../services/tron/api': { clearWalletRuntimeCaches() {} },
     '../services/wallet/storage': { listWallets: async () => wallets.map(address => ({ address, kind: 'seed' })) },
-    '../services/wallet/operation-ledger': { isExecutingContract: wallet => active.has(wallet),
+    '../services/wallet/operation-ledger': { isExecutingContract: (wallet, purpose) =>
+      active.has(wallet) || (purpose === undefined ? active.has('contract:' + wallet + ':swap') : active.has('contract:' + wallet + ':' + purpose)),
       readOperationLedger: async (wallet, purpose) => rental && wallet === quote.wallet && purpose === quote.purpose
         ? { approval: { operationId: 'original-intent', quote }, stages: {} } : null },
     '../services/wallet/recorded-transfer': { isRecordedTransferActive: key => active.has(key),
@@ -288,6 +289,19 @@ test('the fallback waits for the owning SEND job and does not publish after the 
   resolve(contractReceipt(txId));
   await flush();
   assert.deepEqual(m.notices, []);
+  m.unmount();
+});
+
+test('a Swap execution lock does not delay the solid result of an unrelated Buy', async () => {
+  const buy = hex('b');
+  const m = monitor({ read: contractReceipt });
+  m.active.add('contract:wallet:swap');
+  m.journals.set('operation:wallet:direct_buy:execute', contractRecord(buy));
+  m.mount();
+  await flush();
+  assert.deepEqual(m.reads, [[buy, 0]]);
+  assert.equal(m.notices.length, 1);
+  assert.ok(m.journals.has('operation:wallet:direct_buy:execute'));
   m.unmount();
 });
 

@@ -343,7 +343,7 @@ export default function AmbassadorConfirmScreen() {
       setPasscodeEntryOpen(false);
       setPasscodeDigits('');
       setPasscodeError('');
-      triggerWalletDataRefresh();
+      triggerWalletDataRefresh(review.wallet.address);
       preserveNoticeOnExitRef.current = true;
       confirmedNotice(receipt.txId, review.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador registration') }), '/ambassador-program', isBackground());
       await completeEnergyRental('ambassador_registration', review.wallet.address, receipt.txId).catch(console.warn);

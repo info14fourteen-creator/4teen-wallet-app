@@ -9,6 +9,7 @@ import * as SecureStore from '../privacy/secure-store';
 import { isLocalDeletionInProgress } from '../privacy/deletion-barrier';
 import { mergeIncomingPushFeed } from './incoming-push-feed';
 import { operationCenter } from './operation-center';
+import { operationLabels } from '../services/wallet/operation-receipts';
 
 const secureKey = (wallet: string) => 'incoming_push_v1.' + wallet;
 const cursorKey = (wallet: string) => 'incoming-push-cursor:v1:' + wallet;
@@ -16,7 +17,7 @@ const channelId = 'incoming-transfers';
 const serial = new Map<string, Promise<unknown>>();
 const available = Platform.OS === 'ios' || Platform.OS === 'android';
 export const incomingPushClientEnabled = available && Constants.expoConfig?.extra?.incomingPushEnabled === true;
-type Subscription = { secret: string; token?: string; active: boolean; locale?: string; refreshed?: number };
+type Subscription = { secret: string; token?: string; active: boolean; locale?: string; refreshed?: number; outgoing?: boolean };
 type Allowed = () => boolean;
 let setupForegroundHandler = false;
 async function notifications() {
@@ -36,9 +37,9 @@ function exclusive<T>(wallet: string, run: () => Promise<T>) {
   return task;
 }
 
-async function api(path: string, data: object, secret: string, method = 'POST') {
+async function api(path: string, data: object, secret: string, method = 'POST', timeoutMs = 9_000) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 9_000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(FOURTEEN_API_BASE_URL + '/incoming-push/' + path, {
       method, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + secret },
@@ -69,9 +70,16 @@ export async function stopIncomingPush(wallet: string, forDeletion = false) {
   });
 }
 export const incomingPushSecureKey = secureKey;
+export async function registerOutgoingPush(watch: { wallet: string; hash: string; purpose: keyof typeof operationLabels }) {
+  if (!incomingPushClientEnabled || isLocalDeletionInProgress()) return;
+  const current = await read(watch.wallet);
+  if (!current?.active || !current.outgoing || isLocalDeletionInProgress()) return;
+  await api('watch-outgoing', watch, current.secret, 'POST', 1100);
+}
+
 export async function incomingPushStatus(wallet: string) {
   const current = await read(wallet);
-  return current?.active ? 'on' : current ? 'pending' : 'off';
+  return current?.active ? current.outgoing ? 'on' : 'incoming-only' : current ? 'pending' : 'off';
 }
 
 export async function startOrRefreshIncomingPush(wallet: WalletMeta, locale: string, explicit: boolean, allowed: Allowed, force = false) {
@@ -105,7 +113,8 @@ export async function startOrRefreshIncomingPush(wallet: WalletMeta, locale: str
     if (!explicit && current?.token === token && current.locale === locale && current.refreshed &&
         Date.now() - current.refreshed < 24 * 60 * 60_000) return true;
     const secret = current?.secret ?? Array.from(await Crypto.getRandomBytesAsync(32), b => b.toString(16).padStart(2, '0')).join('');
-    const input = { wallet: wallet.address, token, locale };
+    const outgoing = explicit || current?.outgoing === true;
+    const input = { wallet: wallet.address, token, locale, ...(outgoing ? { outgoing: true } : {}) };
     if (!current) {
       // Persist the revocation handle before any request may create a subscription.
       await SecureStore.setItemAsync(secureKey(wallet.address), JSON.stringify({ secret, active: false }));
@@ -116,31 +125,39 @@ export async function startOrRefreshIncomingPush(wallet: WalletMeta, locale: str
     const key = local?.privateKey || (local?.mnemonic ? TronWeb.fromMnemonic(local.mnemonic.trim(), "m/44'/195'/0'/0/0").privateKey : null);
     if (!key || TronWeb.address.fromPrivateKey(key) !== wallet.address ||
         typeof challenge?.id !== 'string' || typeof challenge?.message !== 'string' ||
-        !challenge.message.startsWith('4TEEN Wallet incoming notifications\nRegister this device only. No transaction or payment.\n' + wallet.address + '\n' + challenge.id + '\n')) {
+        !challenge.message.startsWith((outgoing ? '4TEEN Wallet incoming and outgoing notifications' : '4TEEN Wallet incoming notifications') +
+          '\nRegister this device only. No transaction or payment.\n' + wallet.address + '\n' + challenge.id + '\n')) {
       throw new Error('Invalid push proof challenge');
     }
-    const binding = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify([wallet.address, token, secret, locale]));
+    const fields = [wallet.address, token, secret, locale];
+    const binding = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,
+      JSON.stringify(outgoing ? [...fields, 'outgoing'] : fields));
     if (challenge.message.split('\n')[4] !== binding || !allowed() || isLocalDeletionInProgress()) return false;
     const tron = new TronWeb({ fullHost: FOURTEEN_API_BASE_URL + '/trongrid' });
     const proof = await tron.trx.signMessageV2(challenge.message, key);
     if (!allowed() || isLocalDeletionInProgress()) return false;
     const result = await api('register', { ...input, challengeId: challenge.id, proof }, secret);
     if (result?.ok !== true) throw new Error('Push registration was not accepted');
-    await SecureStore.setItemAsync(secureKey(wallet.address), JSON.stringify({ secret, token, active: true, locale, refreshed: Date.now() }));
+    await SecureStore.setItemAsync(secureKey(wallet.address), JSON.stringify({ secret, token, active: true, outgoing, locale, refreshed: Date.now() }));
     return true;
   });
 }
 
-export async function syncIncomingPushFeed(wallet: string, translate: (value: string) => string, allowed: Allowed) {
+export async function syncIncomingPushFeed(wallet: string, t: (key: string, params?: Record<string, string>) => string, allowed: Allowed) {
   const current = await read(wallet);
   if (!current?.active || !allowed()) return false;
   let after = (await storage.getItem(cursorKey(wallet))) ?? '0';
   let inserted = false;
   for (let page = 0; page < 4 && allowed(); page++) {
-    const feed = await api('feed', { wallet, after }, current.secret);
-    if (await mergeIncomingPushFeed(feed?.events, after, event => operationCenter.record(wallet, {
-      key: event.key, type: 'success', timestamp: event.timestamp, message: translate(event.amount + ' ' + event.symbol),
-    }, allowed), async sequence => {
+    const feed = await api('feed', { wallet, after, operationResults: true }, current.secret);
+    if (await mergeIncomingPushFeed(feed?.events, after, event => {
+      const type = 'purpose' in event ? event.type : 'success';
+      const message = 'purpose' in event
+        ? t(type === 'success' ? '{{operation}} confirmed on TRON.' : '{{operation}} failed on TRON.',
+          { operation: t(operationLabels[event.purpose]) })
+        : t('Received {{amount}}', { amount: event.amount + ' ' + event.symbol });
+      return operationCenter.record(wallet, { key: event.key, type, timestamp: event.timestamp, message }, allowed);
+    }, async sequence => {
       await storage.setItem(cursorKey(wallet), sequence);
       after = sequence;
     }, allowed)) inserted = true;

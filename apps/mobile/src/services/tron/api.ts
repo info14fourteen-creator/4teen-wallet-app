@@ -3628,6 +3628,7 @@ export async function getWalletHistoryPage(
   walletAddress: string,
   options?: {
     force?: boolean;
+    requireFresh?: boolean;
     limit?: number;
     fingerprint?: string;
   }
@@ -3638,7 +3639,7 @@ export async function getWalletHistoryPage(
 
   const hasBufferedItems = Array.isArray(cursor.bufferedItems) && cursor.bufferedItems.length > 0;
 
-  if (!options?.force && !cursor.txFingerprint && !hasBufferedItems) {
+  if (!options?.force && !options?.requireFresh && !cursor.txFingerprint && !hasBufferedItems) {
     const cached = await readWalletHistoryCache(cacheKey, limit);
     if (cached) {
       return cached;
@@ -3841,12 +3842,17 @@ export async function getWalletHistoryPage(
       hasMore,
     };
 
+    if (options?.requireFresh && encounteredBaseFetchFailure) {
+      throw new Error('Wallet history data is incomplete.');
+    }
+
     if (!cursor.txFingerprint && !hasBufferedItems && !encounteredBaseFetchFailure) {
       await writeWalletHistoryCache(cacheKey, page, limit);
     }
 
     return page;
   } catch (error) {
+    if (options?.requireFresh) throw error;
     console.error('Failed to load wallet history:', walletAddress, error);
     const fallback = await readWalletHistoryCache(cacheKey, limit, { allowStale: true });
     if (fallback) {
@@ -4306,11 +4312,12 @@ export async function getWalletSnapshot(
     if (accountResult.status === 'rejected') {
       if (!isProviderRateLimitError(accountResult.reason as ProviderRequestError)) {
         console.warn(
-          'Failed to load TRX account balance, using 0 TRX fallback:',
+          'Failed to load TRX account balance; retaining the previous portfolio if available:',
           address,
           accountResult.reason
         );
       }
+      throw accountResult.reason;
     }
 
     if (trc20AssetsResult.status === 'rejected') {
@@ -4337,14 +4344,7 @@ export async function getWalletSnapshot(
       console.warn('Failed to load TRX market price, using 0 USD fallback:', address, trxPriceResult.reason);
     }
 
-    const account =
-      accountResult.status === 'fulfilled'
-        ? accountResult.value
-        : {
-            address,
-            balanceSun: 0,
-            balanceTrx: 0,
-          };
+    const account = accountResult.value;
     const trc20Assets = trc20AssetsResult.status === 'fulfilled' ? trc20AssetsResult.value : [];
     const trxPrice =
       trxPriceResult.status === 'fulfilled'

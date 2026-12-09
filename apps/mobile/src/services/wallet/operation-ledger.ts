@@ -14,10 +14,14 @@ const key = (wallet: string, purpose: string) => `operation-fee:v1:${wallet}:${p
 const completedKey = (approval: OperationFeeApproval) => `operation-completed:v1:${approval.wallet}:${approval.purpose}:${approval.operationId}`;
 const supersededKey = (approval: OperationFeeApproval) => `operation-superseded:v1:${approval.wallet}:${approval.purpose}:${approval.operationId}`;
 const writes = new Map<string, Promise<unknown>>();
-const executing = new Set<string>();
-export const isExecutingContract = (wallet: string) => executing.has(wallet);
-export function setExecutingContract(wallet: string, active: boolean) {
-  if (active) executing.add(wallet); else executing.delete(wallet);
+const executing = new Map<string, ContractPurpose | null>();
+export function isExecutingContract(wallet: string, purpose?: ContractPurpose) {
+  if (!executing.has(wallet)) return false;
+  const owner = executing.get(wallet);
+  return !purpose || !owner || owner === purpose;
+}
+export function setExecutingContract(wallet: string, active: boolean, purpose?: ContractPurpose) {
+  if (active) executing.set(wallet, purpose ?? null); else executing.delete(wallet);
 }
 function serialize<T>(wallet: string, purpose: string, action: () => Promise<T>): Promise<T> {
   const id = key(wallet, purpose);

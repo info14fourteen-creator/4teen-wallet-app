@@ -52,7 +52,7 @@ export async function executeContractOperation(input: {
   const approval = input.approval;
   if (!approval || approval.wallet !== input.wallet) throw new Error('Confirm the transaction fee before sending.');
   if (isExecutingContract(input.wallet)) throw new Error('Another operation is still processing.');
-  setExecutingContract(input.wallet, true);
+  setExecutingContract(input.wallet, true, approval.purpose);
   try {
     if (await isSupersededOperation(approval)) throw new Error('This quote was replaced. Reopen the operation.');
     let ledger = await readCompletedOperation(approval) ?? await readOperationLedger(input.wallet, approval.purpose);

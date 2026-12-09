@@ -1,5 +1,5 @@
 const express = require('express');
-const { repo, enabled } = require('../services/incoming-push/runtime');
+const { repo, enabled, outgoingEnabled } = require('../services/incoming-push/runtime');
 const router = express.Router();
 const secret = req => /^Bearer ([a-f0-9]{64})$/.exec(req.get('authorization') || '')?.[1];
 
@@ -19,21 +19,31 @@ function handle(run) {
 }
 router.post('/challenge', handle(async (req, res) => {
   if (!secret(req)) return res.status(401).json({ ok: false });
+  if (req.body?.outgoing === true && !outgoingEnabled()) return res.status(503).json({ ok: false });
   const challenge = await repo.challenge({ ...req.body, secret: secret(req) });
   return res.json(challenge);
 }));
 router.post('/register', handle(async (req, res) => {
   if (!secret(req)) return res.status(401).json({ ok: false });
+  if (req.body?.outgoing === true && !outgoingEnabled()) return res.status(503).json({ ok: false });
   const ok = await repo.register({ ...req.body, secret: secret(req) });
   return res.status(ok ? 200 : 401).json({ ok });
 }));
 router.post('/feed', handle(async (req, res) => {
   const auth = secret(req);
   if (!auth) return res.status(401).json({ ok: false });
-  const events = await repo.feed(req.body?.wallet, auth, req.body?.after);
+  const events = await repo.feed(req.body?.wallet, auth, req.body?.after, req.body?.operationResults === true);
   if (!events) return res.status(401).json({ ok: false });
   await repo.touch(req.body.wallet, auth);
   return res.json({ events });
+}));
+router.post('/watch-outgoing', handle(async (req, res) => {
+  const auth = secret(req);
+  if (!auth) return res.status(401).json({ ok: false });
+  if (!outgoingEnabled()) return res.status(503).json({ ok: false });
+  const { wallet, hash, purpose } = req.body ?? {};
+  const ok = await repo.watchOutgoing(wallet, auth, hash, purpose);
+  return res.status(ok ? 202 : 403).json({ ok });
 }));
 router.delete('/subscription', handle(async (req, res) => {
   const auth = secret(req);

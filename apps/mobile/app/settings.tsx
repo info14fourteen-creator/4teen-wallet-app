@@ -197,7 +197,7 @@ export default function SettingsScreen() {
               onPress={() => router.push('/delete-wallet')}
             />
             {incomingPushClientEnabled
-              ? <SettingsRow label={t('Incoming transfer alerts')} onPress={() => router.push('/incoming-alerts')} />
+              ? <SettingsRow label={t('Wallet alerts')} onPress={() => router.push('/incoming-alerts')} />
               : null}
           </View>
     </ProductScreen>

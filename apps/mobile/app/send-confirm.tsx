@@ -235,7 +235,7 @@ export default function SendConfirmScreen() {
             setConfirmedRecovery(true);
           }
           clearWalletRuntimeCaches(wallet.address);
-          triggerWalletDataRefresh();
+          triggerWalletDataRefresh(wallet.address);
           pendingDebits.settleReceipt(wallet.address, 'send_transfer', outcome.txId, 'confirmed');
           preserveNoticeOnExitRef.current = true;
           confirmedNotice(outcome.txId, wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', true);
@@ -637,7 +637,7 @@ export default function SendConfirmScreen() {
         console.warn('[4TEEN] Confirmed transfer history refresh pending', cacheError);
       }
       clearWalletRuntimeCaches(estimate.wallet.address);
-      triggerWalletDataRefresh();
+      triggerWalletDataRefresh(estimate.wallet.address);
       try {
         // A direct TRX transfer never uses the separate token rental journal.
         if (!estimate.token.isNative) await completeEnergyRental('send_transfer', estimate.wallet.address, result.txId);
@@ -904,7 +904,7 @@ export default function SendConfirmScreen() {
         approvedFeeRef.current = null;
         operationFee.approved.current = null;
         clearWalletRuntimeCaches(estimate.wallet.address);
-        triggerWalletDataRefresh();
+        triggerWalletDataRefresh(estimate.wallet.address);
       } else {
         setCloseBlocked(true);
       }

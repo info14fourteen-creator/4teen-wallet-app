@@ -642,13 +642,11 @@ async function permitMessage(tronWeb: TronWeb, owner: string, source: string, am
   return preparePermit(source, amountRaw, ROUTER, BigInt('0x' + hex.slice(128)), deadline);
 }
 
-function estimateStage(result: Awaited<ReturnType<typeof simulateSwapCall>>, estimatedBandwidth: number, options: {
+function estimateStage(estimatedEnergy: number, estimatedBandwidth: number, options: {
   owner: string; energy: number; bandwidth: number;
   pricing: { energySun: number; bandwidthSun: number };
-  provisionalEnergy?: number;
 }): ContractCallResourceEstimate {
-  const estimatedEnergy = simulationSucceeded(result) ? readSimulatedEnergy(result) : options.provisionalEnergy;
-  if (!estimatedEnergy || !Number.isSafeInteger(estimatedEnergy) || estimatedEnergy <= 0) throw new Error('Unable to simulate swap.');
+  if (!Number.isSafeInteger(estimatedEnergy) || estimatedEnergy <= 0) throw new Error('Unable to simulate swap.');
   return {
     available: { address: options.owner, energyLimit: options.energy, energyUsed: 0,
       bandwidthLimit: options.bandwidth, bandwidthUsed: 0 },
@@ -672,9 +670,9 @@ export class SwapFundingError extends Error {
   }
 }
 
-// An authorized call can be simulated after Permit2 is signed. Hold just its
-// observed resource count for the next review, never the signature or calldata.
-const swapEnergyMeasurements = new Map<string, { units: number; expiresAt: number }>();
+// Only a permit-bearing call needs a previous authorized simulation to fill
+// the gap in review. Keep just its Energy for one review window, not the permit.
+const permitEnergyMeasurements = new Map<string, { units: number; expiresAt: number }>();
 const swapMeasureKey = (wallet: string, amount: string, slippage: bigint, route: SunioRoute) =>
   JSON.stringify([wallet, amount, String(slippage), route.id]);
 
@@ -776,7 +774,7 @@ export async function buildSwapReview(input: {
     const [simulated, bandwidth] = await Promise.all([
       simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, call, sizingFeeLimit),
     ]);
-    return estimateStage(simulated, bandwidth, stageOptions);
+    return estimateStage(readSimulatedEnergy(simulated), bandwidth, stageOptions);
   })();
   if ((paidRental?.stages.approval || confirmedApproval) && approval) {
     throw new Error(translateNow('Previous operation requires reconciliation.'));
@@ -787,13 +785,20 @@ export async function buildSwapReview(input: {
   const previewPermit = permit ? { ...permit.message, signature: ('0x' + '11'.repeat(64) + '1b') as `0x${string}` } : undefined;
   const rentalPrices = new Map<string, ReturnType<typeof priceSwapRental>>();
   const priced = [];
-  for (const [key, entry] of swapEnergyMeasurements) {
-    if (entry.expiresAt <= Date.now()) swapEnergyMeasurements.delete(key);
+  for (const [key, entry] of permitEnergyMeasurements) {
+    if (entry.expiresAt <= Date.now()) permitEnergyMeasurements.delete(key);
   }
+  const getPermitEnergy = (route: SunioRoute) => {
+    // A fresh token approval changes what must execute before the swap can
+    // be simulated again. Don't size an upfront rental from the old sample.
+    if (!previewPermit || approval) return undefined;
+    const measured = permitEnergyMeasurements.get(swapMeasureKey(owner, amountRaw, slippage, route));
+    return measured && measured.expiresAt > Date.now() ? measured.units : undefined;
+  };
   // Bound parallel preview traffic to avoid flooding the chain proxy and rental service.
   // If the last authorized simulation changed this review, stick to routes
   // with a measured cost rather than swapping in another provisional estimate.
-  const measuredRoutes = routes.filter(route => swapEnergyMeasurements.has(swapMeasureKey(owner, amountRaw, slippage, route)));
+  const measuredRoutes = routes.filter(route => getPermitEnergy(route) !== undefined);
   const reviewedRoutes = measuredRoutes.length ? measuredRoutes : routes;
   let missingFirstUseRental = false;
   for (let i = 0; i < reviewedRoutes.length; i += 3) {
@@ -809,17 +814,16 @@ export async function buildSwapReview(input: {
       ]);
       const failed = !simulationSucceeded(simulated);
       if (failed && (!permit || !missingPermitAllowance(simulated))) throw new Error('Unable to simulate swap.');
-      // A first-use Permit2 signature cannot be simulated accurately before approval.
-      const provisional = failed || Boolean(previewPermit);
-      const swap = estimateStage(simulated, bandwidth, { ...stageOptions,
-        provisionalEnergy: tokenIn ? Math.max(Number(simulated.energy_used ?? 0),
-          (route.poolVersion.includes('v4') ? 270_000 : 115_000) + 45_000 * (route.path.length - 2)) : undefined });
-      if (previewPermit) swap.estimatedEnergy += 32_000;
-      const measured = swapEnergyMeasurements.get(swapMeasureKey(owner, amountRaw, slippage, route));
-      if (measured && measured.expiresAt > Date.now()) {
-        swap.estimatedEnergy = Math.max(measured.units, swap.estimatedEnergy);
-        swap.recommendedFeeLimitSun = swap.estimatedEnergy * pricing.energySun;
-      }
+      const energyWithoutPermit = failed ? Math.max(Number(simulated.energy_used ?? 0),
+        (route.poolVersion.includes('v4') ? 270_000 : 115_000) + 45_000 * (route.path.length - 2))
+        : readSimulatedEnergy(simulated);
+      const measured = getPermitEnergy(route);
+      const provisional = Boolean(previewPermit) && measured === undefined;
+      // The full authorized measurement already includes Permit2. Without one
+      // a permit-bearing preview is still provisional; derive every fee from
+      // the same estimate used to size the rental.
+      const estimatedEnergy = measured ?? (energyWithoutPermit + (previewPermit ? 32_000 : 0));
+      const swap = estimateStage(estimatedEnergy, bandwidth, stageOptions);
       const stages = approval ? [approval, swap] : [swap];
       const bare = resourceDeficits(stages, available);
       const burnSun = bare.energy * pricing.energySun + bare.burnBandwidth * pricing.bandwidthSun;
@@ -1077,9 +1081,11 @@ export async function executeSwap(input: {
     };
   } catch (error) {
     if (error instanceof SwapEnergyRequoteError) {
-      swapEnergyMeasurements.set(swapMeasureKey(owner, amountInRaw, slippage, input.route), {
-        units: error.energyUsed, expiresAt: Date.now() + DEFAULT_DEADLINE_SECONDS * 1000,
-      });
+      if (input.usesPermit && Number.isSafeInteger(error.energyUsed) && error.energyUsed > 0) {
+        permitEnergyMeasurements.set(swapMeasureKey(owner, amountInRaw, slippage, input.route), {
+          units: error.energyUsed, expiresAt: Date.now() + REVIEW_TTL_MS,
+        });
+      }
       throw error;
     }
     if (error instanceof ConfirmationPendingError || error instanceof TransactionFailedError || error instanceof RentalDeliveryPendingError ||

@@ -182,6 +182,25 @@ const pushCopy = {
   ko: ['입금 알림', '앱이 닫혀 있어도 입금 알림을 받을 수 있습니다.', '알림 켜기', '알림 끄기', '알림 설정을 업데이트하지 못했습니다.', '이 지갑에서는 입금 알림을 사용할 수 없습니다.', '입금 알림을 끄지 못했습니다. 연결을 확인하고 다시 시도해 주세요.'],
 } satisfies Record<AppLanguageCode, [string, string, string, string, string, string, string]>;
 
+const walletAlertsCopy = {
+  en: ['Wallet alerts', 'Get alerts for incoming transfers and confirmed or failed operations, even when the app is closed.'],
+  ru: ['Уведомления кошелька', 'Получайте уведомления о поступлениях и результатах операций, даже когда приложение закрыто.'],
+  uz: ['Hamyon bildirishnomalari', 'Ilova yopiq bo‘lsa ham kirimlar va amallar natijasi haqida bildirishnoma oling.'],
+  tr: ['Cüzdan bildirimleri', 'Uygulama kapalıyken de gelen transferler ve işlem sonuçları hakkında bildirim alın.'],
+  de: ['Wallet-Benachrichtigungen', 'Erhalte auch bei geschlossener App Meldungen über Eingänge und den Ausgang von Vorgängen.'],
+  fr: ['Alertes du portefeuille', 'Recevez des alertes pour les transferts entrants et les résultats des opérations, même si l’application est fermée.'],
+  es: ['Alertas de la cartera', 'Recibe alertas de transferencias entrantes y resultados de operaciones, incluso con la app cerrada.'],
+  it: ['Avvisi del portafoglio', 'Ricevi avvisi sui trasferimenti in entrata e sull’esito delle operazioni, anche ad app chiusa.'],
+  pt: ['Alertas da carteira', 'Receba alertas sobre transferências recebidas e resultados de operações, mesmo com o app fechado.'],
+  nl: ['Walletmeldingen', 'Ontvang meldingen over inkomende transfers en transactieresultaten, ook als de app gesloten is.'],
+  pl: ['Alerty portfela', 'Otrzymuj alerty o przychodzących przelewach i wynikach operacji nawet po zamknięciu aplikacji.'],
+  ar: ['تنبيهات المحفظة', 'تلقَّ تنبيهات بالتحويلات الواردة ونتائج العمليات حتى عند إغلاق التطبيق.'],
+  hi: ['वॉलेट सूचनाएँ', 'ऐप बंद होने पर भी आने वाले ट्रांसफ़र और कार्रवाइयों के नतीजों की सूचना पाएँ।'],
+  ja: ['ウォレット通知', 'アプリを閉じていても、入金や操作結果の通知を受け取れます。'],
+  'zh-CN': ['钱包通知', '即使应用已关闭，也能收到转账到账和操作结果的通知。'],
+  ko: ['지갑 알림', '앱이 닫혀 있어도 입금 및 작업 결과 알림을 받을 수 있습니다.'],
+} satisfies Record<AppLanguageCode, [string, string]>;
+
 for (const language of Object.keys(walletStatusCopy) as AppLanguageCode[]) {
   const [pending, center, empty] = walletStatusCopy[language];
   const [alerts, help, enable, disable, failure, unavailable, revokeFailure] = pushCopy[language];
@@ -191,6 +210,8 @@ for (const language of Object.keys(walletStatusCopy) as AppLanguageCode[]) {
     'No operation notifications yet.': empty,
     'Received {{amount}}': incomingCopy[language],
     'Incoming transfer alerts': alerts,
+    'Wallet alerts': walletAlertsCopy[language][0],
+    'Get alerts for incoming transfers and confirmed or failed operations, even when the app is closed.': walletAlertsCopy[language][1],
     'Get an alert when a transfer arrives, even when the app is closed.': help,
     'Turn on alerts': enable,
     'Turn off alerts': disable,

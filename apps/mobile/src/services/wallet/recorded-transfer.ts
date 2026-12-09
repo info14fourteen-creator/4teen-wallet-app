@@ -1,9 +1,27 @@
 import AsyncStorage from '../../privacy/async-storage';
 import { receiptOutcome, type TransactionReceipt } from './confirmation-poll';
+import type { EnergyResalePurpose } from '../energy-resale';
 
 const inflight = new Map<string, { identity: string; promise: Promise<unknown> }>();
 const journalWrites = new Map<string, Promise<unknown>>();
 export const isRecordedTransferActive = (key: string) => inflight.has(key);
+type OutgoingPushWatch = { wallet: string; hash: string; purpose: EnergyResalePurpose };
+let registerOutgoing: ((watch: OutgoingPushWatch) => Promise<void>) | undefined;
+export function setOutgoingPushRegistration(register: typeof registerOutgoing) {
+  registerOutgoing = register;
+  return () => { if (registerOutgoing === register) registerOutgoing = undefined; };
+}
+
+function outgoingWatch(key: string, hash: string): OutgoingPushWatch | null {
+  const [category, wallet, purpose, stage, ...rest] = key.split(':');
+  if (!wallet || rest.length) return null;
+  if (category === 'send' && purpose === undefined) return { wallet, hash, purpose: 'send_transfer' };
+  if (category === 'operation' && purpose === 'swap' && stage === 'swap') return { wallet, hash, purpose };
+  if (category === 'operation' && stage === 'execute' && (purpose === 'send_transfer' || purpose === 'direct_buy' ||
+      purpose === 'ambassador_registration' || purpose === 'ambassador_withdraw' || purpose === 'liquidity_execute'))
+    return { wallet, hash, purpose };
+  return null;
+}
 
 function writeJournal<T>(key: string, work: () => Promise<T>) {
   const next = (journalWrites.get(key) ?? Promise.resolve()).catch(() => {}).then(work);
@@ -163,6 +181,9 @@ export function runRecordedTransfer<T>(input: {
           JSON.stringify({ version: 1, identity: input.identity, txId: hash, signedTransaction: transaction, context: input.context })));
         txId = hash;
         signedTransaction = transaction;
+        const watch = outgoingWatch(input.key, hash.toLowerCase());
+        const enqueue = registerOutgoing;
+        if (watch && enqueue) void Promise.resolve().then(() => enqueue(watch)).catch(() => {});
       });
     }
     if (!txId) throw new Error('Transaction hash was not recorded');
