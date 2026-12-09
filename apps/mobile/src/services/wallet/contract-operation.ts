@@ -28,8 +28,9 @@ const RESOURCE_VISIBILITY_DELAY_MS = 1200;
 export type PaidSendResume = { operationId: string; orderId: string; paymentTxId: string };
 
 export class SwapEnergyRequoteError extends Error {
-  constructor(readonly energyUsed: number) {
-    super('Swap resources changed. Review the updated fee. No rental payment was sent.');
+  constructor(readonly energyUsed: number, readonly keepPaidRental = false) {
+    super(keepPaidRental ? 'The previous swap has a paid rental. Resume it without paying again, or close it if it was not sent.'
+      : 'Swap resources changed. Review the updated fee. No rental payment was sent.');
     this.name = 'SwapEnergyRequoteError';
   }
 }
@@ -235,6 +236,9 @@ export async function executeContractOperation(input: {
         const prepareExecution = async (revision: number) => {
           const feeLimit = contractFeeLimit(saved.rentalReservedSun);
           if (feeLimit < energy * pricing.energySun) {
+            if (plan.purpose === 'swap' && stage === 'swap') {
+              throw new SwapEnergyRequoteError(energy, Boolean(saved.rentalReservedSun));
+            }
             throw new Error('Remaining transaction budget is insufficient. Reconciliation required.');
           }
           const { transaction, bytes: expectedBandwidth } = await buildExecution(feeLimit);

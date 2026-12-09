@@ -389,6 +389,44 @@ test('history exposes each unfinished Buy, Ambassador registration, withdrawal a
   ]));
 });
 
+test('history stops asking for attention when the exact final hash is confirmed for any operation', async () => {
+  const purposes = ['send_transfer', 'swap', 'direct_buy', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute'];
+  for (const purpose of purposes) {
+    const h = harness();
+    const outgoing = 'b'.repeat(64);
+    const approvalHash = 'a'.repeat(64);
+    const stage = purpose === 'swap' ? 'swap' : 'execute';
+    const identity = purpose === 'send_transfer'
+      ? JSON.stringify(['send', 'token', 'receiver', '1000000'])
+      : purpose === 'swap' ? JSON.stringify(['swap', 'wallet', 'token', '1', '3', { toTokenId: 'trx' }]) : purpose;
+    const approval = { ...h.ledger.approval, purpose, quote: { orderId: 'original-lease' } };
+    await h.api.writeOperationLedger({ ...h.ledger, approval, identity, rentalReservedSun: 1 });
+    const journalKey = `recorded-transfer:v1:operation:wallet:${purpose}:${stage}`;
+    h.values.set(journalKey, JSON.stringify({ txId: outgoing }));
+    const findPending = async () => {
+      const data = await h.api.readPendingWalletOperations('wallet');
+      return purpose === 'swap' ? data.swap : purpose === 'send_transfer' ? data.send :
+        data.contracts.find(row => row.purpose === purpose) ?? null;
+    };
+    h.values.set(`seen-final-receipt:v1:wallet:${approvalHash}`, 'confirmed');
+    h.values.set(`seen-final-receipt:v1:other-wallet:${outgoing}`, 'confirmed');
+    assert.equal((await findPending()).txId, outgoing, purpose);
+    h.values.set(`seen-final-receipt:v1:wallet:${outgoing}`, 'confirmed');
+    assert.equal(await findPending(), null, purpose);
+    assert.ok(h.values.has(journalKey), 'history read must not delete the duplicate-send guard');
+  }
+});
+
+test('native SEND disappears from attention for the same confirmed hash, not merely on broadcast', async () => {
+  const h = harness();
+  const txId = 'B'.repeat(64);
+  h.values.set('recorded-transfer:v1:send:wallet', JSON.stringify({ txId,
+    identity: JSON.stringify(['wallet', 'trx', 'receiver', '3']) }));
+  assert.equal((await h.api.readPendingWalletOperations('wallet')).send.txId, txId);
+  h.values.set(`seen-final-receipt:v1:wallet:${txId.toLowerCase()}`, 'confirmed');
+  assert.equal((await h.api.readPendingWalletOperations('wallet')).send, null);
+});
+
 test('a failed final Swap leaves pending history only after a matching solid receipt', async () => {
   const h = harness();
   const approval = { ...h.ledger.approval, purpose: 'swap', quote: { orderId: 'old-order' } };

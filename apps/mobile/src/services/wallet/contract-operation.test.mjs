@@ -410,6 +410,41 @@ test('a full Permit2 simulation above the quoted Swap Energy returns the measure
   assert.equal(await s.ledger.readOperationLedger('wallet', 'swap'), null);
 });
 
+test('a no-rental swap above the reviewed Energy ceiling requests a new review before signing', async () => {
+  const s = scenario();
+  const approval = { ...s.input.approval, purpose: 'swap', quote: null, maxFeeSun: 6000 };
+  s.state.energy = 3000;
+  s.state.ownEnergy = 3000;
+  await assert.rejects(s.executeContractOperation({ ...s.input, approval, stage: 'swap' }), error => {
+    assert.equal(error.name, 'SwapEnergyRequoteError');
+    assert.equal(error.energyUsed, 3000);
+    assert.equal(error.keepPaidRental, false);
+    return true;
+  });
+  assert.deepEqual([s.state.buys, s.state.signs, s.state.sends], [0, 0, 0]);
+  assert.equal(await s.ledger.readOperationLedger('wallet', 'swap'), null);
+});
+
+test('after paid delivery an increased Swap Energy ceiling preserves the lease for review without a second charge', async () => {
+  const s = scenario();
+  const quote = { ...s.input.approval.quote, purpose: 'swap', energyQuantity: 1000 };
+  const approval = { ...s.input.approval, purpose: 'swap', quote, maxFeeSun: 7000 };
+  let reads = 0;
+  await assert.rejects(s.executeContractOperation({ ...s.input, approval, stage: 'swap',
+    refreshSwapParameters: async () => {
+      if (++reads === 2) s.state.energy = 3000;
+      return [];
+    },
+  }), error => {
+    assert.equal(error.name, 'SwapEnergyRequoteError');
+    assert.equal(error.energyUsed, 3000);
+    assert.equal(error.keepPaidRental, true);
+    return true;
+  });
+  assert.deepEqual([s.state.buys, s.state.signs, s.state.sends], [1, 0, 0]);
+  assert.equal((await s.ledger.readOperationLedger('wallet', 'swap')).approval.quote.orderId, quote.orderId);
+});
+
 test('Swap does not pay for a rental that is too small even when the fee ceiling would fit', async () => {
   const s = scenario();
   const quote = { ...s.input.approval.quote, purpose: 'swap', energyQuantity: 147000 };

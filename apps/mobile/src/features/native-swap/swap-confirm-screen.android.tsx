@@ -336,7 +336,7 @@ export default function SwapConfirmScreen() {
       await load();
       return;
     }
-    let needsRequote = false;
+    let requoteMessage: string | undefined;
     let clearProgress: (() => void) | undefined;
     const wallet = review.wallet.address;
     const { tokenId, symbol } = review.inputToken;
@@ -368,9 +368,11 @@ export default function SwapConfirmScreen() {
         await finishSwap(wallet, result.txid, isBackground);
       } catch (error) {
         if (error instanceof SwapEnergyRequoteError) {
+          // The principal was not sent. A paid rental remains in the durable
+          // journal and load() can only reuse that same order.
           debit?.notSubmitted();
-          if (focusedRef.current && !isBackground()) needsRequote = true;
-          else notice.showNeutralNotice(t('Swap resources changed. Review the updated fee. No rental payment was sent.'), 4500);
+          if (focusedRef.current && !isBackground()) requoteMessage = t(error.message);
+          else notice.showNeutralNotice(t(error.message), 4500);
           return;
         }
         if (error instanceof ConfirmationPendingError) {
@@ -437,8 +439,8 @@ export default function SwapConfirmScreen() {
     }
     // Rebuild only after the active submission lock is released. The new
     // review never retries the send or the rental payment.
-    if (needsRequote && focusedRef.current) {
-      notice.showNeutralNotice(t('Swap resources changed. Review the updated fee. No rental payment was sent.'), 4500);
+    if (requoteMessage && focusedRef.current) {
+      notice.showNeutralNotice(requoteMessage, 4500);
       await load();
     }
   }, [finishSwap, leaveToWallet, load, notice, review, swapProgressMessage, t]);

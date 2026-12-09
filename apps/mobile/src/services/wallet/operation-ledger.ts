@@ -72,6 +72,20 @@ export function writeOperationLedger(value: OperationLedger) {
 
 const extraHistoryPurposes = ['direct_buy', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute'] as const;
 
+async function isConfirmedForHistory(wallet: string, txId: string | undefined, ledger?: OperationLedger | null) {
+  if (!txId || !/^[a-f0-9]{64}$/i.test(txId)) return false;
+  // The monitor writes this only after matching a solid receipt to the final
+  // transaction. Keep the original journal intact as the duplicate-send guard.
+  const normalized = txId.toLowerCase();
+  const seen = await storage.getItem(`seen-final-receipt:v1:${wallet}:${normalized}`) ??
+    (txId !== normalized ? await storage.getItem(`seen-final-receipt:v1:${wallet}:${txId}`) : null);
+  if (seen === 'confirmed') return true;
+  if (!ledger) return false;
+  const completed = await readCompletedOperation(ledger.approval);
+  const stage = ledger.approval.purpose === 'swap' ? 'swap' : 'execute';
+  return completed?.stages[stage]?.txId.toLowerCase() === normalized;
+}
+
 export async function readPendingWalletOperations(wallet: string) {
   const [ledger, send, finalSwap, sendLedger, sendStage, swapApproval] = await Promise.all([
     readOperationLedger(wallet, 'swap'), getRecordedTransfer(`send:${wallet}`),
@@ -96,6 +110,11 @@ export async function readPendingWalletOperations(wallet: string) {
   }
   const contractSendId = sendLedger?.stages.execute?.txId ?? sendStage?.txId;
   const contractSend = !send && sendLedger && contractSendId ? readSavedTransferIntent(sendLedger.identity) : null;
+  const [swapConfirmed, sendConfirmed] = await Promise.all([
+    isConfirmedForHistory(wallet, txId, ledger),
+    !send || !contractSendId || send.txId.toLowerCase() === contractSendId.toLowerCase()
+      ? isConfirmedForHistory(wallet, send?.txId ?? contractSendId, sendLedger) : false,
+  ]);
   const sendQuote = sendLedger?.approval.quote;
   const rentOrder = sendQuote?.orderId;
   const unsent = !send && !contractSendId && sendLedger?.approval.operationId && sendLedger.rentalReservedSun > 0 && rentOrder
@@ -107,21 +126,21 @@ export async function readPendingWalletOperations(wallet: string) {
     try {
       const [pending, record] = await Promise.all([readOperationLedger(wallet, purpose),
         getRecordedTransfer(`operation:${wallet}:${purpose}:execute`)]);
-      if (pending && await readCompletedOperation(pending.approval)) return null;
       const txId = pending?.stages.execute?.txId ?? record?.txId;
+      if (await isConfirmedForHistory(wallet, txId, pending)) return null;
       const orderId = pending?.approval.quote?.orderId;
       return txId || (pending && pending.rentalReservedSun > 0 && orderId)
         ? { purpose, operationId: pending?.approval.operationId, orderId, txId } : null;
     } catch { return null; }
   }))).filter(item => item !== null);
   return {
-    swap: txId || approvalOnly || (orderId && ledger && ledger.rentalReservedSun > 0)
+    swap: !swapConfirmed && (txId || approvalOnly || (orderId && ledger && ledger.rentalReservedSun > 0))
       ? { orderId: approvalOnly ? undefined : orderId, txId, approvalOnly,
         operationId: ledger?.approval.operationId,
         approvalTxId: ledger?.stages.approval?.txId ?? swapApproval?.txId,
         approvalConfirmed: Boolean(ledger?.stages.approval),
         intent: swapIntent?.wallet === wallet ? swapIntent : null } : null,
-    send: send && sendIntent ? { ...sendIntent, txId: send.txId }
+    send: sendConfirmed ? null : send && sendIntent ? { ...sendIntent, txId: send.txId }
       : contractSend && contractSendId ? { ...contractSend, amount: '', txId: contractSendId } : null,
     paidSend,
     contracts,

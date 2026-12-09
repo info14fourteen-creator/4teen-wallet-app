@@ -1600,7 +1600,7 @@ export default function HomeScreen() {
       refresh();
       const timer = setInterval(refresh, 6000);
       return () => { alive = false; clearInterval(timer); };
-    }, [activeWallet?.address, contentMode])
+    }, [activeWallet?.address, contentMode, walletDataRefreshKey])
   );
 
   useFocusEffect(

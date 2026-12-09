@@ -791,8 +791,7 @@ export async function buildSwapReview(input: {
   // Bound parallel preview traffic to avoid flooding the chain proxy and rental service.
   // If the last authorized simulation changed this review, stick to routes
   // with a measured cost rather than swapping in another provisional estimate.
-  const measuredRoutes = !paidRental && previewPermit ? routes.filter(route =>
-    swapEnergyMeasurements.has(swapMeasureKey(owner, amountRaw, slippage, route))) : [];
+  const measuredRoutes = routes.filter(route => swapEnergyMeasurements.has(swapMeasureKey(owner, amountRaw, slippage, route)));
   const reviewedRoutes = measuredRoutes.length ? measuredRoutes : routes;
   let missingFirstUseRental = false;
   for (let i = 0; i < reviewedRoutes.length; i += 3) {
@@ -815,7 +814,7 @@ export async function buildSwapReview(input: {
           (route.poolVersion.includes('v4') ? 270_000 : 115_000) + 45_000 * (route.path.length - 2)) : undefined });
       if (previewPermit) swap.estimatedEnergy += 32_000;
       const measured = swapEnergyMeasurements.get(swapMeasureKey(owner, amountRaw, slippage, route));
-      if (previewPermit && measured && measured.expiresAt > Date.now()) {
+      if (measured && measured.expiresAt > Date.now()) {
         swap.estimatedEnergy = Math.max(measured.units, swap.estimatedEnergy);
         swap.recommendedFeeLimitSun = swap.estimatedEnergy * pricing.energySun;
       }
