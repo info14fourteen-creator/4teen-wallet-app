@@ -2632,10 +2632,13 @@ export default function HomeScreen() {
                               </Text>
                             </>
                           )}
+                          {isActive && wallet.id === activeWallet?.id ? (
+                            <WalletNotificationBell expanded={notificationPanel.expanded} unread={notificationPanel.unread}
+                              animate={notificationPanel.animate} onPress={notificationPanel.toggle} />
+                          ) : null}
                         </View>
-                        {isActive && wallet.id === activeWallet?.id ? (
-                          <WalletNotificationBell expanded={notificationPanel.expanded} unread={notificationPanel.unread}
-                            animate={notificationPanel.animate} onPress={notificationPanel.toggle} />
+                        {isActive && wallet.id === activeWallet?.id && notificationPanel.expanded ? (
+                          <WalletNotificationPanel items={notificationPanel.items} />
                         ) : null}
                       </View>
                     </View>
@@ -2643,7 +2646,6 @@ export default function HomeScreen() {
                 })}
               </ScrollView>
 
-              {notificationPanel.expanded ? <WalletNotificationPanel items={notificationPanel.items} /> : null}
               {walletCards.length > 1 ? (
                 <View style={styles.walletDots}>
                   {walletCards.map((item, index) => (
@@ -3448,7 +3450,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-start',
     paddingTop: 10,
     minWidth: 0,
-    paddingRight: 42,
+    paddingRight: 38,
   },
 
   resourcesBlock: {

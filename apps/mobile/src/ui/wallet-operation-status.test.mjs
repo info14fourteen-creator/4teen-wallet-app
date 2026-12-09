@@ -27,7 +27,7 @@ test('wallet status shows separate pending principal for the selected wallet onl
     '../theme/tokens': { colors: {}, radius: {} },
     '../notice/operation-center': { operationCenter: {} },
     '../services/wallet/pending-debit': { pendingDebits },
-    './lottie-icon': { default: () => null },
+    './lottie-icon': { default: ({ size }) => React.createElement('span', { 'data-lottie-size': size }) },
     '../../assets/icons/ui/wallet_notification_bell.json': {},
   };
   const exports = {};
@@ -48,4 +48,5 @@ test('wallet status shows separate pending principal for the selected wallet onl
   assert.match(button, /aria-label="Operation notifications"/);
   assert.match(button, /aria-expanded="false"/);
   assert.match(button, /aria-valuetext="2"/);
+  assert.match(button, /data-lottie-size="18"/);
 });

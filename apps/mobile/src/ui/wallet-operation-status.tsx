@@ -88,9 +88,9 @@ export function WalletNotificationBell({ expanded, unread, animate, onPress }: {
   return (
     <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('Operation notifications')}
       accessibilityState={{ expanded }} accessibilityValue={unread ? { text: String(unread) } : undefined}
-      onPress={onPress} style={[styles.bell, expanded && styles.bellExpanded]} activeOpacity={0.8}>
+      onPress={onPress} style={styles.bell} activeOpacity={0.85}>
       <View accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none">
-        <LottieIcon key={ringing ? 'ringing' : 'idle'} source={bell} size={32} loop={ringing} progress={ringing ? undefined : 0} />
+        <LottieIcon key={ringing ? 'ringing' : 'idle'} source={bell} size={18} loop={ringing} progress={ringing ? undefined : 0} />
         {unread > 0 ? <View style={styles.unreadDot} /> : null}
       </View>
     </TouchableOpacity>
@@ -118,12 +118,10 @@ export function WalletNotificationPanel({ items }: { items: OperationCenterItem[
 const styles = StyleSheet.create({
   pending: { gap: 4, borderRadius: radius.sm, backgroundColor: colors.surface, padding: 12 },
   pendingText: { color: colors.lightCool, fontSize: 14, fontWeight: '600' },
-  bell: { position: 'absolute', right: 10, bottom: 10, alignItems: 'center', justifyContent: 'center',
-    width: 44, height: 44, borderRadius: radius.sm, borderWidth: 1, borderColor: 'transparent' },
-  bellExpanded: { borderColor: colors.lineStrong, backgroundColor: colors.surface },
-  unreadDot: { position: 'absolute', right: 3, top: 4, width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent },
-  results: { marginTop: 8, borderRadius: radius.sm, backgroundColor: colors.surface, borderWidth: 1,
-    borderColor: colors.lineStrong, paddingHorizontal: 14, paddingVertical: 12 },
+  bell: { position: 'absolute', right: -6, bottom: -6, alignItems: 'center', justifyContent: 'center',
+    width: 44, height: 44 },
+  unreadDot: { position: 'absolute', right: -1, top: -1, width: 4, height: 4, borderRadius: 2, backgroundColor: colors.accent },
+  results: { marginTop: 8, borderTopColor: colors.lineStrong, borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 12 },
   title: { color: colors.lightCool, fontSize: 14, fontFamily: 'Sora_600SemiBold' },
   loading: { alignSelf: 'flex-start', marginTop: 8 },
   result: { paddingVertical: 8, borderBottomColor: colors.lineSoft, borderBottomWidth: StyleSheet.hairlineWidth },
