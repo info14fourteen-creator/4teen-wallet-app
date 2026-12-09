@@ -308,6 +308,30 @@ test('a previously completed rental is terminal when its delivered resources exp
   assert.equal(h.state.broadcasts, 1);
 });
 
+test('explicit cancellation releases a paused paid Swap while preserving its payment and rejecting a foreign hash', async () => {
+  const h = harness();
+  const swapQuote = { ...quote, purpose: 'swap' };
+  const client = h.restart();
+  await client.rentEnergyForPurpose({ ...h.input, purpose: 'swap', quote: swapQuote });
+  const approval = { wallet: 'wallet', purpose: 'swap', operationId: 'swap-20', quote: swapQuote };
+  await client.writeOperationLedger({ identity: 'swap-20', approval, rentalReservedSun: 2000000, stages: {} });
+  h.state.ready = false;
+  h.state.paused = true;
+  h.state.foreignPayment = true;
+  await assert.rejects(client.verifySwapRentalCanBeClosed(swapQuote, { explicitCancel: true }));
+  h.state.foreignPayment = false;
+  await assert.rejects(client.verifyDeliveredRental(swapQuote), error => error.status === 'paused');
+  await client.verifySwapRentalCanBeClosed(swapQuote, { explicitCancel: true });
+  assert.equal(await client.archiveUnsentSwap('wallet', 'swap-20', 'order-1',
+    () => client.detachDeliveredSwapRental('wallet', 'order-1')), true);
+  assert.equal((await client.readPendingWalletOperations('wallet')).swap, null);
+  assert.equal(await client.getPendingEnergyRentalQuote('swap', 'wallet'), null);
+  assert.equal(await client.isSupersededOperation(approval), true);
+  assert.equal((await client.readRecordedRental(swapQuote))?.txId, 'a'.repeat(64));
+  assert.equal(h.state.broadcasts, 1);
+  assert.equal(h.state.finalBroadcasts, 0);
+});
+
 test('history can cancel an expired BUY rental without resending its payment or the purchase', async () => {
   const h = harness();
   const client = h.restart();

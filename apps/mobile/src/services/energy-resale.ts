@@ -163,14 +163,17 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote, options?: 
   return saved.txId;
 }
 
-// Terminal expiry allows a local close only. It never authorizes sending or a
-// replacement payment. The caller also checks that no final swap was signed.
-export async function verifySwapRentalCanBeClosed(quote: EnergyResaleQuote) {
-  if (quote.purpose !== 'swap') throw new Error('Stored rental requires reconciliation');
+// Closing only releases the local execution slot. Keep the payment journal
+// and never treat a provider pause as a successful delivery or refund.
+export async function verifySwapRentalCanBeClosed(quote: EnergyResaleQuote, options?: { explicitCancel?: boolean }) {
+  if (quote.purpose !== 'swap' || !quote.orderId || !quote.wallet) throw new Error('Stored rental requires reconciliation');
   try {
     await verifyDeliveredRental(quote);
   } catch (error) {
-    if (!(error instanceof RentalDeliveryFailedError) || error.status !== 'expired') throw error;
+    if (!(error instanceof RentalDeliveryFailedError)) throw error;
+    if (error.status === 'expired') return;
+    if (!options?.explicitCancel || error.status !== 'paused') throw error;
+    await prepareSettledTransferRentalDetach(quote.wallet, quote.orderId, quote, 'explicit-paused-close', 'swap');
   }
 }
 

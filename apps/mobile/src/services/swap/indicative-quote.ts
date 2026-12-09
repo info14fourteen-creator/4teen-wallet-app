@@ -1,8 +1,8 @@
-export async function firstUsableRoutes<T>(sources: (() => Promise<T[]>)[]): Promise<T[]> {
+export async function firstUsableRoutes<T, U>(sources: (() => Promise<T[]>)[], validate: (routes: T[]) => U[]): Promise<U[]> {
   let empty = false;
   try {
     return await Promise.any(sources.map(async load => {
-      const routes = await load();
+      const routes = validate(await load());
       if (routes.length) return routes;
       empty = true;
       throw new Error('No supported routes from this source.');

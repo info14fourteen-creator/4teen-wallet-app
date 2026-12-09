@@ -514,14 +514,16 @@ async function fetchRouteEndpoint(endpoint: string, params: URLSearchParams, sig
   }
 }
 
-async function fetchRouteFamily(params: URLSearchParams, signal?: AbortSignal) {
+async function fetchRouteFamily(params: URLSearchParams, source: SwapTokenMeta, target: SwapTokenMeta,
+  amountRaw: string, limit: number, signal?: AbortSignal) {
   const remaining = new AbortController();
   const cancel = () => remaining.abort();
   if (signal?.aborted) cancel();
   signal?.addEventListener('abort', cancel);
   try {
     return await firstUsableRoutes([ROUTER_URL, ROUTER_MIRROR].map(endpoint =>
-      () => fetchRouteEndpoint(endpoint, params, remaining.signal)));
+      () => fetchRouteEndpoint(endpoint, params, remaining.signal)),
+      data => collectSwapRoutes(data, source, target, amountRaw, limit));
   } finally {
     remaining.abort();
     signal?.removeEventListener('abort', cancel);
@@ -547,11 +549,11 @@ export async function getIndicativeSwapQuote(input: {
   const amountRaw = decimalToRaw(normalizeAmountInput(input.amountIn), source.decimals);
   if (amountRaw === '0' || source.address === target.address ||
       !TronWeb.isAddress(source.address) || !TronWeb.isAddress(target.address)) return null;
-  const data = await fetchRouteFamily(new URLSearchParams({
+  const routes = await fetchRouteFamily(new URLSearchParams({
     fromToken: source.address, toToken: target.address, amountIn: amountRaw,
     typeList: '', maxCost: '3', includeUnverifiedV4Hook: 'false',
-  }), input.signal);
-  const best = highestIndicativeOutput(collectSwapRoutes(data, source, target, amountRaw, 8));
+  }), source, target, amountRaw, 8, input.signal);
+  const best = highestIndicativeOutput(routes);
   return best ? rawToDecimalString(best.expectedOutRaw, target.decimals) : null;
 }
 
@@ -573,12 +575,12 @@ export async function getSwapQuotes(input: {
   ].map(({ types, cost }) => fetchRouteFamily(new URLSearchParams({
     fromToken: source.address, toToken: target.address, amountIn: amountRaw,
     typeList: types, maxCost: cost, includeUnverifiedV4Hook: 'false',
-  }))));
+  }), source, target, amountRaw, 3)));
   if (candidates.every(result => result.status === 'rejected')) throw new Error(translateNow('Failed to load swap routes.'));
   const routes = new Map<string, SunioRoute>();
   for (const result of candidates) {
     if (result.status !== 'fulfilled') continue;
-    for (const route of collectSwapRoutes(result.value, source, target, amountRaw, 3)) {
+    for (const route of result.value) {
       if (!routes.has(route.id)) routes.set(route.id, route);
     }
   }
@@ -1170,11 +1172,11 @@ export async function checkHistorySwapTransaction(walletId: string, txId: string
   return { txId, wallet, recorded: recorded === txId };
 }
 
-export async function closeDeliveredSwapRental(input: SavedSwapRentalError) {
+export async function closeDeliveredSwapRental(input: SavedSwapRentalError, options?: { explicitCancel?: boolean }) {
   const { wallet, quote } = await readSavedRental(input);
   if (isExecutingContract(wallet.address) || isSwapSubmissionActive(wallet.address)) throw new Error(translateNow('Previous operation requires reconciliation.'));
   // This is only a read-back of the already paid order; no sign, refund or payment.
-  await verifySwapRentalCanBeClosed(quote);
+  await verifySwapRentalCanBeClosed(quote, options);
   await reconcileRecordedContract(wallet.address, 'swap', readSwapReceipt, { stage: 'approval' });
   if (!await archiveUnsentSwap(wallet.address, input.operationId, input.orderId,
       () => detachDeliveredSwapRental(wallet.address, input.orderId))) {
@@ -1190,7 +1192,7 @@ export async function cancelHistorySwap(walletId: string, operationId: string, o
     const ledger = await readOperationLedger(wallet.address, 'swap');
     if (ledger?.approval.operationId !== operationId || ledger.approval.quote?.orderId !== orderId) return 'changed';
     if (ledger.stages.swap || await getRecordedTransfer(`operation:${wallet.address}:swap:swap`)) return 'submitted';
-    await closeDeliveredSwapRental(new SavedSwapRentalError(wallet.id, orderId, operationId, true));
+    await closeDeliveredSwapRental(new SavedSwapRentalError(wallet.id, orderId, operationId, true), { explicitCancel: true });
     return 'canceled';
   }
   return approvalTxId ? archiveApprovalOnlySwap(wallet.address, operationId, approvalTxId,

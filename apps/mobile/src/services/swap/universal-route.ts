@@ -8,6 +8,7 @@ export const UNIVERSAL_SWAP_SELECTOR = 'execute(bytes,bytes[],uint256)';
 export const MAX_SWAP_BANDWIDTH = 4096;
 export const PERMIT2_ADDRESS = 'TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9';
 export const TRX_ROUTE_ADDRESS = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
+const WTRX_ADDRESS = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR';
 export const PERMIT2_TYPES = {
   PermitDetails: [
     { name: 'token', type: 'address' }, { name: 'amount', type: 'uint160' },
@@ -96,6 +97,11 @@ export function validateRoute(data: Record<string, unknown>, from: string, to: s
     throw new Error('Invalid SUN.io route.');
   }
   poolVersions.forEach((version, i) => {
+    if (version.toLowerCase() === 'wtrx') {
+      const pair = [tokens[i], tokens[i + 1]];
+      if (!pair.includes(TRX_ROUTE_ADDRESS) || !pair.includes(WTRX_ADDRESS))
+        throw new Error('Invalid SUN.io wrap pair.');
+    }
     if (version !== 'v4') return;
     const key = poolKeys[i];
     if (!key || !validAddress(key.hooks) || !/^0x[a-f\d]{64}$/i.test(key.parameters) ||

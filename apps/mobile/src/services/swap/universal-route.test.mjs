@@ -27,6 +27,15 @@ test('reject wrong pair, unverified hooks, missing V4 pool key, or mismatched in
   ]) assert.throws(() => validateRoute(bad, trx, usdt, '10000000'));
 });
 
+test('accepts WTRX wrapping only between native TRX and the canonical WTRX', () => {
+  const wtrx = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR';
+  const wrap = { ...quote, tokens: [trx, wtrx], symbols: ['TRX', 'WTRX'],
+    poolVersions: ['wtrx'], poolFees: ['0', '0'], poolKeys: [null] };
+  assert.doesNotThrow(() => validateRoute(wrap, trx, wtrx, '10000000'));
+  assert.doesNotThrow(() => validateRoute({ ...wrap, tokens: [wtrx, trx] }, wtrx, trx, '10000000'));
+  assert.throws(() => validateRoute({ ...wrap, tokens: [trx, usdt] }, trx, usdt, '10000000'), /wrap/i);
+});
+
 test('rental accounts for payment and for approval consuming staked Bandwidth first', () => {
   assert.deepEqual(resourceDeficits([
     { estimatedEnergy: 20000, estimatedBandwidth: 400 }, { estimatedEnergy: 95000, estimatedBandwidth: 650 },
