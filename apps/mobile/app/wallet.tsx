@@ -15,6 +15,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import { useIsFocused } from '@react-navigation/native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
@@ -31,7 +32,7 @@ import LottieIcon from '../src/ui/lottie-icon';
 import { colors, layout, radius, spacing } from '../src/theme/tokens';
 import { ui } from '../src/theme/ui';
 import { useNotice } from '../src/notice/notice-provider';
-import { WalletOperationStatus } from '../src/ui/wallet-operation-status';
+import { useWalletNotificationPanel, WalletNotificationBell, WalletNotificationPanel, WalletOperationStatus } from '../src/ui/wallet-operation-status';
 import {
   buildWalletHomeVisibleTokensStorageKey,
   canWalletExposeMnemonic,
@@ -677,6 +678,8 @@ export default function HomeScreen() {
   const walletCards = useMemo(() => aggregate?.items ?? [], [aggregate]);
   const walletViewMatchesCard =
     walletCards.length === 0 || walletCards[currentCardIndex]?.wallet.id === activeWallet?.id;
+  const walletScreenFocused = useIsFocused();
+  const notificationPanel = useWalletNotificationPanel(activeWallet?.address, walletScreenFocused && walletViewMatchesCard);
   useEffect(() => {
     resourceLoadingWalletIdRef.current = resourceLoadingWalletId;
   }, [resourceLoadingWalletId]);
@@ -2630,12 +2633,17 @@ export default function HomeScreen() {
                             </>
                           )}
                         </View>
+                        {isActive && wallet.id === activeWallet?.id ? (
+                          <WalletNotificationBell expanded={notificationPanel.expanded} unread={notificationPanel.unread}
+                            animate={notificationPanel.animate} onPress={notificationPanel.toggle} />
+                        ) : null}
                       </View>
                     </View>
                   );
                 })}
               </ScrollView>
 
+              {notificationPanel.expanded ? <WalletNotificationPanel items={notificationPanel.items} /> : null}
               {walletCards.length > 1 ? (
                 <View style={styles.walletDots}>
                   {walletCards.map((item, index) => (
@@ -3440,6 +3448,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-start',
     paddingTop: 10,
     minWidth: 0,
+    paddingRight: 42,
   },
 
   resourcesBlock: {

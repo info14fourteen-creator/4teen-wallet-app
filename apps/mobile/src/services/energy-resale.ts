@@ -489,7 +489,11 @@ export async function getEnergyResaleQuote(input: {
       })
     );
 
-    return payload.result || null;
+    const quote = payload.result;
+    // TRON does not allow a native payment to its own sender. Such a
+    // fresh quote is not executable; review the network fee without it.
+    if (quote?.paymentAddress?.trim() === input.wallet.trim()) return null;
+    return quote || null;
   } catch (error) {
     console.info('[4TEEN] energy resale quote unavailable:', error);
     return null;

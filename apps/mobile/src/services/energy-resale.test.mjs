@@ -63,6 +63,10 @@ function harness() {
       './wallet/send': sender,
     }, {
       fetch: async (url, options) => {
+        if (url.endsWith('/resources/rental/quote')) {
+          assert.equal(JSON.parse(options.body).wallet, state.rentalQuote.wallet);
+          return { ok: true, status: 200, json: async () => ({ ok: true, result: state.rentalQuote }) };
+        }
         if (url.includes('/v1/energy/orders/')) {
           state.statusReads++;
           if (state.deliverAt && state.statusReads >= state.deliverAt) state.ready = true;
@@ -110,6 +114,16 @@ function harness() {
     ...quote, energyQuantity: 60000, bandwidthQuantity: 300,
   } } };
 }
+
+test('a fresh rental payable to the sending wallet is unavailable, not a payment to itself', async () => {
+  const { state, restart } = harness();
+  const hotWallet = 'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT';
+  state.rentalQuote = { ...quote, wallet: hotWallet, paymentAddress: hotWallet };
+  const request = { purpose: 'send_transfer', wallet: hotWallet, requiredEnergy: 60000, requiredBandwidth: 300 };
+  assert.equal(await restart().getEnergyResaleQuote(request), null);
+  state.rentalQuote = { ...state.rentalQuote, paymentAddress: 'TSbK3B9cgkVEYtipqZzeE9trChd8QmZkqp' };
+  assert.equal((await restart().getEnergyResaleQuote(request)).paymentAddress, state.rentalQuote.paymentAddress);
+});
 
 for (const purpose of ['send_transfer', 'swap']) {
   test(`${purpose}: returning to the app recovers the recorded payment without signing, renting or sending again`, async () => {

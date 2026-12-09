@@ -9,7 +9,6 @@ import { clearWalletRuntimeCaches, FOURTEEN_CONTRACT, getCustomTokenCatalog, USD
 import { getActiveWallet, subscribeActiveWalletChange } from '../services/wallet/storage';
 import { useWalletSession } from '../wallet/wallet-session';
 import { createIncomingTransferScanner, readSolidTokenAmount, type IncomingTransfer } from './incoming-transfers';
-import { useNotice } from './notice-provider';
 import { operationCenter } from './operation-center';
 
 const intervalMs = 45_000;
@@ -43,10 +42,9 @@ async function readChain<T>(path: string, signal: AbortSignal, body?: Record<str
 
 export function useIncomingTransferNotifications(enabled: boolean, pathname: string) {
   const { t } = useI18n();
-  const { showIncomingTransfer } = useNotice();
   const { triggerWalletDataRefresh } = useWalletSession();
-  const current = useRef({ pathname, t, showIncomingTransfer });
-  current.current = { pathname, t, showIncomingTransfer };
+  const current = useRef({ pathname, t });
+  current.current = { pathname, t };
 
   useEffect(() => {
     if (!enabled) return;
@@ -67,13 +65,9 @@ export function useIncomingTransferNotifications(enabled: boolean, pathname: str
       const notify = async (wallet: string, item: IncomingTransfer, eligible: () => boolean) => {
         const translate = current.current.t;
         const message = translate('Received {{amount}}', { amount: `${item.amount} ${item.symbol}` });
-        const inserted = await operationCenter.record(wallet, {
+        return operationCenter.record(wallet, {
           key: item.key, type: 'success', message, timestamp: item.timestamp,
         }, eligible);
-        if (inserted && eligible() && (await getActiveWallet())?.address === wallet && eligible()) {
-          current.current.showIncomingTransfer(item.key + ':' + wallet, message);
-        }
-        return inserted;
       };
       const scanner = createIncomingTransferScanner({
         now: Date.now, normalizeAddress, notify,

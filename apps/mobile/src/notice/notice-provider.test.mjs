@@ -108,6 +108,7 @@ function harness() {
   return {
     center: wallet => center.operationCenter.read(wallet),
     record: (...args) => center.operationCenter.record(...args),
+    markRead: (...args) => center.operationCenter.markRead(...args),
     get notice() { return render().props.value; },
     message() { return nodes(render()).find(node => node.props.accessibilityLiveRegion === 'polite')?.props.children; },
     measure() {
@@ -269,6 +270,21 @@ test('a receipt banner waits behind existing errors and does not resurrect an ou
   h.dismiss();
   assert.equal(h.message(), undefined);
   assert.equal((await h.center('alice')).filter(item => item.key === deposit.key).length, 1);
+});
+
+test('the wallet bell stops ringing only for entries that were opened on that wallet', async () => {
+  const h = harness();
+  const deposit = { key: 'incoming:abc:trx', message: 'Received 1.5 TRX', timestamp: 42, type: 'success' };
+  await h.record('alice', deposit);
+  await h.record('bob', deposit);
+  const [visible] = await h.center('alice');
+  assert.equal(visible.unread, true);
+  await h.record('alice', { ...deposit, key: 'incoming:other:trx' });
+  await h.markRead('alice', [visible.key]);
+  assert.deepEqual((await h.center('alice')).map(item => item.unread), [true, false]);
+  assert.equal((await h.center('bob'))[0].unread, true);
+  assert.equal(await h.record('alice', deposit), false);
+  assert.equal((await h.center('alice')).find(item => item.key === deposit.key).unread, false);
 });
 
 test('layout and duplicate results do not restart the dismissal clock', () => {

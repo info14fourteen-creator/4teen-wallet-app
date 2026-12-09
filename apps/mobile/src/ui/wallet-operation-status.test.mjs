@@ -17,13 +17,18 @@ test('wallet status shows separate pending principal for the selected wallet onl
   }).outputText;
   const text = ({ children }) => React.createElement('span', {}, children);
   const view = ({ children }) => React.createElement('div', {}, children);
+  const buttonView = ({ children, accessibilityLabel, accessibilityState, accessibilityValue }) => React.createElement(
+    'button', { 'aria-label': accessibilityLabel, 'aria-expanded': accessibilityState?.expanded, 'aria-valuetext': accessibilityValue?.text }, children,
+  );
   const deps = {
     react: React, 'react/jsx-runtime': jsxRuntime,
-    'react-native': { Text: text, View: view, TouchableOpacity: view, StyleSheet: { create: x => x } },
-    '../i18n': { useI18n: () => ({ t: (key, args) => key.replace('{{amount}}', args?.amount) }) },
+    'react-native': { Text: text, View: view, TouchableOpacity: buttonView, StyleSheet: { create: x => x } },
+    '../i18n': { getLanguageLocaleTag: () => 'en', useI18n: () => ({ t: (key, args) => key.replace('{{amount}}', args?.amount) }) },
     '../theme/tokens': { colors: {}, radius: {} },
     '../notice/operation-center': { operationCenter: {} },
     '../services/wallet/pending-debit': { pendingDebits },
+    './lottie-icon': { default: () => null },
+    '../../assets/icons/ui/wallet_notification_bell.json': {},
   };
   const exports = {};
   new Function('require', 'exports', compiled)(id => {
@@ -34,4 +39,13 @@ test('wallet status shows separate pending principal for the selected wallet onl
   assert.match(render('alice'), /Pending outgoing: 12\.000001 TRX/);
   assert.doesNotMatch(render('alice'), /4\.5/);
   assert.doesNotMatch(render('bob'), /12\.000001/);
+  assert.doesNotMatch(render('alice'), /Operation notifications/);
+  const panel = renderToStaticMarkup(React.createElement(exports.WalletNotificationPanel, { items: [] }));
+  assert.match(panel, /No operation notifications yet/);
+  const button = renderToStaticMarkup(React.createElement(exports.WalletNotificationBell, {
+    expanded: false, unread: 2, animate: true, onPress() {},
+  }));
+  assert.match(button, /aria-label="Operation notifications"/);
+  assert.match(button, /aria-expanded="false"/);
+  assert.match(button, /aria-valuetext="2"/);
 });
