@@ -103,11 +103,11 @@ export async function executeContractOperation(input: {
       context: plan,
       send: async beforeBroadcast => {
         const preparationRevision = await withApprovedSigning(revision => revision);
-        const pricing = await getResourceUnitPricing(input.tronWeb);
+        let pricing = await getResourceUnitPricing(input.tronWeb);
         const refreshSwapParameters = plan.purpose === 'swap' && stage === 'swap' ? input.refreshSwapParameters : undefined;
         let parameters = refreshSwapParameters ? await refreshSwapParameters() : input.parameters || [];
         const maximum = remainingOperationFee(plan.maxFeeSun, Object.values(saved.stages).map(s => s.feeSun));
-        const balance = Number(await input.tronWeb.trx.getBalance(input.wallet));
+        let balance = Number(await input.tronWeb.trx.getBalance(input.wallet));
         // fee_limit also counts delegated Energy; its full TRX equivalent need not
         // be funded when we refuse to submit without the delivered resources.
         const required = (input.callValue || 0) + (plan.quote && !saved.rentalReservedSun
@@ -289,6 +289,8 @@ export async function executeContractOperation(input: {
           for (let previousRevision = preparationRevision; ;) {
             const revision = await withApprovedSigning(current => current);
             if (revision !== previousRevision) {
+              pricing = await getResourceUnitPricing(input.tronWeb);
+              balance = Number(await input.tronWeb.trx.getBalance(input.wallet));
               if (refreshSwapParameters) parameters = await refreshSwapParameters();
               energy = await simulateEnergy();
               previousRevision = revision;

@@ -27,6 +27,7 @@ function load() {
       };
       this.trx = {
         sign: async tx => { state.signs = (state.signs ?? 0) + 1; return { ...tx, signature: ['bb'.repeat(65)] }; },
+        getBalance: async () => 1000000000,
         getChainParameters: async () => [{ key: 'getEnergyFee', value: 420 }, { key: 'getTransactionFee', value: 1000 }],
         getUnconfirmedAccount: async () => ({ address: RECEIVER }),
         getAccountResources: async () => state.resources,
@@ -38,7 +39,11 @@ function load() {
     }
   }
   const deps = {
-    './approved-operation': { withApprovedSigning: action => action(0) },
+    './approved-operation': { withApprovedSigning: action => {
+      state.gateCalls = (state.gateCalls ?? 0) + 1;
+      state.beforeGate?.(state);
+      return action(state.signingRevision ?? 0);
+    } },
     '../../notice/receipt-monitor-events': { notifyReceiptBroadcastAcknowledged: () => { state.wakeAtBroadcast = state.broadcasts; } },
     './confirmation-poll': { pollTransactionReceipt },
     './contract-operation': { executeContractOperation: async () => { throw new Error('Unexpected contract operation'); } },
@@ -140,6 +145,27 @@ test('payment cannot exceed the approved network fee using a stale resource cach
   await assert.rejects(s.sendAssetTransfer({ ...s.input, tokenId: 'trx', requireResources: false, maxNetworkFeeSun: 0 }), /fee changed/);
   assert.equal(s.state.broadcasts, 0);
   assert.equal(s.state.saved, false);
+});
+test('rental deadline crossed during journaling blocks first broadcast', async () => {
+  const s = load();
+  let expired = false;
+  await assert.rejects(s.sendAssetTransfer({ ...s.input, tokenId: 'trx', approvedSigningPurpose: 'swap',
+    beforeApprovedSign() { if (expired) throw new Error('Quote expired'); },
+    beforeBroadcast: async () => { s.state.saved = true; expired = true; },
+  }), /Quote expired/);
+  assert.equal(s.state.broadcasts, 0);
+});
+test('resource loss during a background pause blocks a guarded TRC20 transfer before signing', async () => {
+  const s = load();
+  s.state.beforeGate = state => {
+    if (state.gateCalls === 2) {
+      state.signingRevision = 1;
+      state.resources = { EnergyLimit: 0, NetLimit: 0 };
+    }
+  };
+  await assert.rejects(s.sendAssetTransfer({ ...s.input, approvedSigningPurpose: 'send_transfer' }), /not ready/);
+  assert.equal(s.state.signs ?? 0, 0);
+  assert.equal(s.state.broadcasts, 0);
 });
 test('contract burn uses live resources and rejects an insufficient approved fee', async () => {
   const s = load();

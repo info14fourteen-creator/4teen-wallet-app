@@ -365,7 +365,6 @@ function LayoutContent() {
         const isCurrent = () => revision === appStateRevision.current;
         const finishResume = () => {
           backgroundedAtRef.current = null;
-          if (currentPathRef.current === '/unlock') setApprovedSigningWalletLocked(true);
           resumeApprovedSigning();
         };
 
@@ -407,10 +406,7 @@ function LayoutContent() {
           }
           const currentPath = currentPathRef.current;
           const isUnlockRoute = currentPath === '/unlock';
-          const isPasscodeSetupRoute = currentPath === '/create-passcode' || currentPath === '/confirm-passcode';
-          const isScanRoute = currentPath === '/scan';
-
-          if (!isUnlockRoute && !isPasscodeSetupRoute && !isScanRoute && elapsed >= autoLockDelayMs) {
+          if (!isUnlockRoute && elapsed >= autoLockDelayMs) {
             setApprovedSigningWalletLocked(true);
             router.replace('/unlock');
             finishResume();
