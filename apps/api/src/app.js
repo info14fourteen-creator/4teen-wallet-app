@@ -10,6 +10,7 @@ const airdropRouter = require('./routes/airdrop');
 const siteRouter = require('./routes/site');
 const opsRouter = require('./routes/ops');
 const transferPassRouter = require('./routes/transfer-pass');
+const incomingPushRouter = require('./routes/incoming-push');
 
 const app = express();
 
@@ -62,5 +63,6 @@ app.use('/airdrop', airdropRouter);
 app.use('/site', siteRouter);
 app.use('/ops', opsRouter);
 app.use('/transfer-pass', transferPassRouter);
+app.use('/incoming-push', incomingPushRouter);
 
 module.exports = app;
