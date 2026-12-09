@@ -31,3 +31,20 @@ test('missing push receipts are retried without a new send', async () => {
   });
   assert.equal(retried, 1);
 });
+
+test('outgoing completion is a visible distinct alert with no amount or transaction hash', async () => {
+  const { deliver } = require('./transport');
+  for (const [type, message] of [['success', 'Операция подтверждена.'], ['error', 'Операция не выполнена.']]) {
+    await deliver({ ticket: () => {} }, {
+      tag: 'reference', token: 'ExpoPushToken[test_push]', locale: 'ru',
+      data: { key: 'a'.repeat(64), purpose: 'swap', type, amount: '10000', timestamp: Date.now() },
+    }, async (path, body) => {
+      assert.equal(path, 'send');
+      assert.equal(body.body, message);
+      assert.deepEqual(body.data, { kind: 'outgoing-operation', id: 'reference' });
+      assert.equal(JSON.stringify(body).includes('a'.repeat(64)), false);
+      assert.equal(JSON.stringify(body).includes('10000'), false);
+      return { data: { status: 'ok', id: 'test-receipt' } };
+    });
+  }
+});
