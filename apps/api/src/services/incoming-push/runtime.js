@@ -73,31 +73,49 @@ function scanWallet({ wallet, cursor }) {
 
 function startIncomingPushWorker() {
   if (!enabled()) return;
-  let active = false, lastPrune = 0;
+  let lastPrune = 0;
   const request = createExpoRequest(env.INCOMING_PUSH_EXPO_TOKEN);
-  async function tick() {
-    if (active) return;
-    active = true;
-    try {
-      if (Date.now() - lastPrune > 10 * 60_000) { await repo.prune(); lastPrune = Date.now(); }
-      const results = await Promise.allSettled((await repo.claimWallets()).map(scanWallet));
-      if (results.some(item => item.status === 'rejected')) console.warn('[incoming-push] some TRON scans deferred');
-      const jobs = await repo.claimJobs();
-      for (let index = 0; index < jobs.length; index += 4) {
-        await Promise.allSettled(jobs.slice(index, index + 4).map(async job => {
-          if ((!outgoingEnabled() && job.data?.purpose) || !await repo.isCurrent(job)) return;
-          try { await deliver(repo, job, request); } catch { await repo.retry(job); }
-        }));
-      }
-      if (outgoingEnabled()) {
-        const watched = await repo.claimOutgoing();
-        for (let index = 0; index < watched.length; index += 4) {
-          await Promise.allSettled(watched.slice(index, index + 4).map(checkOutgoing));
-        }
-      }
-    } catch { console.error('[incoming-push] tick failed'); } finally { active = false; }
+  function lane(name, run) {
+    let active = false;
+    return async () => {
+      if (active) return;
+      active = true;
+      try { await run(); }
+      catch { console.error('[incoming-push] %s failed', name); }
+      finally { active = false; }
+    };
   }
-  void tick();
-  setInterval(() => void tick(), 10_000);
+  const deliverReady = lane('deliver', async () => {
+    const jobs = await repo.claimJobs();
+    for (let index = 0; index < jobs.length; index += 4) {
+      await Promise.allSettled(jobs.slice(index, index + 4).map(async job => {
+        if ((!outgoingEnabled() && job.data?.purpose) || !await repo.isCurrent(job)) return;
+        try { await deliver(repo, job, request); } catch { await repo.retry(job); }
+      }));
+    }
+  });
+  const scan = lane('scan', async () => {
+    const results = await Promise.allSettled((await repo.claimWallets()).map(scanWallet));
+    if (results.some(item => item.status === 'rejected')) console.warn('[incoming-push] some TRON scans deferred');
+    if (results.length) void deliverReady();
+  });
+  const watch = lane('watch', async () => {
+    const watched = await repo.claimOutgoing();
+    for (let index = 0; index < watched.length; index += 4) {
+      await Promise.allSettled(watched.slice(index, index + 4).map(checkOutgoing));
+    }
+    if (watched.length) void deliverReady();
+  });
+  const prune = lane('prune', async () => {
+    if (Date.now() - lastPrune > 10 * 60_000) { await repo.prune(); lastPrune = Date.now(); }
+  });
+  function tick() {
+    void deliverReady();
+    void scan();
+    if (outgoingEnabled()) void watch();
+    void prune();
+  }
+  tick();
+  setInterval(tick, 10_000);
 }
 module.exports = { repo, enabled, outgoingEnabled, startIncomingPushWorker };
