@@ -13,7 +13,8 @@ export function sendWithResources(input: SendAssetTransferInput & {
   allowBurnFallback?: boolean;
   onProgress?: (progress: EnergyResaleProgress) => void;
 }) {
-  const binding = { expectedWalletAddress: input.wallet, expectedWalletId: input.review?.wallet.id ?? input.expectedWalletId };
+  const binding = { expectedWalletAddress: input.wallet, expectedWalletId: input.review?.wallet.id ?? input.expectedWalletId,
+    approvedSigningPurpose: 'send_transfer' as const };
   const key = `send:${input.wallet}`;
   const identity = JSON.stringify([input.wallet, input.tokenId, input.toAddress, input.amount]);
   return runRecordedTransfer({

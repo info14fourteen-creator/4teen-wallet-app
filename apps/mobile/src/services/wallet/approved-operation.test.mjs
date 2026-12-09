@@ -70,3 +70,22 @@ test('an early pending receipt can release the review without a second navigatio
   t.mock.timers.tick(3000);
   assert.deepEqual(events, ['leave']);
 });
+
+test('navigating away inside the wallet allows an approved signature, but leaving the app revokes it', async () => {
+  const { startApprovedOperation, assertApprovedSigningStillActive, invalidateApprovedSigningAfterAppBackground } =
+    await import('./approved-operation.ts');
+  let resume;
+  const wait = new Promise(resolve => { resume = resolve; });
+  const job = startApprovedOperation('wallet', 'swap', async ({ sendToBackground }) => {
+    sendToBackground();
+    assert.doesNotThrow(() => assertApprovedSigningStillActive('wallet', 'swap'));
+    await wait;
+    assertApprovedSigningStillActive('wallet', 'swap');
+  }, () => {});
+  await Promise.resolve();
+  invalidateApprovedSigningAfterAppBackground();
+  resume();
+  await assert.rejects(job.done, /confirm.*again/i);
+  const fresh = startApprovedOperation('wallet', 'swap', () => assertApprovedSigningStillActive('wallet', 'swap'), () => {});
+  await fresh.done;
+});

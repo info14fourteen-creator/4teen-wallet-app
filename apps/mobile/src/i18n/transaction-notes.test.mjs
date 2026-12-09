@@ -39,6 +39,16 @@ function loadModule(url) {
 
 const { dictionaries } = loadModule(new URL('./dictionaries.ts', import.meta.url));
 const { translateNow, getLanguageOptions } = loadModule(new URL('./index.tsx', import.meta.url));
+test('unfinished history cards distinguish swap, transfer, and the status action in every locale', () => {
+  const keys = ['Unfinished swap', 'Unfinished transfer', 'Check status'];
+  const missing = getLanguageOptions().flatMap(({ code }) => code === 'en' ? [] :
+    keys.filter(key => !Object.hasOwn(dictionaries[code], key)).map(key => `${code}: ${key}`));
+  assert.deepEqual(missing, []);
+  for (const { code } of getLanguageOptions()) {
+    const labels = keys.map(key => translateNow(key, undefined, code));
+    assert.equal(new Set(labels).size, 3, code);
+  }
+});
 test('the alternative fee label is local in every app language', () => {
   for (const { code } of getLanguageOptions()) {
     const label = translateNow('Without rental', undefined, code);

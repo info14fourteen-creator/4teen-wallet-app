@@ -3,6 +3,7 @@ import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useI18n } from '../i18n';
 import { useNotice } from '../notice/notice-provider';
+import { notifyReceiptBroadcastAcknowledged } from '../notice/receipt-monitor-events';
 import { isApprovedOperationActive, startApprovedOperation, type ApprovedOperationContext } from '../services/wallet/approved-operation';
 import { operationLabels } from '../services/wallet/operation-receipts';
 import type { EnergyResalePurpose } from '../services/energy-resale';
@@ -51,6 +52,7 @@ export function useApprovedOperationReview(destination: Destination, preserveNot
     } finally {
       clearProgress?.();
       if (activeJob.current === job) activeJob.current = null;
+      notifyReceiptBroadcastAcknowledged();
     }
   }, [destination, notice, preserveNoticeOnExit, progressMessage, router, warnIfActive]);
   return { runApproved, continueApproved, warnIfActive };

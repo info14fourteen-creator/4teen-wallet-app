@@ -16,6 +16,7 @@ import process from 'process';
 
 import { NoticeProvider, useNotice } from '../src/notice/notice-provider';
 import { useOperationReceiptMonitor } from '../src/notice/use-operation-receipt-monitor';
+import { invalidateApprovedSigningAfterAppBackground } from '../src/services/wallet/approved-operation';
 import { I18nProvider } from '../src/i18n';
 import { useWalletSession, WalletSessionProvider } from '../src/wallet/wallet-session';
 import { SearchProvider } from '../src/search/search-provider';
@@ -402,6 +403,9 @@ function LayoutContent() {
 
       if (nextState === 'inactive' || nextState === 'background') {
         backgroundedAtRef.current = Date.now();
+        // The in-app 3s handoff is not an OS background event. Revoking on
+        // actual exit prevents an unlocked callback racing the auto-lock screen.
+        if (nextState === 'background') invalidateApprovedSigningAfterAppBackground();
 
         if (protectedAppRef.current && pathname !== '/unlock') {
           setResumeShieldVisible(true);

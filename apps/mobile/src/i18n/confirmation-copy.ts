@@ -65,6 +65,29 @@ for (const [language, labels] of Object.entries(feeRows)) {
   Object.assign(CONFIRMATION_COPY[language], Object.fromEntries(feeKeys.map((key, i) => [key, labels[i]])));
 }
 
+const historyKeys = ['Unfinished swap', 'Unfinished transfer', 'Check status'] as const;
+const historyRows: Record<AppLanguageCode, readonly [string, string, string]> = {
+  en: historyKeys,
+  ru: ['Незавершённый обмен', 'Незавершённый перевод', 'Проверить статус'],
+  uz: ['Tugallanmagan almashtirish', 'Tugallanmagan o‘tkazma', 'Holatni tekshirish'],
+  tr: ['Tamamlanmamış takas', 'Tamamlanmamış transfer', 'Durumu kontrol et'],
+  de: ['Nicht abgeschlossener Tausch', 'Nicht abgeschlossene Überweisung', 'Status prüfen'],
+  fr: ['Échange non terminé', 'Transfert non terminé', 'Vérifier le statut'],
+  es: ['Intercambio sin completar', 'Transferencia sin completar', 'Consultar estado'],
+  it: ['Scambio non completato', 'Trasferimento non completato', 'Controlla lo stato'],
+  pt: ['Troca não concluída', 'Transferência não concluída', 'Verificar status'],
+  nl: ['Onafgeronde swap', 'Onafgeronde overdracht', 'Status controleren'],
+  pl: ['Niedokończona wymiana', 'Niedokończony przelew', 'Sprawdź status'],
+  ar: ['مبادلة غير مكتملة', 'تحويل غير مكتمل', 'التحقق من الحالة'],
+  hi: ['अधूरा स्वैप', 'अधूरा ट्रांसफ़र', 'स्थिति देखें'],
+  ja: ['未完了のスワップ', '未完了の送金', '状況を確認'],
+  'zh-CN': ['未完成的兑换', '未完成的转账', '查看状态'],
+  ko: ['미완료 스왑', '미완료 전송', '상태 확인'],
+};
+for (const [language, labels] of Object.entries(historyRows)) {
+  Object.assign(CONFIRMATION_COPY[language], Object.fromEntries(historyKeys.map((key, i) => [key, labels[i]])));
+}
+
 Object.assign(CONFIRMATION_COPY.de, { 'SELECTED WALLET': 'AUSGEWÄHLTE WALLET' });
 Object.assign(CONFIRMATION_COPY.hi, { 'SELECTED WALLET': 'चयनित वॉलेट' });
 Object.assign(CONFIRMATION_COPY['zh-CN'], { 'SELECTED WALLET': '已选钱包' });

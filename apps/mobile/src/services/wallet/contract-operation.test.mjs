@@ -19,6 +19,7 @@ function load(name, dependencies) {
 }
 function scenario() {
   const values = new Map();
+  const events = [];
   const state = { buys: 0, sends: 0, signs: 0, drafts: 0, feeLimit: 0, energy: 1000, deliveredEnergy: 1000, deliveredBandwidth: 2000, fee: 100, estimateFails: false, constantFails: false, deliveryFails: false, confirmFails: false, writeFails: false, pending: null };
   const storage = { getItem: async k => values.get(k) ?? null,
     setItem: async (k,v) => { if (state.writeFails) throw Error('Disk'); values.set(k,v); }, removeItem: async k => values.delete(k) };
@@ -46,13 +47,22 @@ function scenario() {
         return { EnergyLimit: state.pending ? state.deliveredEnergy : (state.ownEnergy ?? 0), EnergyUsed: 0,
           freeNetLimit: state.pending ? state.deliveredBandwidth : (state.ownFree ?? 0), freeNetUsed: 0 };
       },
-      sign: async tx => { state.signs++; return tx; }, sendRawTransaction: async () => { state.sends++; return { result: true }; } },
+      sign: async tx => { state.signs++; return tx; }, sendRawTransaction: async () => {
+        state.sends++; events.push('broadcast'); return { result: !state.rejectBroadcast };
+      } },
   };
   const deps = {
     '../energy-resale': { getPendingEnergyRentalQuote: async () => state.pending,
       verifyDeliveredRental: async () => { if (!state.pending || state.deliveryFails) throw Error('Delivery pending'); return state.paymentHash; },
-      rentEnergyForPurpose: async ({ quote: activeQuote }) => { if (!state.pending) state.buys++; state.pending = activeQuote; if(state.deliveryFails) throw Error('Delivery pending'); } },
+      rentEnergyForPurpose: async ({ quote: activeQuote }) => { if (!state.pending) state.buys++; state.pending = activeQuote; if(state.deliveryFails) throw Error('Delivery pending'); return { payment: { txId: 'a'.repeat(64) } }; } },
+    '../../notice/receipt-monitor-events': {
+      notifyReceiptBroadcastAcknowledged: () => events.push('wake'),
+      recordPaidOperationStoppedBeforeBroadcast: async stop => events.push(stop),
+    },
     './recorded-transfer': recorded, './operation-ledger': ledger, './operation-fee': fee, './confirmation-poll': confirmationPoll,
+    './approved-operation': { assertApprovedSigningStillActive() {
+      if (state.revokeSigning) throw new Error('App was locked. Confirm the operation again.');
+    } },
     '../swap/universal-route': { MAX_SWAP_BANDWIDTH: 4096,
       resourceDeficits: (stages, available, payment = 0) => {
         let { staked, free } = available;
@@ -73,8 +83,29 @@ function scenario() {
   const approval = { operationId: 'test-operation', wallet: 'wallet', purpose: 'direct_buy', maxFeeSun: 10000, feeSun: 1100, paymentSun: 100, quote };
   const input = { tronWeb, privateKey: 'unused', wallet: 'wallet', approval, identity: 'buy:1', contractAddress: 'contract', functionSelector: 'buyTokens()' };
   const restart = () => load('./contract-operation.ts', deps);
-  return { ...restart(), restart, state, input, ledger, values };
+  return { ...restart(), restart, state, input, ledger, values, events };
 }
+
+test('wakes the monitor after the raw contract broadcast, not on a rejected broadcast', async () => {
+  const ok = scenario();
+  await ok.executeContractOperation(ok.input);
+  assert.deepEqual(ok.events, ['broadcast', 'wake']);
+  const rejected = scenario();
+  rejected.state.rejectBroadcast = true;
+  await assert.rejects(rejected.executeContractOperation(rejected.input), confirmationPoll.ConfirmationPendingError);
+  assert.deepEqual(rejected.events, ['broadcast']);
+});
+
+test('an exhausted paid resource check records the exact unpaid-in-TRON action as not sent', async () => {
+  const s = scenario();
+  s.state.deliveredEnergy = 0;
+  await assert.rejects(s.executeContractOperation(s.input), /has not been sent/);
+  assert.equal(s.state.sends, 0);
+  assert.deepEqual(s.events.map(x => ({ ...x })), [{
+    wallet: 'wallet', purpose: 'direct_buy', orderId: 'order',
+    operationId: 'test-operation', paymentTxId: 'a'.repeat(64),
+  }]);
+});
 
 test('confirmed stage survives partial journal cleanup without a second broadcast', async () => {
   const s = scenario();

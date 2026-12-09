@@ -81,6 +81,7 @@ export async function readPendingWalletOperations(wallet: string) {
   const txId = ledger?.stages.swap?.txId ?? finalSwap?.txId;
   const approvalOnly = Boolean(ledger && !txId && !ledger.rentalReservedSun &&
     (ledger.stages.approval?.txId || swapApproval?.txId));
+  const swapIntent = ledger ? readSavedSwapIntent(ledger.identity) : null;
   let sendIntent: { tokenId: string; recipient: string; amount: string } | null = null;
   if (send) {
     try {
@@ -102,7 +103,11 @@ export async function readPendingWalletOperations(wallet: string) {
     ? { ...unsent, orderId: rentOrder } : null;
   return {
     swap: txId || approvalOnly || (orderId && ledger && ledger.rentalReservedSun > 0)
-      ? { orderId: approvalOnly ? undefined : orderId, txId, approvalOnly, approvalConfirmed: Boolean(ledger?.stages.approval) } : null,
+      ? { orderId: approvalOnly ? undefined : orderId, txId, approvalOnly,
+        operationId: ledger?.approval.operationId,
+        approvalTxId: ledger?.stages.approval?.txId ?? swapApproval?.txId,
+        approvalConfirmed: Boolean(ledger?.stages.approval),
+        intent: swapIntent?.wallet === wallet ? swapIntent : null } : null,
     send: send && sendIntent ? { ...sendIntent, txId: send.txId }
       : contractSend && contractSendId ? { ...contractSend, amount: '', txId: contractSendId } : null,
     paidSend,
@@ -150,7 +155,7 @@ export function reconcileConfirmedSendLedger(wallet: string, txId: string, recei
 
 export async function reconcileRecordedContract(
   wallet: string, purpose: ContractPurpose, readReceipt: (txId: string) => Promise<ContractReceipt>,
-  options?: { stage?: 'approval'; matchesIntent?: (identity: string) => boolean },
+  options?: { stage?: 'approval'; matchesIntent?: (identity: string) => boolean; expectedTxId?: string },
 ) {
   const ledger = await readOperationLedger(wallet, purpose);
   if (!ledger || (options?.matchesIntent && !options.matchesIntent(ledger.identity))) return null;
@@ -158,7 +163,7 @@ export async function reconcileRecordedContract(
   const transferKey = `operation:${wallet}:${purpose}:${stage}`;
   const saved = await getRecordedTransfer(transferKey);
   const txId = ledger.stages[stage]?.txId ?? saved?.txId;
-  if (!txId) return null;
+  if (!txId || (options?.expectedTxId && txId !== options.expectedTxId)) return null;
   if (!/^[a-f0-9]{64}$/i.test(txId) || (saved && saved.txId !== txId)) throw new Error('Stored operation requires reconciliation');
   const receipt = await readReceipt(txId);
   if (receipt.id !== txId || !Number.isSafeInteger(receipt.blockNumber)) {

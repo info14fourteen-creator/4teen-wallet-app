@@ -33,6 +33,7 @@ import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent
 import type { FourteenSwapDraft } from './draft';
 import { executeContractOperation, SwapEnergyRequoteError } from '../wallet/contract-operation';
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
+import { assertApprovedSigningStillActive } from '../wallet/approved-operation';
 import { rentalFallbackLimit, type OperationFeeApproval } from '../wallet/operation-fee';
 import { readSimulatedEnergy } from '../wallet/tron-fee';
 import { firstUsableRoutes, highestIndicativeOutput } from './indicative-quote';
@@ -1023,6 +1024,7 @@ export async function executeSwap(input: {
       if (Boolean(unsignedPermit) !== input.usesPermit) {
         throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
       }
+      if (unsignedPermit) assertApprovedSigningStillActive(owner, 'swap');
       const permit = unsignedPermit ? { ...unsignedPermit.message,
         signature: tronWeb.trx._signTypedData(unsignedPermit.domain, PERMIT2_TYPES,
           unsignedPermit.message, privateKey) as `0x${string}` } : undefined;
@@ -1104,18 +1106,23 @@ export async function restoreSavedSwapDraft(input: SavedSwapRentalError): Promis
   return draftFromSwapIdentity(wallet, ledger.identity);
 }
 
-export async function restoreSwapAfterApprovalDraft(walletId: string): Promise<FourteenSwapDraft> {
+export async function restoreSwapAfterApprovalDraft(walletId: string, expectedOperationId?: string, expectedApprovalTxId?: string): Promise<FourteenSwapDraft> {
   const wallet = await getWalletById(walletId);
   if (!wallet || await getPendingEnergyRentalQuote('swap', wallet.address))
     throw new Error(translateNow('Previous operation requires reconciliation.'));
   const previous = await readOperationLedger(wallet.address, 'swap');
-  if (!previous || (previous.approval.quote && !previous.approval.reuseApprovalFromOperationId) || previous.rentalReservedSun)
+  if (!previous || (expectedOperationId && previous.approval.operationId !== expectedOperationId) ||
+      (previous.approval.quote && !previous.approval.reuseApprovalFromOperationId) || previous.rentalReservedSun)
     throw new Error(translateNow('Previous operation requires reconciliation.'));
   if (!previous.stages.approval) {
-    await reconcileRecordedContract(wallet.address, 'swap', readSwapReceipt, { stage: 'approval' });
+    await reconcileRecordedContract(wallet.address, 'swap', readSwapReceipt, {
+      stage: 'approval', expectedTxId: expectedApprovalTxId, matchesIntent: identity => identity === previous.identity,
+    });
   }
   const ledger = await readSwapAfterApproval(wallet.address);
-  if (!ledger) throw new Error(translateNow('Previous operation requires reconciliation.'));
+  if (!ledger || ledger.approval.operationId !== previous.approval.operationId ||
+      (expectedApprovalTxId && ledger.stages.approval?.txId !== expectedApprovalTxId))
+    throw new Error(translateNow('Previous operation requires reconciliation.'));
   return draftFromSwapIdentity(wallet, ledger.identity);
 }
 
@@ -1138,6 +1145,22 @@ export async function getHistorySwap(walletId: string, orderId: string) {
   if (!wallet || !ledger?.approval.operationId || ledger.approval.quote?.orderId !== orderId)
     throw new Error(translateNow('Previous operation requires reconciliation.'));
   return new SavedSwapRentalError(wallet.id, orderId, ledger.approval.operationId, true);
+}
+
+export async function checkHistorySwapTransaction(walletId: string, txId: string) {
+  const wallet = await getWalletById(walletId);
+  if (!wallet || !/^[a-f0-9]{64}$/i.test(txId))
+    throw new Error(translateNow('Previous operation requires reconciliation.'));
+  const receipt = await createReadOnlyTronWeb().solidityNode.request<{
+    id?: string; blockNumber?: number; fee?: number; result?: string; receipt?: { result?: string };
+  }>('walletsolidity/gettransactioninfobyid', { value: txId }, 'post');
+  if (receipt?.id !== txId || !Number.isSafeInteger(receipt.blockNumber)) throw new ConfirmationPendingError(txId);
+  const result = receipt.receipt?.result;
+  if (receipt.result === 'FAILED' || (result && result !== 'SUCCESS'))
+    throw new TransactionFailedError(txId);
+  if (result !== 'SUCCESS') throw new ConfirmationPendingError(txId);
+  const recorded = await reconcileRecordedContract(wallet.address, 'swap', async () => receipt, { expectedTxId: txId });
+  return { txId, wallet, recorded: recorded === txId };
 }
 
 export async function closeDeliveredSwapRental(input: SavedSwapRentalError) {

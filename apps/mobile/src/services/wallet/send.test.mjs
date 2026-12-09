@@ -30,12 +30,14 @@ function load() {
         getChainParameters: async () => [{ key: 'getEnergyFee', value: 420 }, { key: 'getTransactionFee', value: 1000 }],
         getUnconfirmedAccount: async () => ({ address: RECEIVER }),
         getAccountResources: async () => state.resources,
-        sendRawTransaction: async tx => { assert.equal(state.saved, true); assert.equal(tx.txID, txId); state.broadcasts++; state.info = { id: txId, blockNumber: 42, receipt: { result: 'SUCCESS' } }; return { result: true, txid: txId }; },
+        sendRawTransaction: async tx => { assert.equal(state.saved, true); assert.equal(tx.txID, txId); state.broadcasts++; state.info = { id: txId, blockNumber: 42, receipt: { result: 'SUCCESS' } }; return { result: !state.rejectBroadcast, txid: txId }; },
         getTransactionInfo: async () => state.hangInfo ? new Promise(() => {}) : state.info,
       };
     }
   }
   const deps = {
+    './approved-operation': { assertApprovedSigningStillActive() {} },
+    '../../notice/receipt-monitor-events': { notifyReceiptBroadcastAcknowledged: () => { state.wakeAtBroadcast = state.broadcasts; } },
     './confirmation-poll': { pollTransactionReceipt },
     './contract-operation': { executeContractOperation: async () => { throw new Error('Unexpected contract operation'); } },
     tronweb: { TronWeb },
@@ -104,6 +106,18 @@ test('final contract transfer persists its hash before broadcast', async () => {
   const s = load();
   assert.equal((await s.sendAssetTransfer(s.input)).txId, s.txId);
   assert.equal(s.state.broadcasts, 1);
+});
+
+test('wakes after an acknowledged journaled send only', async () => {
+  for (const tokenId of ['trx', 'token']) {
+    const s = load();
+    await s.sendAssetTransfer({ ...s.input, tokenId });
+    assert.equal(s.state.wakeAtBroadcast, 1);
+    const rejected = load();
+    rejected.state.rejectBroadcast = true;
+    await assert.rejects(rejected.sendAssetTransfer({ ...rejected.input, tokenId }), /broadcast/);
+    assert.equal(rejected.state.wakeAtBroadcast, undefined);
+  }
 });
 test('payment cannot exceed the approved network fee using a stale resource cache', async () => {
   const s = load();

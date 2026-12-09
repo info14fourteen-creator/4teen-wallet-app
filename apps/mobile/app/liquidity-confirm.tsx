@@ -249,14 +249,13 @@ export default function LiquidityConfirmScreen() {
           setApprovalStatusMessage(progress.message);
         },
       });
-      await completeEnergyRental('liquidity_execute', review.wallet.address, receipt.txId).catch(console.warn);
-
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
       setPasscodeDigits('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
       confirmedNotice(receipt.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Liquidity') }), '/liquidity-controller', isBackground());
+      await completeEnergyRental('liquidity_execute', review.wallet.address, receipt.txId).catch(console.warn);
     } catch (error) {
       console.warn(error);
       if (error instanceof ConfirmationPendingError) {

@@ -43,6 +43,7 @@ import {
 } from '../../services/swap/draft';
 import {
   buildSwapReview,
+  checkHistorySwapTransaction,
   getHistorySwap,
   confirmRecordedSwap,
   closeDeliveredSwapRental,
@@ -59,6 +60,7 @@ import {
 } from '../../security/local-auth';
 import { useWalletSession } from '../../wallet/wallet-session';
 import { completeEnergyRental, RentalDeliveryPendingError } from '../../services/energy-resale';
+import { notifyReceiptBroadcastAcknowledged } from '../../notice/receipt-monitor-events';
 import { ConfirmationPendingError, TransactionFailedError } from '../../services/wallet/confirmation-poll';
 import { getRecordedTransfer } from '../../services/wallet/recorded-transfer';
 import { operationLabels } from '../../services/wallet/operation-receipts';
@@ -122,8 +124,9 @@ function getSwapConfirmErrorText(error: unknown) {
 
 export default function SwapConfirmScreen() {
   const router = useRouter();
-  const { historyWalletId, historyOrderId, historyOnly, afterApproval } = useLocalSearchParams<{
-    historyWalletId?: string; historyOrderId?: string; historyOnly?: string; afterApproval?: string;
+  const { historyWalletId, historyOrderId, historyTxId, historyApprovalTxId, historyOperationId, afterApproval } = useLocalSearchParams<{
+    historyWalletId?: string; historyOrderId?: string; historyTxId?: string;
+    historyApprovalTxId?: string; historyOperationId?: string; afterApproval?: string;
   }>();
   const notice = useNotice();
   const confirmedNotice = useOperationNotice();
@@ -167,16 +170,12 @@ export default function SwapConfirmScreen() {
   const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
   const finishSwap = useCallback(async (wallet: string, txId: string, isBackground: () => boolean = () => false) => {
-    try {
-      await completeEnergyRental('swap', wallet, txId);
-    } catch (error) {
-      console.warn('[4TEEN] Swap cleanup pending', error);
-    }
     clearWalletRuntimeCaches(wallet);
     triggerWalletDataRefresh();
     preserveNoticeOnExitRef.current = true;
     const message = t('{{operation}} confirmed on TRON.', { operation: t('Operation: Swap') });
     confirmedNotice(txId, message, '/wallet', isBackground());
+    await completeEnergyRental('swap', wallet, txId).catch(error => console.warn('[4TEEN] Swap cleanup pending', error));
   }, [confirmedNotice, t, triggerWalletDataRefresh]);
 
   const load = useCallback(async () => {
@@ -185,10 +184,24 @@ export default function SwapConfirmScreen() {
       setErrorText('');
       setFundingError(null);
       setSavedRental(null);
+      setRentalPending(false);
+
+      if (historyTxId) {
+        if (!historyWalletId) throw new Error(t('Previous operation requires reconciliation.'));
+        const result = await checkHistorySwapTransaction(historyWalletId, historyTxId);
+        if (result.recorded) await finishSwap(result.wallet.address, result.txId);
+        else {
+          preserveNoticeOnExitRef.current = true;
+          confirmedNotice(result.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Swap') }), '/wallet');
+        }
+        return;
+      }
 
       const draft = historyWalletId && historyOrderId
         ? await restoreSavedSwapDraft(await getHistorySwap(historyWalletId, historyOrderId))
-        : historyWalletId && afterApproval ? await restoreSwapAfterApprovalDraft(historyWalletId) : await getFourteenSwapDraft();
+        : historyWalletId && afterApproval
+          ? await restoreSwapAfterApprovalDraft(historyWalletId, historyOperationId, historyApprovalTxId)
+          : historyWalletId ? null : await getFourteenSwapDraft();
 
       if (!draft) {
         throw new Error(t('Swap request is missing. Go back and build the swap again.'));
@@ -201,7 +214,6 @@ export default function SwapConfirmScreen() {
         return;
       }
 
-      if (historyOnly) throw new ConfirmationPendingError('history-only');
       const nextReview = await buildSwapReview({ ...draft, paidOrderId: historyOrderId });
       setReview(nextReview);
       setRentalPending(false);
@@ -218,11 +230,13 @@ export default function SwapConfirmScreen() {
       }
       setRentalPending(false);
       if (error instanceof SwapFundingError) setFundingError(error);
-      setErrorText(getSwapConfirmErrorText(error));
+      setErrorText(historyTxId && error instanceof TransactionFailedError
+        ? t('{{operation}} failed on TRON.', { operation: t('Operation: Swap') })
+        : getSwapConfirmErrorText(error));
     } finally {
       setLoading(false);
     }
-  }, [afterApproval, finishSwap, historyOnly, historyOrderId, historyWalletId, t]);
+  }, [afterApproval, confirmedNotice, finishSwap, historyApprovalTxId, historyOperationId, historyOrderId, historyTxId, historyWalletId, t]);
 
   const restoreRentalSwap = async (original: SavedSwapRentalError) => {
     setRecovering(true);
@@ -361,6 +375,7 @@ export default function SwapConfirmScreen() {
         },
       });
 
+      await finishSwap(review.wallet.address, result.txid, isBackground);
       const timestamp = Date.now();
       const explorerUrl = buildTronscanTxUrl(result.txid);
       const sourceAmountRaw = decimalToRaw(review.amountIn, review.inputToken.decimals);
@@ -437,7 +452,6 @@ export default function SwapConfirmScreen() {
       } catch (error) {
         console.warn('[4TEEN] Swap history refresh pending', error);
       }
-      await finishSwap(review.wallet.address, result.txid, isBackground);
       } catch (error) {
         if (error instanceof SwapEnergyRequoteError) {
           if (focusedRef.current && !isBackground()) needsRequote = true;
@@ -490,6 +504,7 @@ export default function SwapConfirmScreen() {
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
+      notifyReceiptBroadcastAcknowledged();
     }
     // Rebuild only after the active submission lock is released. The new
     // review never retries the send or the rental payment.

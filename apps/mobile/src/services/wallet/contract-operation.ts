@@ -8,6 +8,8 @@ import { clearUnstartedOperationLedger, isExecutingContract, isSupersededOperati
 import { MAX_SWAP_BANDWIDTH, resourceDeficits, simulateSwapCall } from '../swap/universal-route';
 import { bandwidthCost, readSimulatedEnergy, simulateContractEnergy } from './tron-fee';
 import { ConfirmationPendingError, TransactionFailedError } from './confirmation-poll';
+import { assertApprovedSigningStillActive } from './approved-operation';
+import { notifyReceiptBroadcastAcknowledged, recordPaidOperationStoppedBeforeBroadcast } from '../../notice/receipt-monitor-events';
 
 async function readExecutionResources(tronWeb: TronWeb, wallet: string) {
   const resources = await tronWeb.trx.getAccountResources(wallet);
@@ -137,6 +139,7 @@ export async function executeContractOperation(input: {
         };
         const pending = await getPendingEnergyRentalQuote(plan.purpose, input.wallet);
         if (pending && pending.orderId !== plan.quote?.orderId) throw new Error('Previous rental requires reconciliation.');
+        let verifiedPaymentTxId: string | undefined;
         const firstApproval = plan.purpose === 'swap' && stage === 'approval';
         const canStartRental = Object.keys(saved.stages).length === 0 ||
           (stage === 'swap' && !!plan.reuseApprovalFromOperationId && !!saved.stages.approval);
@@ -197,6 +200,7 @@ export async function executeContractOperation(input: {
             pricing.bandwidthSun).shortfall) {
             throw new Error('Bandwidth quote no longer covers the transaction. No rental payment was sent.');
           }
+          assertApprovedSigningStillActive(input.wallet, plan.purpose);
           (input.beforeRentalPayment ?? input.beforeContractSign)?.();
           saved.rentalReservedSun = rentalCost;
           await writeOperationLedger(saved);
@@ -207,11 +211,13 @@ export async function executeContractOperation(input: {
           if (!pending || await verifyDeliveredRental(plan.quote) !== resume.paymentTxId) {
             throw new Error('Previous rental requires reconciliation.');
           }
+          verifiedPaymentTxId = resume.paymentTxId;
           energy = await simulateEnergy();
         } else if (saved.rentalReservedSun && plan.quote && canStartRental && !plan.reuseRentalFromOperationId) {
           // Unknown purchase/delivery outcomes stop here; never silently pay and burn.
-          await rentEnergyForPurpose({ purpose: plan.purpose, wallet: input.wallet, walletId: input.walletId, quote: plan.quote,
+          const { payment } = await rentEnergyForPurpose({ purpose: plan.purpose, wallet: input.wallet, walletId: input.walletId, quote: plan.quote,
             maxPaymentNetworkFeeSun: plan.paymentSun, metadata: input.rentalMetadata, onProgress: input.onRentalProgress });
+          verifiedPaymentTxId = payment.txId;
           // A long delivery can change contract state, dynamic Energy or swap
           // output. Re-simulate the same calldata and approved minimum before signing.
           if (refreshSwapParameters) parameters = await refreshSwapParameters();
@@ -254,6 +260,12 @@ export async function executeContractOperation(input: {
           // A broker receipt can precede a full-node resource snapshot. Keep
           // the exact paid order; never buy a second lease during this wait.
           if (!saved.rentalReservedSun || attempt === RESOURCE_VISIBILITY_RECHECKS) {
+            if (plan.quote?.orderId && plan.operationId && verifiedPaymentTxId) {
+              await recordPaidOperationStoppedBeforeBroadcast({
+                wallet: input.wallet, purpose: plan.purpose, orderId: plan.quote.orderId,
+                operationId: plan.operationId, paymentTxId: verifiedPaymentTxId,
+              }).catch(() => { /* Preserve the original failure if local storage is unavailable. */ });
+            }
             if (firstApproval) throw new Error('Resources do not cover both swap steps. Approval was not sent.');
             throw new Error(`Rented ${blockedEnergy ? 'Energy' : 'Bandwidth'} is not ready. The operation has not been sent.`);
           }
@@ -266,6 +278,7 @@ export async function executeContractOperation(input: {
         const cash = saved.rentalReservedSun ? Number(await input.tronWeb.trx.getBalance(input.wallet)) : balance;
         if (!Number.isSafeInteger(cash) || cash < (input.callValue || 0) + expectedBurn)
           throw new Error('Insufficient balance for the estimated network cost.');
+        assertApprovedSigningStillActive(input.wallet, plan.purpose);
         input.beforeContractSign?.();
         const signed = await input.tronWeb.trx.sign(transaction, input.privateKey);
         if (estimateSignedTransactionBandwidth(transaction, signed) !== expectedBandwidth)
@@ -275,6 +288,7 @@ export async function executeContractOperation(input: {
         await input.beforeBroadcast?.(String(signed.txID), signed);
         const receipt = await input.tronWeb.trx.sendRawTransaction(signed);
         if (!receipt.result) throw new Error('Transaction broadcast requires reconciliation.');
+        notifyReceiptBroadcastAcknowledged(signed.txID);
         return { txId: signed.txID };
       },
       confirm: (txId, transaction) => waitForTransferConfirmation(txId, transaction, {

@@ -283,7 +283,6 @@ export default function AmbassadorWithdrawConfirmScreen() {
       setApprovalStatusTitle(t('Sending withdrawal'));
       setApprovalStatusMessage(t('Submitting withdrawal to the network...'));
       const receipt = await withdrawAmbassadorRewards(operationFee.approved.current ?? undefined);
-      await completeEnergyRental('ambassador_withdraw', review.wallet.address, receipt.txId).catch(console.warn);
 
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
@@ -291,6 +290,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
       confirmedNotice(receipt.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador withdrawal') }), '/ambassador-program', isBackground());
+      await completeEnergyRental('ambassador_withdraw', review.wallet.address, receipt.txId).catch(console.warn);
     } catch (error) {
       console.warn(error);
       if (error instanceof ConfirmationPendingError) {

@@ -69,11 +69,10 @@ test('gives App Review an explicit iOS no-exchange statement', () => {
   assert.doesNotMatch(reviewNotes, /10102022/);
 });
 
-test('preserves the approved unrestricted browser rating and matches the release version', () => {
+test('preserves the archived 1.0.6 storefront and keeps the current app versions in sync', () => {
   assert.equal(storeConfig.apple.advisory.unrestrictedWebAccess, true);
   const app = JSON.parse(readFileSync(resolve(MOBILE_ROOT, 'app.json'), 'utf8'));
   const pkg = JSON.parse(readFileSync(resolve(MOBILE_ROOT, 'package.json'), 'utf8'));
   assert.equal(storeConfig.apple.version, '1.0.6');
-  assert.equal(app.expo.version, storeConfig.apple.version);
-  assert.equal(pkg.version, storeConfig.apple.version);
+  assert.equal(app.expo.version, pkg.version);
 });

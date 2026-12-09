@@ -72,6 +72,8 @@ function harness() {
             paymentAmountSun: '2000000', paymentTxHash: state.foreignPayment ? 'd'.repeat(64)
               : state.paused && state.broadcasts ? 'a'.repeat(64) : state.statusReads >= state.confirmationUnavailableUntilRead ? state.confirms.at(-1)?.paymentTxId : undefined,
             paymentStatus: state.paymentStatus ?? (state.failure === 'confirm' ? 'unpaid' : 'confirmed'),
+            providerCode: state.providerCode, walletExecutionReady: state.executionReady,
+            walletExecutionExpiresAt: state.executionExpiresAt,
             fulfillmentStatus: state.ready ? 'completed' : state.paused ? 'partial' : 'pending',
             fulfillmentPaused: state.paused === true, fulfillmentClosed: state.fulfillmentClosed, energyAmount: 60000, bandwidthAmount: state.bandwidth,
           } }) };
@@ -82,6 +84,7 @@ function harness() {
             return { ok: false, status: 400, json: async () => ({ ok: false, error: 'slug is required' }) };
           }
           state.confirms.push(payload);
+          if (state.hangConfirm) return new Promise(() => {});
           if (state.failure === 'confirm') throw new Error('API unavailable');
           return { ok: true, status: 202, json: async () => ({ ok: true, result: { status: 'processing_tronix' } }) };
         }
@@ -188,6 +191,39 @@ test('HTTP 202 with ok:true waits for actual delivery of both resources', async 
   assert.equal(h.state.broadcasts, 1);
 });
 
+test('the original rental continues after certified first-block delivery before payment finality', async () => {
+  const h = harness();
+  h.state.paymentStatus = 'submitted';
+  h.state.executionReady = true;
+  h.state.executionExpiresAt = new Date(Date.now() + 60_000).toISOString();
+  await h.restart().rentEnergyForPurpose(h.input);
+  assert.equal(h.state.broadcasts, 1);
+  assert.equal(h.state.confirms[0].walletAdvanceRecoveryVersion, 1);
+  assert.equal(h.state.finalBroadcasts, 0);
+});
+
+test('generic submitted and stale advanced resources are never authorization to execute', async () => {
+  const h = harness();
+  h.state.paymentStatus = 'submitted';
+  const client = h.restart();
+  await assert.rejects(client.rentEnergyForPurpose(h.input), /pending/i);
+  h.state.executionReady = true;
+  h.state.executionExpiresAt = new Date(Date.now() - 60_000).toISOString();
+  await assert.rejects(client.rentEnergyForPurpose(h.input), /pending|expired/i);
+  assert.equal(h.state.broadcasts, 1);
+  assert.equal(h.state.finalBroadcasts, 0);
+});
+
+test('a blocked proof HTTP request does not block the delivery status check', { timeout: 1000 }, async () => {
+  const h = harness();
+  h.state.hangConfirm = true;
+  const client = h.restart();
+  await client.rentEnergyForPurpose(h.input);
+  assert.equal(h.state.broadcasts, 1);
+  assert.equal(h.state.confirms.length, 1);
+  assert.ok(h.state.statusReads > 1);
+});
+
 test('a matching paused order ends the wait on the first check with no repeat payment or transfer', async () => {
   const h = harness();
   h.state.ready = false;
@@ -218,6 +254,28 @@ test('an expired paid Swap can be closed locally without claiming delivery or pa
   assert.equal((await client.readRecordedRental(swapQuote))?.txId, 'a'.repeat(64));
   assert.equal(h.state.broadcasts, 1, 'only the original simulated rental payment');
   assert.equal(h.state.finalBroadcasts, 0);
+});
+
+test('a previously completed rental is terminal when its delivered resources expire', async () => {
+  const h = harness();
+  const client = h.restart();
+  await client.rentEnergyForPurpose(h.input);
+  h.state.ready = true;
+  h.state.executionReady = false;
+  h.state.fulfillmentClosed = 'resources_expired';
+  await assert.rejects(client.verifyDeliveredRental(h.input.quote),
+    error => error instanceof client.RentalDeliveryFailedError && error.status === 'expired');
+  assert.equal(h.state.broadcasts, 1);
+});
+
+test('managed status without an explicit fresh readiness flag cannot continue a paid operation', async () => {
+  const h = harness();
+  const client = h.restart();
+  await client.rentEnergyForPurpose(h.input);
+  h.state.providerCode = 'wallet-funded';
+  h.state.executionExpiresAt = new Date(Date.now() + 60_000).toISOString();
+  await assert.rejects(client.verifyDeliveredRental(h.input.quote), /pending/);
+  assert.equal(h.state.broadcasts, 1);
 });
 
 test('a generic pause or mismatched payment cannot unlock a paid Swap', async () => {

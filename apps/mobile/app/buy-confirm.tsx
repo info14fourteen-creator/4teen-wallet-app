@@ -182,16 +182,12 @@ function AndroidBuyConfirmScreen() {
   const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
   const finishBuy = useCallback(async (txId: string, wallet: string, isBackground: () => boolean = () => false) => {
-    try {
-      // Journal cleanup must not turn a confirmed on-chain purchase into a failure.
-      await completeEnergyRental('direct_buy', wallet, txId);
-    } catch (error) {
-      console.warn('[4TEEN] BUY cleanup pending', error);
-    }
     clearWalletRuntimeCaches(wallet);
     triggerWalletDataRefresh();
     preserveNoticeOnExitRef.current = true;
     confirmedNotice(txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Buy') }), '/wallet', isBackground());
+    // Journal cleanup must not delay or replace the confirmed result.
+    await completeEnergyRental('direct_buy', wallet, txId).catch(error => console.warn('[4TEEN] BUY cleanup pending', error));
     void submitReferralAttribution({ txHash: txId, buyerWallet: wallet }).catch(() => {});
     void waitForBuyerAmbassadorBinding({ buyerWallet: wallet }).catch(() => {});
   }, [confirmedNotice, t, triggerWalletDataRefresh]);

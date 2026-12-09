@@ -45,6 +45,38 @@ test('history retains a paid Swap after Approve and never calls it a completed S
   assert.equal((await api.readPendingWalletOperations('wallet')).swap.txId, 'b'.repeat(64));
 });
 
+test('history identifies the saved Swap by its original pair and amount', async () => {
+  const { api } = harness();
+  await api.writeOperationLedger({
+    identity: JSON.stringify(['swap', 'wallet', 'contract', '22.5', '3', { fromTokenId: 'usdt', toTokenId: 'trx' }]),
+    approval: { wallet: 'wallet', purpose: 'swap', operationId: 'original', quote: { orderId: 'lease' } },
+    rentalReservedSun: 2300000, stages: {},
+  });
+  const { swap } = await api.readPendingWalletOperations('wallet');
+  assert.equal(swap.intent?.amount, '22.5');
+  assert.equal(swap.intent?.sourceTokenId, 'usdt');
+  assert.equal(swap.intent?.targetTokenId, 'trx');
+});
+
+test('checking a historical Swap cannot look up or finalize a newer Swap hash', async () => {
+  const { api, values } = harness();
+  const original = 'a'.repeat(64);
+  const newer = 'b'.repeat(64);
+  await api.writeOperationLedger({
+    identity: 'newer-swap', approval: { wallet: 'wallet', purpose: 'swap', operationId: 'newer' },
+    rentalReservedSun: 0, stages: {},
+  });
+  values.set('recorded-transfer:v1:operation:wallet:swap:swap', JSON.stringify({ txId: newer }));
+  const checked = [];
+  const recovered = await api.reconcileRecordedContract('wallet', 'swap', async txId => {
+    checked.push(txId);
+    return { id: txId, blockNumber: 42, receipt: { result: 'SUCCESS' }, fee: 0 };
+  }, { expectedTxId: original });
+  assert.equal(recovered, null);
+  assert.deepEqual(checked, []);
+  assert.equal((await api.readOperationLedger('wallet', 'swap')).stages.swap, undefined);
+});
+
 test('history exposes a transfer recorded only by the contract executor', async () => {
   const { api, values, ledger } = harness();
   const txId = 'a'.repeat(64);

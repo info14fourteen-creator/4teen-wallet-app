@@ -187,7 +187,8 @@ export default function SendConfirmScreen() {
       setPricedEstimate(null);
 
       const wallet = await getActiveWallet();
-      if (historyRentalOrderId && (!historyWalletId || wallet?.id !== historyWalletId)) {
+      if ((historyRentalOrderId || (historyTxId && historyWalletId)) &&
+          (!historyWalletId || wallet?.id !== historyWalletId)) {
         throw new Error(t('The original wallet is no longer available.'));
       }
       if (wallet) {

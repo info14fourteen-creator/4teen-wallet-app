@@ -166,6 +166,32 @@ function formatShortContract(value?: string) {
   return `${safe.slice(0, 6)}...${safe.slice(-6)}`;
 }
 
+function getBuiltInHistoryToken(tokenId: string) {
+  if (tokenId === TRX_TOKEN_ID) return 'TRX';
+  if (tokenId === USDT_CONTRACT) return 'USDT';
+  if (tokenId === FOURTEEN_CONTRACT) return '4TEEN';
+  return null;
+}
+
+function PendingHistoryRow({ title, details, reference, action, onPress }: {
+  title: string; details?: string; reference?: string; action: string; onPress: () => void;
+}) {
+  return (
+    <TouchableOpacity
+      accessibilityRole="button"
+      accessibilityLabel={[title, details, reference, action].filter(Boolean).join(', ')}
+      activeOpacity={0.85}
+      style={[styles.historyRow, styles.historyRowPending]}
+      onPress={onPress}
+    >
+      <Text style={styles.pendingHistoryTitle}>{title}</Text>
+      {details ? <Text style={styles.historyCounterparty}>{details}</Text> : null}
+      {reference ? <Text style={styles.historyCounterparty}>{reference}</Text> : null}
+      <Text style={[styles.historyType, styles.historyTypeSwap]}>{action}</Text>
+    </TouchableOpacity>
+  );
+}
+
 function getHistoryTokenLabel(item: WalletHistoryItem) {
   if (item.tokenId === TRX_TOKEN_ID) {
     return 'TRX';
@@ -2220,7 +2246,15 @@ export default function HomeScreen() {
 
   const historyButtonLabel = contentMode === 'history' ? t('Assets') : t('History');
   const moreButtonLabel = contentMode === 'more' ? t('Assets') : t('More');
-
+  const pending = activeWallet && pendingOps?.address === activeWallet.address ? pendingOps.data : null;
+  const pendingTokenLabel = (tokenId: string) => getBuiltInHistoryToken(tokenId)
+    ?? resolvedActivePortfolio?.assets.find(asset => normalizeAssetTokenKey(asset) === tokenId)?.symbol
+    ?? customTokenCatalog.find(token => token.id === tokenId)?.abbr
+    ?? formatShortContract(tokenId);
+  const transferHistoryTitle = (tokenId: string, amount: string, raw?: string) => {
+    const decimal = amount || (raw && getBuiltInHistoryToken(tokenId) ? rawToDecimalString(raw, 6) : '');
+    return [t('Unfinished transfer'), [decimal, pendingTokenLabel(tokenId)].filter(Boolean).join(' ')].join(' · ');
+  };
 
   if (isInitialScreenLoading) {
     return <ScreenLoadingState label={t('Loading wallet...')} />;
@@ -2904,44 +2938,56 @@ export default function HomeScreen() {
               </View>
 
               <View style={styles.historyBlockHome}>
-                {pendingOps && pendingOps.address === activeWallet?.address && pendingOps.data.swap ? (
-                  <TouchableOpacity accessibilityRole="button" style={styles.historyRow} onPress={() => {
-                    const orderId = pendingOps.data.swap?.orderId;
-                    router.push({ pathname: '/swap-confirm', params: { historyWalletId: activeWallet!.id,
-                      ...(orderId ? { historyOrderId: orderId } : pendingOps.data.swap?.approvalOnly ? { afterApproval: '1' } : { historyOnly: '1' }) } });
-                  }}>
-                    <Text style={styles.historyType}>{t('Unfinished swap')}</Text>
-                    <Text style={styles.historyCounterparty}>{t('Check status')}</Text>
-                  </TouchableOpacity>
-                ) : null}
-                {pendingOps && pendingOps.address === activeWallet?.address && pendingOps.data.send ? (
-                  <TouchableOpacity accessibilityRole="button" style={styles.historyRow} onPress={() => {
-                    const intent = pendingOps.data.send;
-                    if (intent) router.push({ pathname: '/send-confirm',
-                      params: { tokenId: intent.tokenId, address: intent.recipient, amount: intent.amount,
-                        historyTxId: intent.txId } });
-                  }}>
-                    <Text style={styles.historyType}>{t('Unfinished transfer')}</Text>
-                    <Text style={styles.historyCounterparty}>{t('Check status')}</Text>
-                  </TouchableOpacity>
-                ) : null}
-                {pendingOps?.address === activeWallet?.address && pendingOps?.data.paidSend && activeWallet ? (
-                  <TouchableOpacity accessibilityRole="button" style={styles.historyRow} onPress={async () => {
-                    const intent = pendingOps.data.paidSend!;
-                    try {
-                      const token = await getTokenDetails(activeWallet.address, intent.tokenId, false, activeWallet.id);
-                      if (token.tokenId !== intent.tokenId || !Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 255) return;
-                      router.push({ pathname: '/send-confirm', params: { tokenId: intent.tokenId, address: intent.recipient,
-                        amount: rawToDecimalString(intent.amountRaw, token.decimals),
-                        historyWalletId: activeWallet.id, historyRentalOrderId: intent.orderId } });
-                    } catch {
-                      notice.showErrorNotice(t('The paid rental could not be used. Check the original order.'));
-                    }
-                  }}>
-                    <Text style={styles.historyType}>{t('Unfinished transfer')}</Text>
-                    <Text style={styles.historyCounterparty}>{t('Check status')}</Text>
-                  </TouchableOpacity>
-                ) : null}
+                {pending?.swap && activeWallet ? (() => {
+                  const { intent, txId, orderId, approvalOnly, operationId, approvalTxId } = pending.swap;
+                  return <PendingHistoryRow title={t('Unfinished swap')}
+                    details={intent ? `${intent.amount} ${pendingTokenLabel(intent.sourceTokenId)} → ${pendingTokenLabel(intent.targetTokenId)}` : undefined}
+                    reference={txId ? `${t('Transaction ID')}: ${formatShortHash(txId)}`
+                      : orderId ? `${t('Resource rental')}: ${formatShortHash(orderId)}`
+                      : approvalTxId ? `${t('Operation: Token approval')}: ${formatShortHash(approvalTxId)}` : undefined}
+                    action={t('Check status').toUpperCase()}
+                    onPress={() => router.push({ pathname: '/swap-confirm', params: { historyWalletId: activeWallet.id,
+                      ...(txId ? { historyTxId: txId } : orderId ? { historyOrderId: orderId } : approvalOnly
+                        ? { afterApproval: '1', historyOperationId: operationId, historyApprovalTxId: approvalTxId } : {}) } })}
+                  />;
+                })() : null}
+                {pending?.send && activeWallet ? (() => {
+                  const intent = pending.send;
+                  return <PendingHistoryRow
+                    title={transferHistoryTitle(intent.tokenId, intent.amount, 'amountRaw' in intent ? intent.amountRaw : undefined)}
+                    details={`${t('TO')}: ${formatShortContract(intent.recipient)}`}
+                    reference={`${t('Transaction ID')}: ${formatShortHash(intent.txId)}`}
+                    action={t('Check status').toUpperCase()}
+                    onPress={() => router.push({ pathname: '/send-confirm', params: {
+                      tokenId: intent.tokenId, address: intent.recipient, amount: intent.amount,
+                      historyWalletId: activeWallet.id, historyTxId: intent.txId,
+                    } })}
+                  />;
+                })() : null}
+                {pending?.paidSend && activeWallet ? (() => {
+                  const intent = pending.paidSend;
+                  return <PendingHistoryRow
+                    title={transferHistoryTitle(intent.tokenId, '', intent.amountRaw)}
+                    details={`${t('TO')}: ${formatShortContract(intent.recipient)}`}
+                    reference={`${t('Resource rental')}: ${formatShortHash(intent.orderId)}`}
+                    action={t('Check status').toUpperCase()}
+                    onPress={async () => {
+                      try {
+                        let decimals = 6;
+                        if (!getBuiltInHistoryToken(intent.tokenId)) {
+                          const token = await getTokenDetails(activeWallet.address, intent.tokenId, false, activeWallet.id);
+                          if (token.tokenId !== intent.tokenId || !Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 255) return;
+                          decimals = token.decimals;
+                        }
+                        if (await getActiveWalletId() !== activeWallet.id) return;
+                        router.push({ pathname: '/send-confirm', params: { tokenId: intent.tokenId, address: intent.recipient,
+                          amount: rawToDecimalString(intent.amountRaw, decimals),
+                          historyWalletId: activeWallet.id, historyRentalOrderId: intent.orderId } });
+                      } catch {
+                        notice.showErrorNotice(t('The paid rental could not be used. Check the original order.'));
+                      }
+                    }} />;
+                })() : null}
                 {isActiveHistoryLoading ? (
                   <View style={styles.historySkeletonList}>
                     {Array.from({ length: HISTORY_SKELETON_ROWS }).map((_, index) => (
@@ -4104,6 +4150,13 @@ const styles = StyleSheet.create({
 
   historyTypePending: {
     color: colors.textDim,
+  },
+
+  pendingHistoryTitle: {
+    color: colors.white,
+    fontSize: 14,
+    lineHeight: 20,
+    fontFamily: 'Sora_700Bold',
   },
 
   historyCounterparty: {

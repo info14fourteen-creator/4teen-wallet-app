@@ -33,6 +33,9 @@ import { translateNow } from '../../i18n';
 import { executeContractOperation, type PaidSendResume } from './contract-operation';
 import type { OperationFeeApproval } from './operation-fee';
 import { pollTransactionReceipt } from './confirmation-poll';
+import { notifyReceiptBroadcastAcknowledged } from '../../notice/receipt-monitor-events';
+import { assertApprovedSigningStillActive } from './approved-operation';
+import type { EnergyResalePurpose } from '../energy-resale';
 import { bandwidthCost, simulateContractEnergy } from './tron-fee';
 
 const DEFAULT_TRC20_FEE_LIMIT_SUN = 100_000_000;
@@ -55,6 +58,7 @@ export type SendAssetTransferInput = {
   maxNetworkFeeSun?: number;
   feeApproval?: OperationFeeApproval;
   resumePaidRental?: PaidSendResume;
+  approvedSigningPurpose?: EnergyResalePurpose;
   beforeBroadcast?: (txId: string, signedTransaction?: unknown) => Promise<void>;
 };
 
@@ -311,6 +315,7 @@ export async function sendAssetTransfer(
       wallet.address
     );
 
+    if (input.approvedSigningPurpose) assertApprovedSigningStillActive(wallet.address, input.approvedSigningPurpose);
     const signedTx = await tronWeb.trx.sign(unsignedTx, privateKey);
     const pricing = await getResourceUnitPricing(tronWeb);
     const available = await readLiveResources(tronWeb, wallet.address);
@@ -349,6 +354,7 @@ export async function sendAssetTransfer(
       );
     }
 
+    if (input.beforeBroadcast) notifyReceiptBroadcastAcknowledged(txId);
     return {
       txId,
       explorerUrl: `https://tronscan.org/#/transaction/${txId}`,
@@ -413,6 +419,7 @@ export async function sendAssetTransfer(
     throw new Error(translateNow('Failed to build TRC20 transfer transaction.'));
   }
 
+  if (input.approvedSigningPurpose) assertApprovedSigningStillActive(wallet.address, input.approvedSigningPurpose);
   const signedTx = await tronWeb.trx.sign(unsignedTx, privateKey);
   const estimatedEnergy = await estimateTrc20TransferEnergy(
     tronWeb,
@@ -458,6 +465,7 @@ export async function sendAssetTransfer(
     );
   }
 
+  if (input.beforeBroadcast) notifyReceiptBroadcastAcknowledged(txId);
   return {
     txId,
     explorerUrl: `https://tronscan.org/#/transaction/${txId}`,

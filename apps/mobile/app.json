@@ -48,7 +48,7 @@
     ],
     "android": {
       "package": "me.fourteen.wallet",
-      "versionCode": 54,
+      "versionCode": 55,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/launcher-icons/previews/black.png",
@@ -69,7 +69,7 @@
       "bundleIdentifier": "me.fourteen.wallet",
       "supportsTablet": true,
       "requireFullScreen": true,
-      "buildNumber": "68",
+      "buildNumber": "69",
       "icon": "./assets/launcher-icons/black.png",
       "infoPlist": {
         "CFBundleDisplayName": "4TEEN",
