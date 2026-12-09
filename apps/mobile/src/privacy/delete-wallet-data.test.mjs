@@ -28,7 +28,7 @@ function harness(wallets = [A, B]) {
     [CONTACTS, JSON.stringify([{ address: A.address }, { address: B.address }])],
     [RECENT, JSON.stringify([{ address: A.address }, { address: B.address }])],
     ['fourteen_wallet_biometrics_enabled_v1', 'true'], ['fourteen_wallet_auto_lock_mode_v1', '1m']]);
-  const faults = { secret: false, silentSecret: false, registry: false, asyncSilent: false };
+  const faults = { secret: false, silentSecret: false, registry: false, asyncSilent: false, pushUnreachable: false };
   const storage = {
     getItem: async k => data.get(k) ?? null, getAllKeys: async () => [...data.keys()],
     setItem: async (k, v) => { if (faults.registry && k === LIST) throw Error('failure'); data.set(k, v); },
@@ -48,6 +48,10 @@ function harness(wallets = [A, B]) {
   const deletedNoteAddresses = [];
   const modules = {
     '@react-native-async-storage/async-storage': storage, 'expo-secure-store': nativeSecure,
+    '../notice/incoming-push-subscription': {
+      incomingPushSecureKey: address => 'incoming_push_v1.' + address,
+      stopIncomingPush: async () => { if (faults.pushUnreachable) throw Error('offline'); },
+    },
     '../features/transaction-notes/storage': {
       deleteNotesForAddress: async (network, address) => { assert.equal(network, 'tron-mainnet'); deletedNoteAddresses.push(address); },
     },
@@ -87,6 +91,19 @@ test('delete all erases wallet registry, all local preferences and all known wal
 test('deleting the last wallet clears active selection without clearing unrelated preferences', async () => {
   const h = harness([A]); await h.engine.deleteWalletData(request);
   assert.equal(h.data.has(LIST), false); assert.equal(h.data.has(ACTIVE), false); assert.equal(h.data.get('settings.language.v1'), 'ru');
+});
+
+test('an unreachable push unsubscribe retains the wallet and its revocation handle for retry', async () => {
+  const h = harness();
+  const pushKey = 'incoming_push_v1.' + A.address;
+  h.secure.set(pushKey, 'revocation handle');
+  h.faults.pushUnreachable = true;
+  await assert.rejects(h.engine.deleteWalletData(request), e => e.code === 'push');
+  assert.equal(h.secure.get(pushKey), 'revocation handle');
+  assert.equal(h.secure.has(secret(A)), true);
+  h.faults.pushUnreachable = false;
+  await h.engine.deleteWalletData(request);
+  assert.equal(h.secure.has(pushKey), false);
 });
 
 for (const [label, override, code] of [['missing backup', { backupAcknowledged: false }, 'backup'], ['incorrect passcode', { passcode: '000000' }, 'passcode'], ['unknown wallet', { walletId: 'unknown' }, 'missing']]) {

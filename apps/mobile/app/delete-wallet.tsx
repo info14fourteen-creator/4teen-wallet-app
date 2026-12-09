@@ -65,6 +65,8 @@ export default function DeleteWalletScreen() {
       if (failure instanceof WalletDeletionError && failure.code === 'passcode') {
         setPasscode('');
         setError(t('Wrong passcode.'));
+      } else if (failure instanceof WalletDeletionError && failure.code === 'push') {
+        setError(t('Could not turn off incoming alerts. Check your connection and try again.'));
       } else setError(t('Deletion could not be completed. Keep your backup and try again.'));
     } finally { submitting.current = false; setBusy(false); }
   };

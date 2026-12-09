@@ -30,9 +30,12 @@ import {
 import { getDisplayCurrency } from '../../settings/display-currency';
 import { formatDisplayCurrency } from '../../ui/currency-format';
 import { translateNow } from '../../i18n';
-import { executeContractOperation } from './contract-operation';
+import { executeContractOperation, type PaidSendResume } from './contract-operation';
 import type { OperationFeeApproval } from './operation-fee';
 import { pollTransactionReceipt } from './confirmation-poll';
+import { notifyReceiptBroadcastAcknowledged } from '../../notice/receipt-monitor-events';
+import { assertApprovedSigningStillActive } from './approved-operation';
+import type { EnergyResalePurpose } from '../energy-resale';
 import { bandwidthCost, simulateContractEnergy } from './tron-fee';
 
 const DEFAULT_TRC20_FEE_LIMIT_SUN = 100_000_000;
@@ -54,6 +57,8 @@ export type SendAssetTransferInput = {
   requireResources?: boolean;
   maxNetworkFeeSun?: number;
   feeApproval?: OperationFeeApproval;
+  resumePaidRental?: PaidSendResume;
+  approvedSigningPurpose?: EnergyResalePurpose;
   beforeBroadcast?: (txId: string, signedTransaction?: unknown) => Promise<void>;
 };
 
@@ -141,7 +146,7 @@ function normalizeAmountInput(value: string) {
     .trim();
 }
 
-function decimalToRaw(amount: string, decimals: number) {
+export function decimalToRaw(amount: string, decimals: number) {
   const safe = normalizeAmountInput(amount);
 
   if (!/^\d+(\.\d+)?$/.test(safe)) {
@@ -156,7 +161,7 @@ function decimalToRaw(amount: string, decimals: number) {
   return normalized || '0';
 }
 
-function rawToDecimalString(raw: string, decimals: number) {
+export function rawToDecimalString(raw: string, decimals: number) {
   const safeRaw = String(raw || '0').replace(/\D/g, '') || '0';
 
   if (decimals <= 0) {
@@ -310,6 +315,7 @@ export async function sendAssetTransfer(
       wallet.address
     );
 
+    if (input.approvedSigningPurpose) assertApprovedSigningStillActive(wallet.address, input.approvedSigningPurpose);
     const signedTx = await tronWeb.trx.sign(unsignedTx, privateKey);
     const pricing = await getResourceUnitPricing(tronWeb);
     const available = await readLiveResources(tronWeb, wallet.address);
@@ -348,6 +354,7 @@ export async function sendAssetTransfer(
       );
     }
 
+    if (input.beforeBroadcast) notifyReceiptBroadcastAcknowledged(txId);
     return {
       txId,
       explorerUrl: `https://tronscan.org/#/transaction/${txId}`,
@@ -380,7 +387,7 @@ export async function sendAssetTransfer(
     const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
       approval: input.feeApproval, identity: JSON.stringify(['send', tokenId, toAddress, amountRaw]),
       contractAddress: token.address, functionSelector: 'transfer(address,uint256)', parameters,
-      beforeBroadcast: input.beforeBroadcast });
+      beforeBroadcast: input.beforeBroadcast, resumePaidRental: input.resumePaidRental });
     return { txId, explorerUrl: `https://tronscan.org/#/transaction/${txId}`, receipt: null };
   }
   const available = await readLiveResources(tronWeb, wallet.address);
@@ -412,6 +419,7 @@ export async function sendAssetTransfer(
     throw new Error(translateNow('Failed to build TRC20 transfer transaction.'));
   }
 
+  if (input.approvedSigningPurpose) assertApprovedSigningStillActive(wallet.address, input.approvedSigningPurpose);
   const signedTx = await tronWeb.trx.sign(unsignedTx, privateKey);
   const estimatedEnergy = await estimateTrc20TransferEnergy(
     tronWeb,
@@ -457,6 +465,7 @@ export async function sendAssetTransfer(
     );
   }
 
+  if (input.beforeBroadcast) notifyReceiptBroadcastAcknowledged(txId);
   return {
     txId,
     explorerUrl: `https://tronscan.org/#/transaction/${txId}`,
@@ -465,13 +474,15 @@ export async function sendAssetTransfer(
 }
 
 export function readSolidTransferReceipt(txId: string) {
-  return createTronWeb().trx.getTransactionInfo(txId);
+  return createTronWeb().solidityNode.request<Awaited<ReturnType<TronWeb['trx']['getTransactionInfo']>>>(
+    'walletsolidity/gettransactioninfobyid', { value: txId }, 'post');
 }
 
 export async function waitForTransferConfirmation(
   txId: string,
   signedTransaction?: unknown,
-  pollOptions?: { maxWaitMs?: number; requestTimeoutMs?: number; pollDelayMs?: number; requireContractSuccess?: boolean },
+  pollOptions?: { maxWaitMs?: number; requestTimeoutMs?: number; pollDelayMs?: number;
+    requireContractSuccess?: boolean; allowIncludedSuccess?: boolean },
 ): Promise<SendAssetTransferResult> {
   const tronWeb = createTronWeb();
   const storedTransaction = signedTransaction as any;
@@ -483,6 +494,22 @@ export async function waitForTransferConfirmation(
     txId,
     ...pollOptions,
     read: async () => {
+      // Only an intermediate Swap authorization opts in. Failures and final
+      // wallet actions still use the solid receipt, never the latest-head view.
+      if (pollOptions?.allowIncludedSuccess) {
+        try {
+          const included = await tronWeb.trx.getUnconfirmedTransactionInfo(txId);
+          const height = included?.blockNumber;
+          if (included?.id === txId && Number.isSafeInteger(height) && height > 0 &&
+              included.result !== 'FAILED' && included.receipt?.result === 'SUCCESS') {
+            const block = await tronWeb.trx.getBlock(height);
+            if (/^[a-f0-9]{64}$/i.test(block?.blockID ?? '') &&
+                block?.block_header?.raw_data?.number === height &&
+                block?.block_header?.raw_data?.timestamp === included.blockTimeStamp &&
+                block.transactions?.some(tx => tx.txID === txId && tx.ret?.[0]?.contractRet === 'SUCCESS')) return included;
+          }
+        } catch { /* Read the final result from the solidity endpoint below. */ }
+      }
       const receipt = await tronWeb.trx.getTransactionInfo(txId);
       if (!rebroadcastChecked && !receipt?.id && storedTransaction) {
         rebroadcastChecked = true;

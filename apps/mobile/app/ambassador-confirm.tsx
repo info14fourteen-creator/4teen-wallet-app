@@ -112,7 +112,7 @@ export default function AmbassadorConfirmScreen() {
   const burnWarningShownRef = useRef(false);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const preserveNoticeOnExitRef = useRef(false);
-  const { runApproved, continueApproved } = useApprovedOperationReview('/ambassador-program', preserveNoticeOnExitRef);
+  const { runApproved, continueApproved, warnIfActive } = useApprovedOperationReview('/ambassador-program', preserveNoticeOnExitRef);
 
   useChromeLoading(loading || refreshing);
 
@@ -305,11 +305,13 @@ export default function AmbassadorConfirmScreen() {
       return true;
     } catch (error) {
       console.warn(error);
+      if (error instanceof RentalDeliveryPendingError) {
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return false;
+      }
       setErrorText(error instanceof Error ? error.message : t('Energy rental failed.'));
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Energy rental failed.'),
-        4200
-      );
+      notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Energy rental failed.'),
+        t('Energy rental failed.'));
       return false;
     } finally {
       setEnergyRenting(false);
@@ -343,7 +345,7 @@ export default function AmbassadorConfirmScreen() {
       setPasscodeError('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
-      confirmedNotice(receipt.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador registration') }), '/ambassador-program', isBackground());
+      confirmedNotice(receipt.txId, review.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador registration') }), '/ambassador-program', isBackground());
       await completeEnergyRental('ambassador_registration', review.wallet.address, receipt.txId).catch(console.warn);
     } catch (error) {
       console.warn(error);
@@ -356,9 +358,9 @@ export default function AmbassadorConfirmScreen() {
         return;
       }
       if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
-        t('{{operation}} failed on TRON.', { operation: t('Operation: Ambassador registration') }));
-      else notice.showNotice({ type: 'error', message: error instanceof Error ? t(error.message) : t('Ambassador registration failed.'),
-        duration: 3400, persistOnRouteChange: true });
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Ambassador registration') }), review.wallet.address);
+      else notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Ambassador registration failed.'),
+        t('Ambassador registration failed.'));
     } finally {
       setSubmitting(false);
       setApprovalStatusTitle('');
@@ -495,12 +497,13 @@ export default function AmbassadorConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
+    if (review && warnIfActive(review.wallet.address, 'ambassador_registration')) return;
     if (!operationFee.plan) return;
     operationFee.approved.current = operationFee.plan;
     if (!review || submitting || missingTrxSun > 0) return;
 
     openApprovalAuth('burn');
-  }, [missingTrxSun, operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting]);
+  }, [missingTrxSun, operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting, warnIfActive]);
 
 
   if (loading && !review && !errorText) {

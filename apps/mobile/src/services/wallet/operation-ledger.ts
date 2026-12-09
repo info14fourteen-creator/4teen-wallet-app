@@ -1,6 +1,7 @@
 import storage from '../../privacy/async-storage';
-import { acknowledgeRecordedTransfer, getRecordedTransfer } from './recorded-transfer';
+import { acknowledgeRecordedTransfer, getRecordedTransfer, isRecordedTransferActive } from './recorded-transfer';
 import type { OperationFeeApproval } from './operation-fee';
+import { readSavedTransferIntent } from './transfer-fee';
 
 export type OperationLedger = {
   intentId?: string;
@@ -70,12 +71,17 @@ export function writeOperationLedger(value: OperationLedger) {
 }
 
 export async function readPendingWalletOperations(wallet: string) {
-  const [ledger, send, finalSwap] = await Promise.all([
+  const [ledger, send, finalSwap, sendLedger, sendStage, swapApproval] = await Promise.all([
     readOperationLedger(wallet, 'swap'), getRecordedTransfer(`send:${wallet}`),
     getRecordedTransfer(`operation:${wallet}:swap:swap`),
+    readOperationLedger(wallet, 'send_transfer'), getRecordedTransfer(`operation:${wallet}:send_transfer:execute`),
+    getRecordedTransfer(`operation:${wallet}:swap:approval`),
   ]);
   const orderId = ledger?.approval.quote?.orderId;
   const txId = ledger?.stages.swap?.txId ?? finalSwap?.txId;
+  const approvalOnly = Boolean(ledger && !txId && !ledger.rentalReservedSun &&
+    (ledger.stages.approval?.txId || swapApproval?.txId));
+  const swapIntent = ledger ? readSavedSwapIntent(ledger.identity) : null;
   let sendIntent: { tokenId: string; recipient: string; amount: string } | null = null;
   if (send) {
     try {
@@ -86,10 +92,25 @@ export async function readPendingWalletOperations(wallet: string) {
       }
     } catch { /* unresolved legacy record */ }
   }
+  const contractSendId = sendLedger?.stages.execute?.txId ?? sendStage?.txId;
+  const contractSend = !send && sendLedger && contractSendId ? readSavedTransferIntent(sendLedger.identity) : null;
+  const sendQuote = sendLedger?.approval.quote;
+  const rentOrder = sendQuote?.orderId;
+  const unsent = !send && !contractSendId && sendLedger?.approval.operationId && sendLedger.rentalReservedSun > 0 && rentOrder
+    ? readSavedTransferIntent(sendLedger.identity) : null;
+  const payment = unsent && rentOrder ? await getRecordedTransfer(`rental:${wallet}:${rentOrder}`).catch(() => null) : null;
+  const paidSend = unsent && rentOrder && payment?.identity === JSON.stringify([wallet, rentOrder, sendQuote?.paymentAddress, sendQuote?.amountTrx])
+    ? { ...unsent, orderId: rentOrder } : null;
   return {
-    swap: txId || (orderId && ledger && ledger.rentalReservedSun > 0)
-      ? { orderId, txId, approvalConfirmed: Boolean(ledger?.stages.approval) } : null,
-    send: send && sendIntent ? { ...sendIntent, txId: send.txId } : null,
+    swap: txId || approvalOnly || (orderId && ledger && ledger.rentalReservedSun > 0)
+      ? { orderId: approvalOnly ? undefined : orderId, txId, approvalOnly,
+        operationId: ledger?.approval.operationId,
+        approvalTxId: ledger?.stages.approval?.txId ?? swapApproval?.txId,
+        approvalConfirmed: Boolean(ledger?.stages.approval),
+        intent: swapIntent?.wallet === wallet ? swapIntent : null } : null,
+    send: send && sendIntent ? { ...sendIntent, txId: send.txId }
+      : contractSend && contractSendId ? { ...contractSend, amount: '', txId: contractSendId } : null,
+    paidSend,
   };
 }
 
@@ -97,12 +118,14 @@ type ContractReceipt = { id?: string; blockNumber?: number; fee?: number; result
 type ContractPurpose = OperationFeeApproval['purpose'];
 
 export function reconcileConfirmedSendLedger(wallet: string, txId: string, receipt: ContractReceipt,
-  clearMatchingRental: (orderId?: string) => Promise<void>) {
+  clearMatchingRental: (orderId?: string) => Promise<void>, outcome: 'confirmed' | 'failed' = 'confirmed') {
   return serialize(wallet, 'send_transfer', async () => {
     const purpose = 'send_transfer';
     const feeSun = Number(receipt.fee ?? 0);
-    if (!/^[a-f0-9]{64}$/i.test(txId) || receipt.id !== txId || !Number.isSafeInteger(receipt.blockNumber) ||
-        receipt.result === 'FAILED' || receipt.receipt?.result !== 'SUCCESS' ||
+    const result = receipt.result === 'FAILED' ? 'FAILED' : receipt.receipt?.result || receipt.result;
+    const matchesOutcome = outcome === 'failed' ? Boolean(result && result !== 'SUCCESS') :
+      receipt.result !== 'FAILED' && receipt.receipt?.result === 'SUCCESS';
+    if (!/^[a-f0-9]{64}$/i.test(txId) || receipt.id !== txId || !Number.isSafeInteger(receipt.blockNumber) || !matchesOutcome ||
         !Number.isSafeInteger(feeSun) || feeSun < 0 || isExecutingContract(wallet)) return false;
     const ledger = await readOperationLedger(wallet, purpose);
     const stageKey = `operation:${wallet}:${purpose}:execute`;
@@ -112,10 +135,14 @@ export function reconcileConfirmedSendLedger(wallet: string, txId: string, recei
     setExecutingContract(wallet, true);
     try {
       const settled = { ...ledger, stages: { ...ledger.stages, execute: { txId, feeSun } } };
-      // Persist the confirmed stage first so an interrupted cleanup can retry safely.
+      // Persist the terminal hash first so interrupted cleanup can retry safely.
       await write(settled);
-      if (ledger.approval.operationId)
+      if (outcome === 'failed') {
+        await storage.setItem(`operation-failed:v1:${wallet}:${purpose}:${txId}`, JSON.stringify({ ...settled, receipt }));
+        if (ledger.approval.operationId) await storage.setItem(supersededKey(ledger.approval), ledger.intentId ?? ledger.approval.operationId);
+      } else if (ledger.approval.operationId) {
         await storage.setItem(completedKey(ledger.approval), JSON.stringify(settled));
+      }
       await clearMatchingRental(ledger.approval.quote?.orderId);
       await acknowledgeRecordedTransfer(stageKey, txId);
       await storage.removeItem(key(wallet, purpose));
@@ -128,7 +155,7 @@ export function reconcileConfirmedSendLedger(wallet: string, txId: string, recei
 
 export async function reconcileRecordedContract(
   wallet: string, purpose: ContractPurpose, readReceipt: (txId: string) => Promise<ContractReceipt>,
-  options?: { stage?: 'approval'; matchesIntent?: (identity: string) => boolean },
+  options?: { stage?: 'approval'; matchesIntent?: (identity: string) => boolean; expectedTxId?: string },
 ) {
   const ledger = await readOperationLedger(wallet, purpose);
   if (!ledger || (options?.matchesIntent && !options.matchesIntent(ledger.identity))) return null;
@@ -136,7 +163,7 @@ export async function reconcileRecordedContract(
   const transferKey = `operation:${wallet}:${purpose}:${stage}`;
   const saved = await getRecordedTransfer(transferKey);
   const txId = ledger.stages[stage]?.txId ?? saved?.txId;
-  if (!txId) return null;
+  if (!txId || (options?.expectedTxId && txId !== options.expectedTxId)) return null;
   if (!/^[a-f0-9]{64}$/i.test(txId) || (saved && saved.txId !== txId)) throw new Error('Stored operation requires reconciliation');
   const receipt = await readReceipt(txId);
   if (receipt.id !== txId || !Number.isSafeInteger(receipt.blockNumber)) {
@@ -168,6 +195,40 @@ export async function readRenewablePaidSwap(wallet: string) {
   const recordedApproval = await getRecordedTransfer(`operation:${wallet}:swap:approval`);
   if (recordedApproval && ledger.stages.approval?.txId !== recordedApproval.txId) return null;
   return ledger;
+}
+
+export async function readSwapAfterApproval(wallet: string) {
+  const ledger = await readOperationLedger(wallet, 'swap');
+  const recorded = await getRecordedTransfer(`operation:${wallet}:swap:approval`);
+  const stage = ledger?.stages.approval;
+  if (!ledger?.approval.operationId || (ledger.approval.quote && !ledger.approval.reuseApprovalFromOperationId) ||
+      ledger.rentalReservedSun !== 0 ||
+      !stage || !/^[a-f0-9]{64}$/i.test(stage.txId) || !Number.isSafeInteger(stage.feeSun) || stage.feeSun < 0 ||
+      Object.keys(ledger.stages).some(key => key !== 'approval') || (recorded && recorded.txId !== stage.txId) ||
+      await readCompletedOperation(ledger.approval) || await getRecordedTransfer(`operation:${wallet}:swap:swap`)) return null;
+  return ledger;
+}
+
+// Rebind the mined allowance to the same intent. Never re-submit it and
+// never replace a signed exchange or an order whose payment may be in flight.
+export function renewSwapAfterApproval(input: { wallet: string; approval: OperationFeeApproval; identity: string }) {
+  const { wallet, approval, identity } = input;
+  return serialize(wallet, 'swap', async () => {
+    const previous = await readSwapAfterApproval(wallet);
+    const intent = readSavedSwapIntent(identity);
+    if (!previous || !intent || intent.wallet !== wallet ||
+        !matchesPaidSwapIntent(previous.identity, intent) || approval.wallet !== wallet || approval.purpose !== 'swap' ||
+        !approval.operationId || approval.operationId === previous.approval.operationId ||
+        approval.reuseRentalFromOperationId || approval.reuseApprovalFromOperationId !== previous.approval.operationId ||
+        !Number.isSafeInteger(approval.maxFeeSun) || !Number.isSafeInteger(approval.feeSun) || approval.feeSun < 0 ||
+        approval.maxFeeSun < approval.feeSun + previous.stages.approval.feeSun) {
+      throw new Error('Previous operation requires reconciliation.');
+    }
+    const renewed = { ...previous, intentId: previous.intentId ?? previous.approval.operationId, approval, identity };
+    await storage.setItem(supersededKey(previous.approval), renewed.intentId!);
+    await write(renewed);
+    return renewed;
+  });
 }
 
 function canonicalDecimal(value: unknown) {
@@ -227,14 +288,25 @@ export async function archiveUnsentSwap(wallet: string, operationId: string, ord
   });
 }
 
-export function archiveUnsentTransfer(wallet: string, orderId: string, onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
-  return archiveUnsentRental(wallet, 'send_transfer', orderId, onClose);
+type RentalCloseQuote = NonNullable<OperationFeeApproval['quote']>;
+type PrepareRentalClose = (quote: RentalCloseQuote) => Promise<() => Promise<void>>;
+
+export function archiveUnsentTransfer(wallet: string, orderId: string, prepareClose: PrepareRentalClose) {
+  return archiveUnsentRentalAfterCheck(wallet, 'send_transfer', orderId, prepareClose);
 }
 
-export async function archiveUnsentRental(wallet: string, purpose: ContractPurpose, orderId: string,
-  onClose: (quote: NonNullable<OperationFeeApproval['quote']>) => Promise<void>) {
+export function archiveUnsentRental(wallet: string, purpose: ContractPurpose, orderId: string,
+  onClose: (quote: RentalCloseQuote) => Promise<void>) {
+  return archiveUnsentRentalAfterCheck(wallet, purpose, orderId, async quote => () => onClose(quote));
+}
+
+function archiveUnsentRentalAfterCheck(wallet: string, purpose: ContractPurpose, orderId: string, prepareClose: PrepareRentalClose) {
   return serialize(wallet, purpose, async () => {
-    if (isExecutingContract(wallet)) return false;
+    const sendKey = `send:${wallet}`;
+    const stageKey = `operation:${wallet}:send_transfer:execute`;
+    const sendActive = () => purpose === 'send_transfer' &&
+      (isRecordedTransferActive(sendKey) || isRecordedTransferActive(stageKey));
+    if (isExecutingContract(wallet) || sendActive()) return false;
     setExecutingContract(wallet, true);
     try {
       const ledger = await readOperationLedger(wallet, purpose);
@@ -242,9 +314,14 @@ export async function archiveUnsentRental(wallet: string, purpose: ContractPurpo
           Object.keys(ledger.stages).length || await readCompletedOperation(ledger.approval) ||
           (await Promise.all(['execute','approval','swap'].map(stage => getRecordedTransfer(`operation:${wallet}:${purpose}:${stage}`)))).some(Boolean) ||
           (purpose === 'send_transfer' && await getRecordedTransfer(`send:${wallet}`))) return false;
+      const close = await prepareClose(ledger.approval.quote);
+      // A SEND may start while the broker lookup is in flight. Never release
+      // an original slot if either of its transaction journals is now active.
+      if (purpose === 'send_transfer' &&
+          ((await Promise.all([getRecordedTransfer(sendKey), getRecordedTransfer(stageKey)])).some(Boolean) || sendActive())) return false;
       await storage.setItem(`operation-closed:v1:${wallet}:${purpose}:${ledger.approval.operationId}`, JSON.stringify(ledger));
       await storage.setItem(supersededKey(ledger.approval), ledger.intentId ?? ledger.approval.operationId);
-      await onClose(ledger.approval.quote);
+      await close();
       await storage.removeItem(key(wallet, purpose));
       return true;
     } finally {

@@ -16,6 +16,9 @@ import process from 'process';
 
 import { NoticeProvider, useNotice } from '../src/notice/notice-provider';
 import { useOperationReceiptMonitor } from '../src/notice/use-operation-receipt-monitor';
+import { useIncomingTransferNotifications } from '../src/notice/use-incoming-transfer-notifications';
+import { useIncomingPush } from '../src/notice/use-incoming-push';
+import { invalidateApprovedSigningAfterAppBackground } from '../src/services/wallet/approved-operation';
 import { I18nProvider } from '../src/i18n';
 import { useWalletSession, WalletSessionProvider } from '../src/wallet/wallet-session';
 import { SearchProvider } from '../src/search/search-provider';
@@ -71,6 +74,7 @@ const WALLET_REQUIRED_ROUTES = new Set([
   '/add-custom-token',
   '/select-wallet',
   '/connections',
+  '/incoming-alerts',
 ]);
 
 function routeRequiresWallet(pathname: string) {
@@ -89,6 +93,8 @@ function LayoutContent() {
   const [appRecoveryVisible, setAppRecoveryVisible] = useState(false);
   const [boundaryResetKey, setBoundaryResetKey] = useState(0);
   useOperationReceiptMonitor(hasWallet && !resumeShieldVisible && !appRecoveryVisible, pathname);
+  useIncomingTransferNotifications(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock', pathname);
+  useIncomingPush(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock');
   const showSharedNavigation = shouldRenderSharedNavigation(pathname, rootSegment, { hasWallet });
   const backgroundedAtRef = useRef<number | null>(null);
   const protectedAppRef = useRef(false);
@@ -402,6 +408,9 @@ function LayoutContent() {
 
       if (nextState === 'inactive' || nextState === 'background') {
         backgroundedAtRef.current = Date.now();
+        // The in-app 3s handoff is not an OS background event. Revoking on
+        // actual exit prevents an unlocked callback racing the auto-lock screen.
+        if (nextState === 'background') invalidateApprovedSigningAfterAppBackground();
 
         if (protectedAppRef.current && pathname !== '/unlock') {
           setResumeShieldVisible(true);

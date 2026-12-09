@@ -3,6 +3,7 @@ import * as SecureStore from 'expo-secure-store';
 import { freezeLocalWrites } from './deletion-barrier';
 import type { WalletMeta } from '../services/wallet/storage';
 import { deleteNotesForAddress } from '../features/transaction-notes/storage';
+import { incomingPushSecureKey, stopIncomingPush } from '../notice/incoming-push-subscription';
 
 const LIST = 'fourteen_wallet_list_v1';
 const ACTIVE = 'fourteen_active_wallet_id_v1';
@@ -13,7 +14,7 @@ const secretKey = (id: string) => `fourteen_wallet_secret_${id}`;
 
 export type DeletionRequest = { walletId?: string; allWallets?: boolean; backupAcknowledged: boolean; passcode: string };
 export class WalletDeletionError extends Error {
-  constructor(public code: 'backup' | 'passcode' | 'storage' | 'missing' | 'busy') { super(code); }
+  constructor(public code: 'backup' | 'passcode' | 'storage' | 'missing' | 'busy' | 'push') { super(code); }
 }
 
 type DeletionPlan = {
@@ -103,6 +104,18 @@ export async function deleteWalletData(request: DeletionRequest): Promise<void> 
       plan = await prepare(request);
     }
     const current = plan;
+    const removedAddresses = [...new Set(current.targets.map(wallet => wallet.address))]
+      .filter(address => !current.remaining.some(wallet => wallet.address === address));
+    // Server-side revocation must succeed before its local handle is erased.
+    for (const address of removedAddresses) {
+      const pushKey = incomingPushSecureKey(address);
+      if (await SecureStore.getItemAsync(pushKey)) {
+        try { await stopIncomingPush(address, true); }
+        catch { throw new WalletDeletionError('push'); }
+        await SecureStore.deleteItemAsync(pushKey);
+        if (await SecureStore.getItemAsync(pushKey) !== null) throw new WalletDeletionError('storage');
+      }
+    }
     if (current.asyncKeys.length) await AsyncStorage.multiRemove(current.asyncKeys);
     for (const { key, value } of current.contactUpdates) {
       if (value === null) await SecureStore.deleteItemAsync(key);
@@ -110,11 +123,7 @@ export async function deleteWalletData(request: DeletionRequest): Promise<void> 
     }
     // A second wallet entry can point to the same public address. Retain its
     // notes until the last entry for that address is deleted.
-    for (const address of new Set(current.targets.map(wallet => wallet.address))) {
-      if (!current.remaining.some(wallet => wallet.address === address)) {
-        await deleteNotesForAddress('tron-mainnet', address);
-      }
-    }
+    for (const address of removedAddresses) await deleteNotesForAddress('tron-mainnet', address);
     // Keep the registry until secrets are erased so a failed deletion can be retried.
     for (const wallet of current.targets) {
       await SecureStore.deleteItemAsync(secretKey(wallet.id));

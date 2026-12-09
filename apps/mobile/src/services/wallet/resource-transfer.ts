@@ -13,7 +13,8 @@ export function sendWithResources(input: SendAssetTransferInput & {
   allowBurnFallback?: boolean;
   onProgress?: (progress: EnergyResaleProgress) => void;
 }) {
-  const binding = { expectedWalletAddress: input.wallet, expectedWalletId: input.review?.wallet.id ?? input.expectedWalletId };
+  const binding = { expectedWalletAddress: input.wallet, expectedWalletId: input.review?.wallet.id ?? input.expectedWalletId,
+    approvedSigningPurpose: 'send_transfer' as const };
   const key = `send:${input.wallet}`;
   const identity = JSON.stringify([input.wallet, input.tokenId, input.toAddress, input.amount]);
   return runRecordedTransfer({
@@ -24,6 +25,9 @@ export function sendWithResources(input: SendAssetTransferInput & {
       clearWalletRuntimeCaches(input.wallet);
       let estimate = await estimateAssetTransfer({ ...input, ...binding });
       if (estimate.wallet.address !== input.wallet) throw new Error('Active wallet changed. Reopen the transfer.');
+      if (input.resumePaidRental && (estimate.token.isNative || !input.feeApproval)) {
+        throw new Error('Previous rental requires reconciliation.');
+      }
       if (estimate.token.isNative) {
         return sendAssetTransfer({ ...input, ...binding, feeApproval: undefined,
           requireResources: false, maxNetworkFeeSun: input.approvedFeeSun, beforeBroadcast });

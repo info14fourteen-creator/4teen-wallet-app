@@ -10,6 +10,7 @@ export type OperationFeeApproval = {
   paymentSun: number;
   quote: EnergyResaleQuote | null;
   reuseRentalFromOperationId?: string;
+  reuseApprovalFromOperationId?: string;
   maxExecutionBurnSun?: number;
   rentalFallbackSun?: number;
 };

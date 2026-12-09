@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8');
+test('iOS liquidity opens the shared rental-aware confirmation route', () => {
+  assert.match(read('../../../app/liquidity-confirm.ios.tsx'), /export \{ default \} from '\.\/liquidity-confirm\.tsx'/);
+  const controller = read('../../../app/liquidity-controller.tsx');
+  assert.match(controller, /router\.push\('\/liquidity-confirm'\)/);
+  assert.doesNotMatch(controller, /Platform\.OS/);
+});
 const screens = [
   '../../../app/send-confirm.tsx',
   '../../../app/buy-confirm.tsx',

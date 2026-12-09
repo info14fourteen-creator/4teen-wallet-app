@@ -5,6 +5,12 @@ export const operationPurposes = [
   'send_transfer', 'direct_buy', 'swap', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute',
 ] as const satisfies readonly EnergyResalePurpose[];
 
+export const operationLabels = {
+  send_transfer: 'Operation: Send', direct_buy: 'Operation: Buy', swap: 'Operation: Swap',
+  ambassador_registration: 'Operation: Ambassador registration', ambassador_withdraw: 'Operation: Ambassador withdrawal',
+  liquidity_execute: 'Operation: Liquidity',
+} as const satisfies Record<EnergyResalePurpose, string>;
+
 type FinalReceipt = { wallet: string; purpose: EnergyResalePurpose; txId: string; contract: boolean; stage?: 'approval' };
 
 export function finalReceiptTarget(wallet: string, journal: string, identity: string, txId: string): FinalReceipt | null {

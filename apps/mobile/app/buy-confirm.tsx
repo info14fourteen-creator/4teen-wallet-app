@@ -22,7 +22,11 @@ import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
 import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
-import { RentalDeliveryPendingError } from '../src/services/energy-resale';
+import { usePendingDebitLabel } from '../src/ui/wallet-operation-status';
+import { RentalDeliveryFailedError, RentalDeliveryPendingError } from '../src/services/energy-resale';
+import { operationHashFromJournal, pendingDebits, type PendingDebit } from '../src/services/wallet/pending-debit';
+import { getRecordedTransfer } from '../src/services/wallet/recorded-transfer';
+import { rawToDecimalString } from '../src/services/wallet/send';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
 import { useNavigationInsets } from '../src/ui/navigation';
@@ -164,7 +168,7 @@ function AndroidBuyConfirmScreen() {
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'buy' | 'rent'>('buy');
   const preserveNoticeOnExitRef = useRef(false);
-  const { runApproved, continueApproved } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
+  const { runApproved, continueApproved, warnIfActive } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
   const burnWarningShownRef = useRef(false);
   useChromeLoading(loading || refreshing);
 
@@ -179,24 +183,23 @@ function AndroidBuyConfirmScreen() {
   );
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
+  const pendingDebitLabel = usePendingDebitLabel(review?.wallet.address, 'direct_buy');
   const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
   const finishBuy = useCallback(async (txId: string, wallet: string, isBackground: () => boolean = () => false) => {
-    try {
-      // Journal cleanup must not turn a confirmed on-chain purchase into a failure.
-      await completeEnergyRental('direct_buy', wallet, txId);
-    } catch (error) {
-      console.warn('[4TEEN] BUY cleanup pending', error);
-    }
+    pendingDebits.settleReceipt(wallet, 'direct_buy', txId, 'confirmed');
     clearWalletRuntimeCaches(wallet);
     triggerWalletDataRefresh();
     preserveNoticeOnExitRef.current = true;
-    confirmedNotice(txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Buy') }), '/wallet', isBackground());
+    confirmedNotice(txId, wallet, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Buy') }), '/wallet', isBackground());
+    // Journal cleanup must not delay or replace the confirmed result.
+    await completeEnergyRental('direct_buy', wallet, txId).catch(error => console.warn('[4TEEN] BUY cleanup pending', error));
     void submitReferralAttribution({ txHash: txId, buyerWallet: wallet }).catch(() => {});
     void waitForBuyerAmbassadorBinding({ buyerWallet: wallet }).catch(() => {});
   }, [confirmedNotice, t, triggerWalletDataRefresh]);
 
   const load = useCallback(async () => {
+    let walletAddress: string | undefined;
     try {
       setLoading(true);
       setErrorText('');
@@ -220,6 +223,7 @@ function AndroidBuyConfirmScreen() {
       }
 
       const wallet = await getActiveWallet();
+      walletAddress = wallet?.address;
       const txId = wallet && await confirmRecordedDirectBuy(wallet.address, draft);
       if (wallet && txId) {
         await finishBuy(txId, wallet.address);
@@ -237,6 +241,12 @@ function AndroidBuyConfirmScreen() {
         setAwaitingReceipt(true);
         notice.showNeutralNotice(t('BUY sent. Waiting for network confirmation.'), 4000);
         return;
+      }
+      if (error instanceof TransactionFailedError && walletAddress) {
+        pendingDebits.settleReceipt(walletAddress, 'direct_buy', error.txId, 'failed');
+        const message = t('{{operation}} failed on TRON.', { operation: t('Operation: Buy') });
+        preserveNoticeOnExitRef.current = true;
+        notice.showOperationResult(error.txId, 'error', message, walletAddress);
       }
       setAwaitingReceipt(false);
       setReview(null);
@@ -357,8 +367,11 @@ function AndroidBuyConfirmScreen() {
     };
   }, [canRentResources, review]);
 
-  const performRentEnergy = useCallback(async () => {
-    if (!review || !energyQuote || energyRenting) return false;
+  const performRentEnergy = useCallback(async (debit: PendingDebit) => {
+    if (!review || !energyQuote || energyRenting) {
+      debit?.notSubmitted();
+      return false;
+    }
 
     try {
       setEnergyRenting(true);
@@ -383,11 +396,22 @@ function AndroidBuyConfirmScreen() {
       return true;
     } catch (error) {
       console.warn(error);
+      if (error instanceof RentalDeliveryPendingError) {
+        debit?.waitForRental(error.orderId);
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return false;
+      }
       setErrorText(error instanceof Error ? error.message : t('Energy rental failed.'));
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Energy rental failed.'),
-        4200
-      );
+      if (error instanceof RentalDeliveryFailedError) {
+        if (error.status === 'paused') debit?.waitForRental(error.orderId);
+        else debit?.complete();
+        notice.showOperationResult(`rental:${error.orderId}`, 'error',
+          t('{{operation}} was not sent. Check the original rental order.', { operation: t('Operation: Buy') }), review.wallet.address);
+      } else {
+        debit?.notSubmitted(); // This branch only rents resources; it never submits the Buy.
+        notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Energy rental failed.'),
+          t('Energy rental failed.'));
+      }
       return false;
     } finally {
       setEnergyRenting(false);
@@ -401,8 +425,11 @@ function AndroidBuyConfirmScreen() {
 
   const executeBuy = useCallback(async ({ isBackground, sendToBackground }: {
     isBackground: () => boolean; sendToBackground: () => boolean;
-  }) => {
-    if (!review || submitting || awaitingReceipt || buyInFlight.current) return;
+  }, debit: PendingDebit) => {
+    if (!review || submitting || awaitingReceipt || buyInFlight.current) {
+      debit?.notSubmitted();
+      return;
+    }
     buyInFlight.current = true;
 
     try {
@@ -419,13 +446,16 @@ function AndroidBuyConfirmScreen() {
 
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
+      debit?.complete();
       await finishBuy(nextReceipt.txId, nextReceipt.wallet.address, isBackground);
     } catch (error) {
       if (error instanceof RentalDeliveryPendingError) {
+        debit?.waitForRental(error.orderId);
         notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
         return;
       }
       if (error instanceof ConfirmationPendingError) {
+        debit?.waitForReceipt(error.txId);
         setAwaitingReceipt(true);
         setErrorText('');
         sendToBackground();
@@ -433,9 +463,22 @@ function AndroidBuyConfirmScreen() {
       }
       const message = error instanceof Error ? error.message : t('Direct buy failed.');
       setErrorText(message);
-      if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
-        t('{{operation}} failed on TRON.', { operation: t('Operation: Buy') }));
-      else notice.showNotice({ type: 'error', message: t(message), duration: 3400, persistOnRouteChange: true });
+      if (error instanceof TransactionFailedError) {
+        debit?.complete();
+        notice.showOperationResult(error.txId, 'error', t('{{operation}} failed on TRON.', { operation: t('Operation: Buy') }),
+          review.wallet.address);
+      } else if (error instanceof RentalDeliveryFailedError) {
+        if (error.status === 'paused') debit?.waitForRental(error.orderId);
+        else debit?.complete();
+        notice.showOperationResult(`rental:${error.orderId}`, 'error',
+          t('{{operation}} was not sent. Check the original rental order.', { operation: t('Operation: Buy') }), review.wallet.address);
+      } else {
+        notice.showOperationError(review.wallet.address, t(message), t('Direct buy failed.'));
+        await debit?.reconcileFailure(async () => operationHashFromJournal(
+          await getRecordedTransfer(`operation:${review.wallet.address}:direct_buy:execute`),
+          operationFee.approved.current?.operationId,
+        ));
+      }
     } finally {
       buyInFlight.current = false;
       setSubmitting(false);
@@ -446,9 +489,14 @@ function AndroidBuyConfirmScreen() {
 
   const performBuy = useCallback(async (mode: 'buy' | 'rent' = 'buy') => {
     if (!review || submitting || awaitingReceipt || buyInFlight.current) return;
-    await runApproved(review.wallet.address, 'direct_buy', async context => {
-      if (mode === 'rent' && !await performRentEnergy()) return;
-      await executeBuy(context);
+    const sun = Math.floor(parseDirectBuyAmount(review.amountTrx) * 1_000_000);
+    const amount = Number.isSafeInteger(sun) ? rawToDecimalString(String(sun), 6) : '';
+    await runApproved(review.wallet.address, 'direct_buy', async (context, debit) => {
+      if (mode === 'rent' && !await performRentEnergy(debit)) return;
+      await executeBuy(context, debit);
+    }, {
+      tokenId: 'trx', symbol: 'TRX', amount,
+      intent: JSON.stringify([review.contractAddress, amount]),
     });
   }, [awaitingReceipt, executeBuy, performRentEnergy, review, runApproved, submitting]);
 
@@ -516,6 +564,7 @@ function AndroidBuyConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
+    if (review && warnIfActive(review.wallet.address, 'direct_buy')) return;
     if (!operationFee.plan || awaitingReceipt || buyInFlight.current) return;
     operationFee.approved.current = operationFee.plan;
     if (!review || submitting) return;
@@ -532,7 +581,7 @@ function AndroidBuyConfirmScreen() {
     }
 
     openApprovalAuth('buy');
-  }, [awaitingReceipt, missingTrxSun, operationFee.plan, operationFee.approved, notice, openApprovalAuth, review, submitting, t]);
+  }, [awaitingReceipt, missingTrxSun, operationFee.plan, operationFee.approved, notice, openApprovalAuth, review, submitting, t, warnIfActive]);
 
 
   const handlePasscodeDigit = useCallback((digit: string) => {
@@ -596,7 +645,7 @@ function AndroidBuyConfirmScreen() {
           message={
             refreshing
               ? t('Updating buy review...')
-              : approvalStatusMessage
+              : [pendingDebitLabel, approvalStatusMessage].filter(Boolean).join('\n')
           }
         />
         <ScrollView

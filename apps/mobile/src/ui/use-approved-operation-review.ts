@@ -3,7 +3,10 @@ import { useIsFocused } from '@react-navigation/native';
 import { useRouter } from 'expo-router';
 import { useI18n } from '../i18n';
 import { useNotice } from '../notice/notice-provider';
-import { startApprovedOperation, type ApprovedOperationContext } from '../services/wallet/approved-operation';
+import { notifyReceiptBroadcastAcknowledged } from '../notice/receipt-monitor-events';
+import { isApprovedOperationActive, type ApprovedOperationContext } from '../services/wallet/approved-operation';
+import { startApprovedOperationWithDebit, type PendingDebit, type OutgoingPrincipal } from '../services/wallet/pending-debit';
+import { operationLabels } from '../services/wallet/operation-receipts';
 import type { EnergyResalePurpose } from '../services/energy-resale';
 
 type Destination = '/wallet' | '/liquidity-controller' | '/ambassador-program';
@@ -16,13 +19,23 @@ export function useApprovedOperationReview(destination: Destination, preserveNot
   const router = useRouter();
   const notice = useNotice();
   const { t } = useI18n();
-  const activeJob = useRef<ReturnType<typeof startApprovedOperation<void>>>(null);
+  const activeJob = useRef<ReturnType<typeof startApprovedOperationWithDebit<void>>>(null);
 
   const continueApproved = useCallback(() => activeJob.current?.sendToBackground() ?? false, []);
+  const progressMessage = useCallback((purpose: EnergyResalePurpose) =>
+    t('In progress: {{operation}}. Do not submit it again.', { operation: t(operationLabels[purpose]) }), [t]);
+  const warnIfActive = useCallback((wallet: string, purpose: EnergyResalePurpose) => {
+    if (!isApprovedOperationActive(wallet, purpose)) return false;
+    notice.showNeutralNotice(progressMessage(purpose), 4500);
+    return true;
+  }, [notice, progressMessage]);
   const runApproved = useCallback(async (wallet: string, purpose: EnergyResalePurpose,
-    work: (context: ApprovedOperationContext) => Promise<void>) => {
+    work: (context: ApprovedOperationContext, debit: PendingDebit) => Promise<void>,
+    principal?: OutgoingPrincipal) => {
     if (!currentFocus.current) return;
-    const job = startApprovedOperation(wallet, purpose, work, () => {
+    let clearProgress: (() => void) | undefined;
+    const job = startApprovedOperationWithDebit(wallet, purpose, principal, work, () => {
+      clearProgress = notice.showOperationProgress(progressMessage(purpose));
       preserveNoticeOnExit.current = true;
       if (currentFocus.current) {
         currentFocus.current = false;
@@ -30,7 +43,7 @@ export function useApprovedOperationReview(destination: Destination, preserveNot
       }
     });
     if (!job) {
-      notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 3000);
+      warnIfActive(wallet, purpose);
       return;
     }
     // Also preserve a result if the user leaves manually before the deadline.
@@ -39,8 +52,10 @@ export function useApprovedOperationReview(destination: Destination, preserveNot
     try {
       await job.done;
     } finally {
+      clearProgress?.();
       if (activeJob.current === job) activeJob.current = null;
+      notifyReceiptBroadcastAcknowledged();
     }
-  }, [destination, notice, preserveNoticeOnExit, router, t]);
-  return { runApproved, continueApproved };
+  }, [destination, notice, preserveNoticeOnExit, progressMessage, router, warnIfActive]);
+  return { runApproved, continueApproved, warnIfActive };
 }

@@ -91,7 +91,7 @@ export default function AmbassadorWithdrawConfirmScreen() {
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'withdraw' | 'rent'>('withdraw');
   const preserveNoticeOnExitRef = useRef(false);
-  const { runApproved, continueApproved } = useApprovedOperationReview('/ambassador-program', preserveNoticeOnExitRef);
+  const { runApproved, continueApproved, warnIfActive } = useApprovedOperationReview('/ambassador-program', preserveNoticeOnExitRef);
   const burnWarningShownRef = useRef(false);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
 
@@ -256,11 +256,13 @@ export default function AmbassadorWithdrawConfirmScreen() {
       return true;
     } catch (error) {
       console.warn(error);
+      if (error instanceof RentalDeliveryPendingError) {
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return false;
+      }
       setErrorText(error instanceof Error ? error.message : t('Energy rental failed.'));
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Energy rental failed.'),
-        4200
-      );
+      notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Energy rental failed.'),
+        t('Energy rental failed.'));
       return false;
     } finally {
       setEnergyRenting(false);
@@ -283,14 +285,14 @@ export default function AmbassadorWithdrawConfirmScreen() {
       setApprovalStatusTitle(t('Sending withdrawal'));
       setApprovalStatusMessage(t('Submitting withdrawal to the network...'));
       const receipt = await withdrawAmbassadorRewards(operationFee.approved.current ?? undefined);
-      await completeEnergyRental('ambassador_withdraw', review.wallet.address, receipt.txId).catch(console.warn);
 
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
       setPasscodeDigits('');
       triggerWalletDataRefresh();
       preserveNoticeOnExitRef.current = true;
-      confirmedNotice(receipt.txId, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador withdrawal') }), '/ambassador-program', isBackground());
+      confirmedNotice(receipt.txId, review.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Ambassador withdrawal') }), '/ambassador-program', isBackground());
+      await completeEnergyRental('ambassador_withdraw', review.wallet.address, receipt.txId).catch(console.warn);
     } catch (error) {
       console.warn(error);
       if (error instanceof ConfirmationPendingError) {
@@ -302,9 +304,9 @@ export default function AmbassadorWithdrawConfirmScreen() {
         return;
       }
       if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
-        t('{{operation}} failed on TRON.', { operation: t('Operation: Ambassador withdrawal') }));
-      else notice.showNotice({ type: 'error', message: error instanceof Error ? t(error.message) : t('Ambassador withdrawal failed.'),
-        duration: 3400, persistOnRouteChange: true });
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Ambassador withdrawal') }), review.wallet.address);
+      else notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Ambassador withdrawal failed.'),
+        t('Ambassador withdrawal failed.'));
     } finally {
       setSubmitting(false);
       setApprovalStatusTitle('');
@@ -437,11 +439,12 @@ export default function AmbassadorWithdrawConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
+    if (review && warnIfActive(review.wallet.address, 'ambassador_withdraw')) return;
     if (!operationFee.plan) return;
     operationFee.approved.current = operationFee.plan;
     if (!review || submitting || missingTrxSun > 0) return;
     openApprovalAuth('withdraw');
-  }, [missingTrxSun, operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting]);
+  }, [missingTrxSun, operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting, warnIfActive]);
 
 
   if (loading && !review) {

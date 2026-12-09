@@ -1,11 +1,21 @@
 import type { EnergyResalePurpose } from '../energy-resale';
 
 export const APPROVAL_REVIEW_WAIT_MS = 3000;
-const activeOperations = new Set<string>();
+const activeOperations = new Map<string, { maySign: boolean }>();
 export type ApprovedOperationContext = { isBackground: () => boolean; sendToBackground: () => boolean };
 
 export function isApprovedOperationActive(wallet: string, purpose: EnergyResalePurpose) {
   return activeOperations.has(`${wallet}:${purpose}`);
+}
+
+export function invalidateApprovedSigningAfterAppBackground() {
+  for (const job of activeOperations.values()) job.maySign = false;
+}
+
+export function assertApprovedSigningStillActive(wallet: string, purpose: EnergyResalePurpose) {
+  if (activeOperations.get(`${wallet}:${purpose}`)?.maySign === false) {
+    throw new Error('You left the app. Reopen and confirm the operation again.');
+  }
 }
 
 // The review deadline only releases the UI. It never cancels or retries the job.
@@ -14,7 +24,7 @@ export function startApprovedOperation<T>(wallet: string, purpose: EnergyResaleP
   run: (context: ApprovedOperationContext) => T | Promise<T>, onBackground: () => void) {
   if (isApprovedOperationActive(wallet, purpose)) return null;
   const key = `${wallet}:${purpose}`;
-  activeOperations.add(key);
+  activeOperations.set(key, { maySign: true });
   let background = false;
   let settled = false;
   const sendToBackground = () => {

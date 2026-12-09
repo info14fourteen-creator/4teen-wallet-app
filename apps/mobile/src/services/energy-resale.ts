@@ -34,6 +34,7 @@ export type EnergyResaleQuote = {
   label?: string;
   orderId?: string;
   quoteId?: string;
+  slug?: string;
   expiresAt?: string | null;
 };
 
@@ -71,7 +72,7 @@ export type EnergyResaleProgress = {
 };
 
 export class RentalDeliveryPendingError extends Error {
-  constructor(readonly orderId: string) {
+  constructor(readonly orderId: string, readonly paymentConfirmed = false, readonly proofCanBeRetried = false) {
     super('Rental delivery is pending. Do not pay again.');
   }
 }
@@ -99,10 +100,18 @@ export async function readRecordedRental(quote: EnergyResaleQuote) {
   return saved;
 }
 
-export async function verifyDeliveredRental(quote: EnergyResaleQuote) {
+function isExpiredResourceDelivery(order: Record<string, unknown>) {
+  return order.paymentStatus === 'confirmed' && order.fulfillmentClosed === 'resources_expired' &&
+    (order.fulfillmentStatus === 'completed' ||
+      (order.fulfillmentStatus === 'partial' && order.fulfillmentPaused === true));
+}
+
+export async function verifyDeliveredRental(quote: EnergyResaleQuote, options?: { allowActiveAdvance?: boolean }) {
   const saved = await readRecordedRental(quote);
   if (!saved || !quote.orderId) throw new Error('Stored rental requires reconciliation');
-  const response = await fetchWithRentalTimeout(`https://tronix.rent/v1/energy/orders/${encodeURIComponent(quote.orderId)}`, {})
+  const orderUrl = `https://tronix.rent/v1/energy/orders/${encodeURIComponent(quote.orderId)}`;
+  const response = await fetchWithRentalTimeout(
+    options?.allowActiveAdvance === true ? `${orderUrl}?walletExecutionVersion=2` : orderUrl, {})
     .catch(() => { throw new RentalDeliveryPendingError(quote.orderId!); });
   if (!response.ok) throw new RentalDeliveryPendingError(quote.orderId);
   const { ok, result } = (await readJson(response)) ?? {};
@@ -112,8 +121,7 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote) {
     throw new Error(translateNow('Stored rental requires reconciliation'));
   }
   if (result.paymentTxHash === saved.txId) {
-    if (quote.purpose === 'swap' && result.paymentStatus === 'confirmed' && result.fulfillmentStatus === 'partial' &&
-        result.fulfillmentPaused === true && result.fulfillmentClosed === 'resources_expired') {
+    if (isExpiredResourceDelivery(result)) {
       throw new RentalDeliveryFailedError(quote.orderId, 'expired');
     }
     if (result.paymentStatus === 'failed' && result.fulfillmentStatus === 'failed') {
@@ -130,10 +138,27 @@ export async function verifyDeliveredRental(quote: EnergyResaleQuote) {
       throw new RentalDeliveryFailedError(quote.orderId, 'failed');
     }
   }
-  if (result.paymentTxHash !== saved.txId || result.paymentStatus !== 'confirmed' || result.fulfillmentStatus !== 'completed' ||
+  const advanceReady = options?.allowActiveAdvance === true && result.paymentStatus === 'submitted' &&
+    result.walletExecutionReady === true && result.fulfillmentPaused !== true &&
+    typeof result.walletExecutionExpiresAt === 'string' && Date.parse(result.walletExecutionExpiresAt) > Date.now();
+  // A managed response can explicitly report expired or otherwise unusable resources,
+  // even once payment has settled. Preserve the older non-managed flow only.
+  const settledReady = result.paymentStatus === 'confirmed' &&
+    ((result.providerCode !== 'wallet-funded' && result.walletExecutionReady === undefined &&
+      result.walletExecutionExpiresAt === undefined) || (result.walletExecutionReady === true &&
+      typeof result.walletExecutionExpiresAt === 'string' && Date.parse(result.walletExecutionExpiresAt) > Date.now()));
+  // Early execution is permitted only by the broker's explicit proof for
+  // this delivery. Recovery/closing paths still require a completed rental.
+  const deliveryUsable = result.fulfillmentStatus === 'completed' ||
+    (options?.allowActiveAdvance === true && result.providerCode === 'wallet-funded' &&
+      result.fulfillmentStatus === 'partial' && result.walletExecutionStage === 'included' &&
+      result.fulfillmentPaused !== true && result.walletExecutionReady === true);
+  if (result.paymentTxHash !== saved.txId || (!settledReady && !advanceReady) || !deliveryUsable ||
       !(Number(result.energyAmount) >= Number(quote.energyQuantity)) ||
       !(Number(result.bandwidthAmount) >= Number(quote.bandwidthQuantity ?? 0))) {
-    throw new RentalDeliveryPendingError(quote.orderId);
+    const matchedPayment = result.paymentTxHash === saved.txId;
+    throw new RentalDeliveryPendingError(quote.orderId, matchedPayment && result.paymentStatus === 'confirmed',
+      matchedPayment || !result.paymentTxHash);
   }
   return saved.txId;
 }
@@ -152,40 +177,133 @@ export async function verifySwapRentalCanBeClosed(quote: EnergyResaleQuote) {
 // Only release the local slot. The original payment and provider record remain
 // intact. A missing or still-processing order never authorizes a new payment.
 export async function detachSettledTransferRental(wallet: string, orderId: string, expectedQuote?: EnergyResaleQuote) {
+  const close = await prepareSettledTransferRentalDetach(wallet, orderId, expectedQuote);
+  await close();
+}
+
+// Check the evidence before the caller archives its operation, but keep the
+// pending rental slot until the caller has durably recorded that closure.
+export async function prepareSettledTransferRentalDetach(wallet: string, orderId: string, expectedQuote?: EnergyResaleQuote,
+  mode: 'settled' | 'explicit-expired-close' = 'settled') {
   const key = pendingRentalKey('send_transfer', wallet);
   if (rentalInflight.has(key)) throw new RentalDeliveryPendingError(orderId);
   const pending = await getPendingEnergyRentalQuote('send_transfer', wallet);
   if (pending && pending.orderId !== orderId) throw new Error('Stored rental requires reconciliation');
   const recorded = pending ?? expectedQuote;
-  if (!recorded) throw new Error('Stored rental requires reconciliation');
+  if (!recorded || recorded.mode !== 'tronix' || recorded.wallet !== wallet ||
+      recorded.purpose !== 'send_transfer' || recorded.orderId !== orderId ||
+      (expectedQuote && (expectedQuote.paymentAddress !== recorded.paymentAddress || expectedQuote.amountSun !== recorded.amountSun))) {
+    throw new Error('Stored rental requires reconciliation');
+  }
   const payment = await readRecordedRental(recorded);
   const response = await fetchWithRentalTimeout(`https://tronix.rent/v1/energy/orders/${encodeURIComponent(orderId)}`, {})
     .catch(() => { throw new RentalDeliveryPendingError(orderId); });
   const payload = response.ok ? await readJson(response) : null;
-  if (payload?.ok !== true || !payload.result ||
-      !canDetachTransferRental(recorded, payload.result, payment?.txId ?? null)) {
-    throw new RentalDeliveryPendingError(orderId);
+  const order = payload?.ok === true ? payload.result : null;
+  const paymentConfirmed = Boolean(payment && order?.orderId === orderId && order.receiverAddress === wallet &&
+    order.paymentAddress === recorded.paymentAddress && String(order.paymentAmountSun) === recorded.amountSun &&
+    order.paymentTxHash === payment.txId && order.paymentStatus === 'confirmed');
+  const expired = paymentConfirmed && isExpiredResourceDelivery(order);
+  if (mode === 'explicit-expired-close') {
+    if (!expired) throw new RentalDeliveryPendingError(orderId, paymentConfirmed);
+  } else {
+    if (expired) throw new RentalDeliveryFailedError(orderId, 'expired');
+    if (paymentConfirmed && order.fulfillmentStatus !== 'completed' && order.fulfillmentPaused === true) {
+      throw new RentalDeliveryFailedError(orderId, 'paused');
+    }
+    if (!order || !canDetachTransferRental(recorded, order, payment?.txId ?? null)) {
+      throw new RentalDeliveryPendingError(orderId, paymentConfirmed);
+    }
   }
-  if ((await getPendingEnergyRentalQuote('send_transfer', wallet))?.orderId === orderId) {
+  return async () => {
+    if (rentalInflight.has(key)) throw new RentalDeliveryPendingError(orderId, paymentConfirmed);
+    const current = await getPendingEnergyRentalQuote('send_transfer', wallet);
+    if (!current) return;
+    if (current.orderId !== orderId || current.paymentAddress !== recorded.paymentAddress || current.amountSun !== recorded.amountSun) {
+      throw new Error('Stored rental requires reconciliation');
+    }
     await AsyncStorage.removeItem(key);
+  };
+}
+
+export async function closeExpiredSendTransfer(wallet: string, orderId: string) {
+  const { archiveUnsentTransfer } = await import('./wallet/operation-ledger');
+  try {
+    return await archiveUnsentTransfer(wallet, orderId,
+      quote => prepareSettledTransferRentalDetach(wallet, orderId, quote, 'explicit-expired-close'));
+  } catch (error) {
+    if (error instanceof RentalDeliveryPendingError) return false;
+    throw error;
+  }
+}
+
+export async function closeSettledSendTransfer(wallet: string, orderId: string) {
+  const { archiveUnsentTransfer } = await import('./wallet/operation-ledger');
+  return archiveUnsentTransfer(wallet, orderId, quote => prepareSettledTransferRentalDetach(wallet, orderId, quote));
+}
+
+export async function recoverSendRentalForReview(quote: EnergyResaleQuote, allowed: () => boolean, canClose = true):
+  Promise<{ status: 'delivered'; txId: string } | { status: 'closed' }> {
+  if (quote.purpose !== 'send_transfer' || !quote.wallet || !quote.orderId) {
+    throw new Error('Stored rental requires reconciliation');
+  }
+  try {
+    return { status: 'delivered', txId: await recoverRecordedRentalOnReturn(quote, allowed) };
+  } catch (error) {
+    if (!canClose || !(error instanceof RentalDeliveryFailedError) || error.status !== 'expired' || !allowed()) throw error;
+    // The broker has reported terminal resource expiry, not merely an elapsed
+    // payment window. The ledger close checks again and refuses a signed SEND.
+    if (!await closeExpiredSendTransfer(quote.wallet, quote.orderId)) throw error;
+    return { status: 'closed' };
   }
 }
 
 export async function reconcilePaidRental(quote: EnergyResaleQuote) {
+  return recoverRecordedRentalOnReturn(quote);
+}
+
+const recoveryProofAttempts = new Map<string, number>();
+const RECOVERY_PROOF_INTERVAL_MS = 30_000;
+
+// Recover protocol delivery, not authorization to spend. This is safe to call
+// from a status check or when returning to the app after a process restart.
+export async function recoverRecordedRentalOnReturn(quote: EnergyResaleQuote, allowed = () => true) {
   try {
     return await verifyDeliveredRental(quote);
   } catch (error) {
-    if (!(error instanceof RentalDeliveryPendingError)) throw error;
-    await registerRecordedRentalPayment(quote);
-    return verifyDeliveredRental(quote);
+    if (!(error instanceof RentalDeliveryPendingError) || !error.proofCanBeRetried ||
+        !quote.wallet || !quote.orderId || !allowed()) throw error;
+    const purpose = quote.purpose as EnergyResalePurpose;
+    const key = pendingRentalKey(purpose, quote.wallet);
+    if (rentalInflight.has(key)) throw error;
+    const current = await getPendingEnergyRentalQuote(purpose, quote.wallet);
+    if (!current || current.orderId !== quote.orderId || current.paymentAddress !== quote.paymentAddress ||
+        current.amountSun !== quote.amountSun || current.amountTrx !== quote.amountTrx) throw error;
+    const payment = await readRecordedRental(current);
+    if (!payment || !allowed() || rentalInflight.has(key)) throw error;
+    const proofKey = `${current.orderId}:${payment.txId}`;
+    const now = Date.now();
+    for (const [prior, timestamp] of recoveryProofAttempts) {
+      if (now - timestamp >= RECOVERY_PROOF_INTERVAL_MS) recoveryProofAttempts.delete(prior);
+    }
+    if (recoveryProofAttempts.has(proofKey)) throw error;
+    recoveryProofAttempts.set(proofKey, now);
+    await registerRecordedRentalPayment(current, undefined, { expectedHash: payment.txId, allowed });
+    if (!allowed()) throw error;
+    return verifyDeliveredRental(current);
   }
 }
 
-async function registerRecordedRentalPayment(quote: EnergyResaleQuote, metadata?: Record<string, unknown>) {
+async function registerRecordedRentalPayment(quote: EnergyResaleQuote, metadata?: Record<string, unknown>,
+  recovery?: { expectedHash: string; allowed: () => boolean }) {
   const payment = await readRecordedRental(quote);
   if (!payment || !quote.orderId || !quote.wallet) throw new Error('Stored rental requires reconciliation');
+  if (recovery && (payment.txId !== recovery.expectedHash || !recovery.allowed() ||
+      rentalInflight.has(pendingRentalKey(quote.purpose, quote.wallet)))) return;
+  const slug = quote.purpose === 'ambassador_registration' ? quote.slug : undefined;
+  if (quote.purpose === 'ambassador_registration' && (typeof slug !== 'string' || !/^[a-z0-9_-]{3,24}$/.test(slug))) return;
   await confirmEnergyResalePayment({
-    metadata,
+    metadata: slug ? { ...metadata, slug } : metadata,
     purpose: quote.purpose as EnergyResalePurpose,
     wallet: quote.wallet,
     rentalOrderId: quote.orderId,
@@ -371,7 +489,11 @@ export async function getEnergyResaleQuote(input: {
       })
     );
 
-    return payload.result || null;
+    const quote = payload.result;
+    // TRON does not allow a native payment to its own sender. Such a
+    // fresh quote is not executable; review the network fee without it.
+    if (quote?.paymentAddress?.trim() === input.wallet.trim()) return null;
+    return quote || null;
   } catch (error) {
     console.info('[4TEEN] energy resale quote unavailable:', error);
     return null;
@@ -542,7 +664,7 @@ async function waitForEnergyResaleReady(input: {
   );
 }
 
-const rentalInflight = new Map<string, Promise<unknown>>();
+const rentalInflight = new Map<string, ReturnType<typeof rentEnergyOnce>>();
 function pendingRentalKey(purpose: string, wallet: string) {
   return `pending-rental:v1:${wallet}:${purpose}`;
 }
@@ -598,14 +720,15 @@ export async function completeEnergyRental(purpose: EnergyResalePurpose, wallet:
 }
 
 export async function reconcileConfirmedSendRental(wallet: string, txId: string,
-  receipt: Parameters<typeof import('./wallet/operation-ledger').reconcileConfirmedSendLedger>[2]) {
+  receipt: Parameters<typeof import('./wallet/operation-ledger').reconcileConfirmedSendLedger>[2],
+  outcome: 'confirmed' | 'failed' = 'confirmed') {
   const { reconcileConfirmedSendLedger } = await import('./wallet/operation-ledger');
   return reconcileConfirmedSendLedger(wallet, txId, receipt, async orderId => {
     if (!orderId) return;
     const pending = await getPendingEnergyRentalQuote('send_transfer', wallet);
     if (pending?.orderId === orderId) await AsyncStorage.removeItem(pendingRentalKey('send_transfer', wallet));
     // Keep the matching rental payment proof and never clear an unrelated lease.
-  });
+  }, outcome);
 }
 
 type RentalInput = {
@@ -633,9 +756,19 @@ async function rentEnergyOnce(input: RentalInput) {
   if (saved && saved.orderId !== input.quote.orderId) {
     throw new RentalDeliveryPendingError(saved.orderId!);
   }
-  const quote = saved || input.quote;
+  let quote = saved || input.quote;
   if (quote.mode !== 'tronix' || !quote.orderId || quote.wallet !== input.wallet || quote.purpose !== input.purpose) {
     throw new Error('A valid TronixRent order is required before payment');
+  }
+  const orderId = quote.orderId;
+  if (quote.purpose === 'ambassador_registration') {
+    const slug = quote.slug ?? input.quote.slug ?? input.metadata?.slug;
+    if (typeof slug !== 'string' || !/^[a-z0-9_-]{3,24}$/.test(slug) ||
+        (input.quote.slug !== undefined && input.quote.slug !== slug) ||
+        (input.metadata?.slug !== undefined && input.metadata.slug !== slug)) {
+      throw new Error('The original ambassador slug is required to confirm this rental.');
+    }
+    if (quote.slug !== slug) quote = { ...quote, slug };
   }
   if (quote.expiresAt && Date.parse(quote.expiresAt) <= Date.now()) {
     const payment = await getRecordedTransfer(`rental:${input.wallet}:${quote.orderId}`);
@@ -644,7 +777,7 @@ async function rentEnergyOnce(input: RentalInput) {
       throw new Error('Transaction fee expired. Refresh before approval.');
     }
   }
-  if (!saved) await AsyncStorage.setItem(pendingRentalKey(input.purpose, input.wallet), JSON.stringify(quote));
+  if (saved !== quote) await AsyncStorage.setItem(pendingRentalKey(input.purpose, input.wallet), JSON.stringify(quote));
   const paymentKey = `rental:${input.wallet}:${quote.orderId}`;
   const payment = await runRecordedTransfer({
     key: paymentKey,
@@ -655,6 +788,7 @@ async function rentEnergyOnce(input: RentalInput) {
       amount: quote.amountTrx,
       expectedWalletAddress: input.wallet,
       expectedWalletId: input.walletId,
+      approvedSigningPurpose: input.purpose,
       maxNetworkFeeSun: input.maxPaymentNetworkFeeSun,
       beforeBroadcast,
     }),
@@ -668,23 +802,30 @@ async function rentEnergyOnce(input: RentalInput) {
   input.onProgress?.({
     step: 'payment-submitted',
     message: translateNow(
-      'Energy rental payment sent. Waiting for network confirmation before the final transaction can continue...'
+      'Waiting for Energy distribution...'
     ),
   });
 
   // The broker verifies the payment (and can find it independently as well).
   // A slow local receipt is not a reason to restart or fund another rental.
+  let proofInFlight: Promise<void> | undefined;
   for (let attempt = 0; attempt < 67; attempt += 1) {
     try {
-      await verifyDeliveredRental(quote);
+      await verifyDeliveredRental(quote, { allowActiveAdvance: true });
       input.onProgress?.({ step: 'energy-ready', message: translateNow('Energy is live. Continuing transaction...') });
       return { payment, confirmation: { status: 'completed' } };
     } catch (error) {
       if (!(error instanceof RentalDeliveryPendingError)) throw error;
       if (attempt === 66) throw error;
-      if (attempt < 4 || attempt % 6 === 0) await registerRecordedRentalPayment(quote, input.metadata);
-      await wait(5000);
+      if (!proofInFlight && error.proofCanBeRetried && (attempt < 4 || attempt % 6 === 0)) {
+        // Poll delivery independently of a slow first-block lookup. This is the
+        // same already-signed payment proof, never another broadcast.
+        proofInFlight = registerRecordedRentalPayment(quote, input.metadata)
+          .catch(() => {})
+          .finally(() => { proofInFlight = undefined; });
+      }
+      await wait(attempt < 5 ? 2000 : 5000);
     }
   }
-  throw new RentalDeliveryPendingError(quote.orderId);
+  throw new RentalDeliveryPendingError(orderId);
 }

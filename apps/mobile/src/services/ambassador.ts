@@ -1121,6 +1121,7 @@ export async function registerAmbassadorWithOptions(
   const tronWeb = createTronWeb(privateKey, wallet.address);
   const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
     approval: options?.feeApproval, identity: JSON.stringify(['register', slugHash]),
+    rentalMetadata: { slug: normalizedSlug },
     contractAddress: FOURTEEN_CONTROLLER_ADDRESS, functionSelector: 'registerAsAmbassador(bytes32,bytes32)',
     parameters: [{ type: 'bytes32', value: slugHash }, { type: 'bytes32', value: ZERO_BYTES32 }] });
 

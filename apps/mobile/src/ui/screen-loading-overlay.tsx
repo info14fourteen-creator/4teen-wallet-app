@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
 
+import { useNoticePresentationBlock } from '../notice/notice-provider';
 import { colors } from '../theme/tokens';
 import ThinOrangeLoader from './thin-orange-loader';
 
@@ -19,6 +21,8 @@ export default function ScreenLoadingOverlay({
 }: ScreenLoadingOverlayProps) {
   const opacity = useRef(new Animated.Value(visible ? 1 : 0)).current;
   const [mounted, setMounted] = useState(visible);
+  const focused = useIsFocused();
+  useNoticePresentationBlock(focused && (visible || mounted));
 
   useEffect(() => {
     if (visible) {
