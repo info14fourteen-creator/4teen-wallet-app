@@ -774,6 +774,7 @@ export async function reconcileFinalContractHistory(wallet: string, purpose: Ene
 
 type RentalInput = {
   maxPaymentNetworkFeeSun?: number;
+  beforePaymentSign?: () => void;
   purpose: EnergyResalePurpose;
   wallet: string;
   walletId?: string;
@@ -830,6 +831,12 @@ async function rentEnergyOnce(input: RentalInput) {
       expectedWalletAddress: input.wallet,
       expectedWalletId: input.walletId,
       approvedSigningPurpose: input.purpose,
+      beforeApprovedSign: () => {
+        if (quote.expiresAt && Date.parse(quote.expiresAt) <= Date.now()) {
+          throw new Error('Transaction fee expired. Refresh before approval.');
+        }
+        input.beforePaymentSign?.();
+      },
       maxNetworkFeeSun: input.maxPaymentNetworkFeeSun,
       beforeBroadcast,
     }),

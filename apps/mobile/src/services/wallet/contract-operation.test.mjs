@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as feeSimulation from './tron-fee.ts';
 import * as confirmationPoll from './confirmation-poll.ts';
 import * as transferFee from './transfer-fee.ts';
+import * as approvedOperation from './approved-operation.ts';
 
 function load(name, dependencies) {
   const module = { exports: {} };
@@ -17,7 +18,7 @@ function load(name, dependencies) {
   } });
   return module.exports;
 }
-function scenario() {
+function scenario(signing = approvedOperation) {
   const values = new Map();
   const events = [];
   const state = { buys: 0, sends: 0, signs: 0, drafts: 0, feeLimit: 0, energy: 1000, deliveredEnergy: 1000, deliveredBandwidth: 2000, fee: 100, estimateFails: false, constantFails: false, deliveryFails: false, confirmFails: false, writeFails: false, pending: null };
@@ -60,9 +61,7 @@ function scenario() {
       recordPaidOperationStoppedBeforeBroadcast: async stop => events.push(stop),
     },
     './recorded-transfer': recorded, './operation-ledger': ledger, './operation-fee': fee, './confirmation-poll': confirmationPoll,
-    './approved-operation': { assertApprovedSigningStillActive() {
-      if (state.revokeSigning) throw new Error('App was locked. Confirm the operation again.');
-    } },
+    './approved-operation': signing,
     '../swap/universal-route': { MAX_SWAP_BANDWIDTH: 4096,
       resourceDeficits: (stages, available, payment = 0) => {
         let { staked, free } = available;
@@ -515,6 +514,56 @@ test('first-use Swap waits for both resources and does not pay a second time for
   await s.restart().executeContractOperation({ ...common, stage: 'swap' });
   assert.equal(s.state.buys, 1);
   assert.equal(s.state.sends, 2);
+});
+
+test('returning unlocked after approve broadcasts the same swap once and refreshes the suspended transaction', async () => {
+  const s = scenario();
+  s.state.ownFree = 268;
+  s.state.deliveredEnergy = 2000;
+  const quote = { ...s.input.approval.quote, purpose: 'swap', energyQuantity: 2000 };
+  const approval = { ...s.input.approval, purpose: 'swap', quote, maxFeeSun: 15000 };
+  const common = { ...s.input, approval, identity: 'one-confirmation-swap',
+    swapAfterApproval: { estimatedEnergy: 1000, estimatedBandwidth: 300 } };
+  let gateReached;
+  let releaseRPC;
+  const waitingForRPC = new Promise(resolve => { gateReached = resolve; });
+  const heldRPC = new Promise(resolve => { releaseRPC = resolve; });
+  const build = s.input.tronWeb.transactionBuilder.triggerSmartContract;
+  let suspendNextBuild = true;
+  let swapDrafts = 0;
+  s.input.tronWeb.transactionBuilder.triggerSmartContract = async (...args) => {
+    if (args[1] === 'swap()') {
+      swapDrafts++;
+      if (suspendNextBuild) {
+        suspendNextBuild = false;
+        gateReached();
+        await heldRPC;
+      }
+    }
+    return build(...args);
+  };
+  const job = approvedOperation.startApprovedOperation('wallet', 'swap', async () => {
+    await s.executeContractOperation({ ...common, stage: 'approval', functionSelector: 'approve()' });
+    return s.executeContractOperation({ ...common, stage: 'swap', functionSelector: 'swap()' });
+  }, () => {});
+  await waitingForRPC;
+  approvedOperation.pauseApprovedSigning();
+  approvedOperation.setApprovedSigningWalletLocked(true);
+  releaseRPC();
+  try {
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    await flush();
+    assert.deepEqual([s.state.buys, s.state.signs, s.state.sends], [1, 1, 1]);
+    approvedOperation.resumeApprovedSigning();
+    await flush();
+    assert.deepEqual([s.state.buys, s.state.signs, s.state.sends], [1, 1, 1]);
+  } finally {
+    approvedOperation.resumeApprovedSigning();
+    approvedOperation.setApprovedSigningWalletLocked(false);
+  }
+  await job.done;
+  assert.equal(swapDrafts, 2, 'the draft prepared before suspension must not be signed');
+  assert.deepEqual([s.state.buys, s.state.signs, s.state.sends], [1, 2, 2]);
 });
 
 for (const cases of ['no rental', 'short quoted Energy', 'short quoted Bandwidth', 'short delivered Bandwidth']) {

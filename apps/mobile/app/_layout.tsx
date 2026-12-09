@@ -18,7 +18,7 @@ import { NoticeProvider, useNotice } from '../src/notice/notice-provider';
 import { useOperationReceiptMonitor } from '../src/notice/use-operation-receipt-monitor';
 import { useIncomingTransferNotifications } from '../src/notice/use-incoming-transfer-notifications';
 import { useIncomingPush } from '../src/notice/use-incoming-push';
-import { invalidateApprovedSigningAfterAppBackground } from '../src/services/wallet/approved-operation';
+import { pauseApprovedSigning, resumeApprovedSigning, setApprovedSigningWalletLocked } from '../src/services/wallet/approved-operation';
 import { I18nProvider } from '../src/i18n';
 import { useWalletSession, WalletSessionProvider } from '../src/wallet/wallet-session';
 import { SearchProvider } from '../src/search/search-provider';
@@ -97,6 +97,9 @@ function LayoutContent() {
   useIncomingPush(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock');
   const showSharedNavigation = shouldRenderSharedNavigation(pathname, rootSegment, { hasWallet });
   const backgroundedAtRef = useRef<number | null>(null);
+  const appStateRevision = useRef(0);
+  const currentPathRef = useRef(pathname);
+  currentPathRef.current = pathname;
   const protectedAppRef = useRef(false);
   const stablePathTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -350,14 +353,21 @@ function LayoutContent() {
   );
 
   useEffect(() => {
+    if (pathname === '/unlock') setApprovedSigningWalletLocked(true);
+  }, [pathname]);
+
+  useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         const backgroundedAt = backgroundedAtRef.current;
-        backgroundedAtRef.current = null;
-
-        if (!backgroundedAt) {
-          return;
-        }
+        if (backgroundedAt === null) return;
+        const revision = ++appStateRevision.current;
+        const isCurrent = () => revision === appStateRevision.current;
+        const finishResume = () => {
+          backgroundedAtRef.current = null;
+          if (currentPathRef.current === '/unlock') setApprovedSigningWalletLocked(true);
+          resumeApprovedSigning();
+        };
 
         void (async () => {
           if (isWalletDeletionRunning() || isLocalDeletionInProgress()) {
@@ -367,19 +377,23 @@ function LayoutContent() {
             await reloadAppAsync().catch(() => setResumeShieldVisible(false));
             return;
           }
-          const protectedApp = await hasPasscode().catch(() => false);
+          const protectedApp = await hasPasscode().catch(() => true);
+          if (!isCurrent()) return;
           protectedAppRef.current = protectedApp;
 
           if (!protectedApp) {
             setResumeShieldVisible(false);
+            finishResume();
             return;
           }
 
           const autoLockMode = await getAutoLockMode().catch(() => '1m' as const);
+          if (!isCurrent()) return;
           const autoLockDelayMs = getAutoLockDelayMs(autoLockMode);
 
           if (autoLockDelayMs === null) {
             setResumeShieldVisible(false);
+            finishResume();
             return;
           }
 
@@ -391,28 +405,33 @@ function LayoutContent() {
             await reloadAppAsync().catch(() => setResumeShieldVisible(false));
             return;
           }
-          const isUnlockRoute = pathname === '/unlock';
-          const isPasscodeSetupRoute = pathname === '/create-passcode' || pathname === '/confirm-passcode';
-          const isScanRoute = pathname === '/scan';
+          const currentPath = currentPathRef.current;
+          const isUnlockRoute = currentPath === '/unlock';
+          const isPasscodeSetupRoute = currentPath === '/create-passcode' || currentPath === '/confirm-passcode';
+          const isScanRoute = currentPath === '/scan';
 
           if (!isUnlockRoute && !isPasscodeSetupRoute && !isScanRoute && elapsed >= autoLockDelayMs) {
+            setApprovedSigningWalletLocked(true);
             router.replace('/unlock');
+            finishResume();
             return;
           }
 
           setResumeShieldVisible(false);
+          finishResume();
         })();
 
         return;
       }
 
       if (nextState === 'inactive' || nextState === 'background') {
-        backgroundedAtRef.current = Date.now();
-        // The in-app 3s handoff is not an OS background event. Revoking on
-        // actual exit prevents an unlocked callback racing the auto-lock screen.
-        if (nextState === 'background') invalidateApprovedSigningAfterAppBackground();
+        appStateRevision.current++;
+        backgroundedAtRef.current ??= Date.now();
+        // Keep the authorized job, but don't start new signatures before the
+        // same foreground/auto-lock check that protects the visible wallet.
+        pauseApprovedSigning();
 
-        if (protectedAppRef.current && pathname !== '/unlock') {
+        if (protectedAppRef.current && currentPathRef.current !== '/unlock') {
           setResumeShieldVisible(true);
         }
       }
@@ -421,7 +440,7 @@ function LayoutContent() {
     return () => {
       subscription.remove();
     };
-  }, [pathname, router]);
+  }, [router]);
 
   return (
     <>

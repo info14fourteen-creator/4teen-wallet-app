@@ -38,7 +38,7 @@ function load() {
     }
   }
   const deps = {
-    './approved-operation': { assertApprovedSigningStillActive() {} },
+    './approved-operation': { withApprovedSigning: action => action(0) },
     '../../notice/receipt-monitor-events': { notifyReceiptBroadcastAcknowledged: () => { state.wakeAtBroadcast = state.broadcasts; } },
     './confirmation-poll': { pollTransactionReceipt },
     './contract-operation': { executeContractOperation: async () => { throw new Error('Unexpected contract operation'); } },

@@ -71,21 +71,43 @@ test('an early pending receipt can release the review without a second navigatio
   assert.deepEqual(events, ['leave']);
 });
 
-test('navigating away inside the wallet allows an approved signature, but leaving the app revokes it', async () => {
-  const { startApprovedOperation, assertApprovedSigningStillActive, invalidateApprovedSigningAfterAppBackground } =
-    await import('./approved-operation.ts');
+test('OS background pauses a confirmed job without losing it or starting a duplicate', async () => {
+  const api = await import('./approved-operation.ts');
+  const { startApprovedOperation } = api;
   let resume;
   const wait = new Promise(resolve => { resume = resolve; });
+  const signs = [];
   const job = startApprovedOperation('wallet', 'swap', async ({ sendToBackground }) => {
     sendToBackground();
-    assert.doesNotThrow(() => assertApprovedSigningStillActive('wallet', 'swap'));
+    await api.withApprovedSigning(() => signs.push('approval'));
     await wait;
-    assertApprovedSigningStillActive('wallet', 'swap');
+    await api.withApprovedSigning(() => signs.push('swap'));
   }, () => {});
-  await Promise.resolve();
-  invalidateApprovedSigningAfterAppBackground();
+  let failure;
+  void job.done.catch(error => { failure = error; });
+  const frame = () => new Promise(resolve => setImmediate(resolve));
+  await frame();
+  const pause = api.pauseApprovedSigning;
+  pause();
   resume();
-  await assert.rejects(job.done, /confirm.*again/i);
-  const fresh = startApprovedOperation('wallet', 'swap', () => assertApprovedSigningStillActive('wallet', 'swap'), () => {});
-  await fresh.done;
+  try {
+    await frame();
+    assert.deepEqual(signs, ['approval'], 'must not start signing when backgrounded or locked');
+    assert.equal(failure?.message, undefined, 'switching apps must not fail the original job');
+    assert.equal(startApprovedOperation('wallet', 'swap', () => assert.fail('duplicate'), () => {}), null);
+    api.resumeApprovedSigning();
+    // A second switch in the same turn must still block the queued signature.
+    pause();
+    await frame();
+    assert.deepEqual(signs, ['approval']);
+    api.setApprovedSigningWalletLocked(true);
+    api.resumeApprovedSigning();
+    await frame();
+    assert.deepEqual(signs, ['approval'], 'foreground with wallet locked must not release signing');
+  } finally {
+    api.setApprovedSigningWalletLocked(false);
+    api.resumeApprovedSigning();
+  }
+  await job.done;
+  assert.deepEqual(signs, ['approval', 'swap']);
 });

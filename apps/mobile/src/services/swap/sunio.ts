@@ -33,7 +33,7 @@ import { archiveApprovalOnlySwap, archiveUnsentSwap, clearUnstartedOperationLedg
 import type { FourteenSwapDraft } from './draft';
 import { executeContractOperation, SwapEnergyRequoteError } from '../wallet/contract-operation';
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
-import { assertApprovedSigningStillActive, isApprovedOperationActive } from '../wallet/approved-operation';
+import { withApprovedSigning, isApprovedOperationActive } from '../wallet/approved-operation';
 import { rentalFallbackLimit, type OperationFeeApproval } from '../wallet/operation-fee';
 import { readSimulatedEnergy } from '../wallet/tron-fee';
 import { firstUsableRoutes, highestIndicativeOutput } from './indicative-quote';
@@ -956,8 +956,13 @@ export async function executeSwap(input: {
     }
   };
   let deadline = 0;
-  // Limit automated continuation to this accepted job; restart needs a review.
+  // Limit automatic continuation to the same live job and accepted intent.
   const acceptedUntil = Math.floor(Date.now() / 1000) + 8 * 60;
+  const beforeApprovalSign = () => {
+    if (Date.now() >= acceptedUntil * 1000 - 15_000) {
+      throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
+    }
+  };
   const beforeSwapSign = () => {
     if (Date.now() >= deadline * 1000 - 15_000) {
       throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
@@ -998,7 +1003,8 @@ export async function executeSwap(input: {
         if (!input.approvalFeeLimitSun && !recorded) throw new Error('Token allowance changed. Review the swap again.');
         report({ step: 'approval-required', message: 'Approval required before swap.' });
         approvalTxid = await executeContractOperation({ tronWeb, privateKey, wallet: owner, walletId: wallet.id,
-          approval: input.feeApproval, identity: operationIdentity, stage: 'approval', beforeRentalPayment, onRentalProgress,
+          approval: input.feeApproval, identity: operationIdentity, stage: 'approval', beforeRentalPayment,
+          beforeContractSign: beforeApprovalSign, onRentalProgress,
           swapAfterApproval: input.swapAfterApproval,
           beforeBroadcast: async txid => {
             report({ step: 'approval-submitted', message: 'Approval transaction sent.', txid });
@@ -1024,10 +1030,12 @@ export async function executeSwap(input: {
       if (Boolean(unsignedPermit) !== input.usesPermit) {
         throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
       }
-      if (unsignedPermit) assertApprovedSigningStillActive(owner, 'swap');
       const permit = unsignedPermit ? { ...unsignedPermit.message,
-        signature: tronWeb.trx._signTypedData(unsignedPermit.domain, PERMIT2_TYPES,
-          unsignedPermit.message, privateKey) as `0x${string}` } : undefined;
+        signature: await withApprovedSigning(() => {
+          beforeSwapSign();
+          return tronWeb.trx._signTypedData(unsignedPermit.domain, PERMIT2_TYPES,
+            unsignedPermit.message, privateKey) as `0x${string}`;
+        }) } : undefined;
       return buildUniversalCall(route, slippage, deadline, permit).parameters;
     };
     const call = buildUniversalCall(route, slippage, 0);
