@@ -12,6 +12,9 @@ const methods = {
 };
 const isOutgoingPurpose = value => typeof value === 'string' && Object.hasOwn(methods, value);
 const txHash = /^[a-f\d]{64}$/;
+const verifiedSendTokens = new Set(['TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', env.FOURTEEN_TOKEN_CONTRACT]);
+const transferTopic = 'ddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const hexString = value => typeof value === 'string' ? value.toLowerCase().replace(/^0x/, '') : '';
 const finalFailure = new Set([
   'FAILED', 'REVERT', 'BAD_JUMP_DESTINATION', 'OUT_OF_MEMORY', 'PRECOMPILED_CONTRACT',
   'STACK_TOO_SMALL', 'STACK_TOO_LARGE', 'ILLEGAL_OPERATION', 'STACK_OVERFLOW',
@@ -38,6 +41,7 @@ function classifyOutgoingReceipt(watch, tx, info, now = Date.now()) {
   const args = c?.parameter?.value;
   if (!args || normalize(args.owner_address) !== wallet) return null;
   const native = purpose === 'send_transfer' && c.type === 'TransferContract';
+  let tokenSend = null;
   if (native) {
     const to = normalize(args.to_address);
     if (!to || to === normalize(env.OUTGOING_PUSH_RENTAL_ADDRESS) ||
@@ -48,9 +52,29 @@ function classifyOutgoingReceipt(watch, tx, info, now = Date.now()) {
     if (c.type !== 'TriggerSmartContract' || !address || (expectedAddress && address !== expectedAddress) ||
         (purpose !== 'send_transfer' && !expectedAddress) ||
         typeof args.data !== 'string' || args.data.replace(/^0x/i, '').slice(0, 8).toLowerCase() !== expectedMethod) return null;
+    if (purpose === 'send_transfer') {
+      const encoded = hexString(args.data);
+      if (!verifiedSendTokens.has(address) || !/^[a-f0-9]{136}$/.test(encoded) ||
+          !/^0{24}/.test(encoded.slice(8)) || BigInt('0x' + encoded.slice(72)) === 0n) return null;
+      tokenSend = {
+        address: TronWeb.address.toHex(address).toLowerCase().slice(2),
+        owner: TronWeb.address.toHex(wallet).toLowerCase().slice(2).padStart(64, '0'),
+        to: encoded.slice(8, 72),
+        amount: encoded.slice(72),
+      };
+    }
   }
   const outcome = info.result === 'FAILED' ? 'FAILED' : info.receipt?.result || (native ? tx.ret?.[0]?.contractRet : null);
   if (outcome !== 'SUCCESS' && !finalFailure.has(outcome)) return null;
+  if (outcome === 'SUCCESS' && tokenSend) {
+    // A successful TVM call is not enough: a token may return false or do nothing.
+    const moved = Array.isArray(info.log) && info.log.some(entry =>
+      hexString(entry?.address).replace(/^41(?=[a-f0-9]{40}$)/, '') === tokenSend.address &&
+      Array.isArray(entry?.topics) && entry.topics.length === 3 &&
+      hexString(entry.topics[0]) === transferTopic && hexString(entry.topics[1]) === tokenSend.owner &&
+      hexString(entry.topics[2]) === tokenSend.to && hexString(entry.data) === tokenSend.amount);
+    if (!moved) return null;
+  }
   return { key: hash, purpose, type: outcome === 'SUCCESS' ? 'success' : 'error', timestamp };
 }
 
