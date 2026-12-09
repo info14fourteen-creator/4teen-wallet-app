@@ -50,4 +50,8 @@ export const operationCenter = {
       return previous.map(item => item.unread && visible.has(item.key) ? { ...item, unread: false } : item);
     });
   },
+  dismiss(wallet: string, key: string) {
+    return update(wallet, previous => previous.some(item => item.key === key)
+      ? previous.filter(item => item.key !== key) : null);
+  },
 };

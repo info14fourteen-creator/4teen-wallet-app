@@ -39,6 +39,18 @@ function loadModule(url) {
 
 const { dictionaries } = loadModule(new URL('./dictionaries.ts', import.meta.url));
 const { translateNow, getLanguageOptions } = loadModule(new URL('./index.tsx', import.meta.url));
+const { OPERATION_NOTICE_COPY } = loadModule(new URL('./operation-notice-copy.ts', import.meta.url));
+test('the complete standardized notice catalog reaches every supported locale with matching interpolation', () => {
+  const placeholders = value => [...value.matchAll(/{{\s*\w+\s*}}/g)].map(([name]) => name).sort();
+  for (const { code } of getLanguageOptions()) {
+    for (const key of Object.keys(OPERATION_NOTICE_COPY.en)) {
+      assert.ok(Object.hasOwn(dictionaries[code], key), `${code}: ${key}`);
+      const translated = dictionaries[code][key];
+      assert.ok(translated.trim(), `${code}: ${key}`);
+      assert.deepEqual(placeholders(translated), placeholders(key), `${code}: ${key}`);
+    }
+  }
+});
 test('unfinished history cards distinguish swap, transfer, and the status action in every locale', () => {
   const keys = ['Unfinished swap', 'Unfinished transfer', 'Check status'];
   const missing = getLanguageOptions().flatMap(({ code }) => code === 'en' ? [] :
@@ -74,6 +86,16 @@ test('operation success, failure, and pending notices are localized in every app
     'The paid rental could not be used. Check the original order.',
     'Operation: Send', 'Operation: Buy', 'Operation: Swap', 'Operation: Ambassador registration',
     'Operation: Ambassador withdrawal', 'Operation: Liquidity', 'Operation: Token approval'];
+  keys.push('{{operation}} was not sent. Check the original rental order.',
+    'You left the app. Reopen and confirm the operation again.',
+    'Pending outgoing: {{amount}}', 'Operation notifications', 'No operation notifications yet.', 'Received {{amount}}',
+    'Incoming transfer alerts', 'Get an alert when a transfer arrives, even when the app is closed.',
+    'Turn on alerts', 'Turn off alerts', 'Could not update incoming alerts.',
+    'Incoming alerts are not available for this wallet.', 'Could not turn off incoming alerts. Check your connection and try again.');
+  keys.push('Cancel operation', 'Operation canceled. Nothing else will be sent.',
+    'This transaction was already signed or sent. It cannot be canceled. Check its status.',
+    'We cannot verify the operation yet. Nothing was canceled. Check its status before trying again.',
+    'Cancel this operation? Any confirmed token approval or rental payment will stay on the network.');
   const missing = [];
   for (const { code } of getLanguageOptions()) {
     if (code !== 'en') for (const key of keys)

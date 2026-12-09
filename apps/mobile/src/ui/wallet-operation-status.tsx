@@ -10,6 +10,8 @@ import LottieIcon from './lottie-icon';
 const bell = require('../../assets/icons/ui/wallet_notification_bell.json');
 
 const usePendingDebits = () => useSyncExternalStore(pendingDebits.subscribe, pendingDebits.snapshot, pendingDebits.snapshot);
+const latestNotices = (items: OperationCenterItem[]) =>
+  [...items].sort((a, b) => b.timestamp - a.timestamp).slice(0, 5);
 const pendingText = (item: { amount: string; symbol: string }, t: ReturnType<typeof useI18n>['t']) =>
   t('Pending outgoing: {{amount}}', { amount: `${item.amount} ${item.symbol}` });
 
@@ -49,7 +51,7 @@ export function useWalletNotificationPanel(wallet: string | undefined, focused: 
     const refresh = () => {
       const next = ++revision;
       void operationCenter.read(wallet).then(items => {
-        if (live && revision === next) setSnapshot({ wallet, items });
+        if (live && revision === next) setSnapshot({ wallet, items: latestNotices(items) });
       }, () => {
         if (live && revision === next) setSnapshot({ wallet, items: [] });
       });
@@ -100,12 +102,13 @@ export function WalletNotificationBell({ expanded, unread, animate, onPress }: {
 export function WalletNotificationPanel({ items }: { items: OperationCenterItem[] | null }) {
   const { t, language } = useI18n();
   const dateLocale = getLanguageLocaleTag(language);
+  const visible = items === null ? null : latestNotices(items);
   return (
     <View style={styles.results}>
       {items === null ? <ActivityIndicator color={colors.accent} style={styles.loading} /> : null}
-      {items?.length === 0 ? <Text style={styles.detail}>{t('No operation notifications yet.')}</Text> : null}
-      {items?.map((item, index) => (
-        <View key={item.key} style={[styles.result, index === items.length - 1 && styles.lastResult]}>
+      {visible?.length === 0 ? <Text style={styles.detail}>{t('No operation notifications yet.')}</Text> : null}
+      {visible?.map((item, index) => (
+        <View key={item.key} style={[styles.result, index === visible.length - 1 && styles.lastResult]}>
           <Text style={item.type === 'error' ? styles.error : styles.message}>{item.message}</Text>
           <Text style={styles.detail}>{new Date(item.timestamp).toLocaleString(dateLocale)}</Text>
         </View>

@@ -43,6 +43,12 @@ test('wallet status shows separate pending principal for the selected wallet onl
   const panel = renderToStaticMarkup(React.createElement(exports.WalletNotificationPanel, { items: [] }));
   assert.match(panel, /No operation notifications yet/);
   assert.doesNotMatch(panel, /Operation notifications/);
+  const items = [7, 2, 3, 4, 5, 1, 6].map(i => ({
+    key: String(i), message: `Event-${i}`, type: 'success', timestamp: i,
+  }));
+  const latest = renderToStaticMarkup(React.createElement(exports.WalletNotificationPanel, { items }));
+  assert.deepEqual([...latest.matchAll(/Event-(\d)/g)].map(([, id]) => id), ['7', '6', '5', '4', '3']);
+  assert.equal(items.length, 7);
   const button = renderToStaticMarkup(React.createElement(exports.WalletNotificationBell, {
     expanded: false, unread: 2, animate: true, onPress() {},
   }));

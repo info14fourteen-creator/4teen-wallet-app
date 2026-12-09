@@ -29,11 +29,11 @@ import { SUNIO_UNIVERSAL_ROUTER_ADDRESS as ROUTER } from './disclosure';
 import { buildUniversalCall, MAX_SWAP_BANDWIDTH, measureSwapBandwidth, missingPermitAllowance, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, resourceDeficits, selectFundedSwapRoute, simulateSwapCall, simulationSucceeded, swapRentalDeficits, validateRoute } from './universal-route';
 import { lockSwapRental, priceSwapRental } from './swap-rental-pricing';
 import { detachDeliveredSwapRental, getPendingEnergyRentalQuote, readRecordedRental, releaseAbsentRentalIntent, RentalDeliveryFailedError, RentalDeliveryPendingError, reconcilePaidRental, verifyDeliveredRental, verifySwapRentalCanBeClosed } from '../energy-resale';
-import { archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, readSwapAfterApproval, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
+import { archiveApprovalOnlySwap, archiveUnsentSwap, clearUnstartedOperationLedger, matchesPaidSwapIntent, readOperationLedger, readRenewablePaidSwap, readSavedSwapIntent, readSwapAfterApproval, reconcileRecordedContract, isExecutingContract } from '../wallet/operation-ledger';
 import type { FourteenSwapDraft } from './draft';
 import { executeContractOperation, SwapEnergyRequoteError } from '../wallet/contract-operation';
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
-import { assertApprovedSigningStillActive } from '../wallet/approved-operation';
+import { assertApprovedSigningStillActive, isApprovedOperationActive } from '../wallet/approved-operation';
 import { rentalFallbackLimit, type OperationFeeApproval } from '../wallet/operation-fee';
 import { readSimulatedEnergy } from '../wallet/tron-fee';
 import { firstUsableRoutes, highestIndicativeOutput } from './indicative-quote';
@@ -1173,6 +1173,23 @@ export async function closeDeliveredSwapRental(input: SavedSwapRentalError) {
       () => detachDeliveredSwapRental(wallet.address, input.orderId))) {
     throw new Error(translateNow('Previous operation requires reconciliation.'));
   }
+}
+
+export async function cancelHistorySwap(walletId: string, operationId: string, orderId?: string, approvalTxId?: string) {
+  const wallet = await getWalletById(walletId);
+  if (!wallet || !operationId) return 'changed';
+  if (isSwapSubmissionActive(wallet.address) || isApprovedOperationActive(wallet.address, 'swap')) return 'pending';
+  if (orderId) {
+    const ledger = await readOperationLedger(wallet.address, 'swap');
+    if (ledger?.approval.operationId !== operationId || ledger.approval.quote?.orderId !== orderId) return 'changed';
+    if (ledger.stages.swap || await getRecordedTransfer(`operation:${wallet.address}:swap:swap`)) return 'submitted';
+    await closeDeliveredSwapRental(new SavedSwapRentalError(wallet.id, orderId, operationId, true));
+    return 'canceled';
+  }
+  return approvalTxId ? archiveApprovalOnlySwap(wallet.address, operationId, approvalTxId,
+    hash => createReadOnlyTronWeb().solidityNode.request(
+      'walletsolidity/gettransactioninfobyid', { value: hash }, 'post',
+    ), order => detachDeliveredSwapRental(wallet.address, order)) : 'changed';
 }
 
 export async function confirmRecordedSwap(input: {

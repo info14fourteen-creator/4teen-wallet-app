@@ -66,6 +66,34 @@ for (const [language, labels] of Object.entries(feeRows)) {
 }
 
 const historyKeys = ['Unfinished swap', 'Unfinished transfer', 'Check status'] as const;
+const cancellationKeys = [
+  'Cancel operation',
+  'Operation canceled. Nothing else will be sent.',
+  'This transaction was already signed or sent. It cannot be canceled. Check its status.',
+  'We cannot verify the operation yet. Nothing was canceled. Check its status before trying again.',
+  'Cancel this operation? Any confirmed token approval or rental payment will stay on the network.',
+] as const;
+const cancellationCopy: Record<AppLanguageCode, readonly [string, string, string, string, string]> = {
+  en: cancellationKeys,
+  ru: ['Отменить операцию', 'Операция отменена. Больше ничего не будет отправлено.', 'Транзакция уже подписана или отправлена. Отменить её нельзя. Проверьте статус.', 'Пока не удалось проверить операцию. Ничего не отменено. Проверьте статус перед повторной попыткой.', 'Отменить операцию? Подтверждённое разрешение на токены или платёж за аренду останутся в сети.'],
+  uz: ['Amalni bekor qilish', 'Amal bekor qilindi. Boshqa hech narsa yuborilmaydi.', 'Tranzaksiya allaqachon imzolangan yoki yuborilgan. Uni bekor qilib bo‘lmaydi. Holatini tekshiring.', 'Amalni hozircha tekshirib bo‘lmadi. Hech narsa bekor qilinmadi. Qayta urinishdan oldin holatini tekshiring.', 'Amalni bekor qilasizmi? Tasdiqlangan token ruxsati yoki ijara to‘lovi tarmoqda qoladi.'],
+  tr: ['İşlemi iptal et', 'İşlem iptal edildi. Başka bir şey gönderilmeyecek.', 'Bu işlem zaten imzalandı veya gönderildi. İptal edilemez. Durumunu kontrol edin.', 'İşlem henüz doğrulanamadı. Hiçbir şey iptal edilmedi. Tekrar denemeden önce durumu kontrol edin.', 'İşlem iptal edilsin mi? Onaylanmış token izni veya kiralama ödemesi ağda kalır.'],
+  de: ['Vorgang abbrechen', 'Vorgang abgebrochen. Es wird nichts mehr gesendet.', 'Diese Transaktion wurde bereits signiert oder gesendet. Sie kann nicht abgebrochen werden. Prüfen Sie den Status.', 'Der Vorgang konnte noch nicht überprüft werden. Es wurde nichts abgebrochen. Prüfen Sie den Status vor einem erneuten Versuch.', 'Vorgang abbrechen? Eine bestätigte Token-Freigabe oder Mietzahlung bleibt im Netzwerk bestehen.'],
+  fr: ['Annuler l’opération', 'Opération annulée. Aucun autre envoi ne sera effectué.', 'Cette transaction a déjà été signée ou envoyée. Elle ne peut pas être annulée. Vérifiez son statut.', 'L’opération ne peut pas encore être vérifiée. Rien n’a été annulé. Vérifiez son statut avant de réessayer.', 'Annuler cette opération ? Toute autorisation de jetons ou tout paiement de location confirmé restera sur le réseau.'],
+  es: ['Cancelar operación', 'Operación cancelada. No se enviará nada más.', 'Esta transacción ya se firmó o se envió. No se puede cancelar. Consulta su estado.', 'Aún no podemos verificar la operación. No se ha cancelado nada. Consulta su estado antes de volver a intentarlo.', '¿Cancelar esta operación? Cualquier autorización de tokens o pago de alquiler ya confirmado permanecerá en la red.'],
+  it: ['Annulla operazione', 'Operazione annullata. Non verrà inviato altro.', 'La transazione è già stata firmata o inviata. Non può essere annullata. Controlla lo stato.', 'Non possiamo ancora verificare l’operazione. Non è stato annullato nulla. Controlla lo stato prima di riprovare.', 'Annullare questa operazione? Le autorizzazioni dei token e i pagamenti del noleggio già confermati resteranno sulla rete.'],
+  pt: ['Cancelar operação', 'Operação cancelada. Nada mais será enviado.', 'Esta transação já foi assinada ou enviada. Não é possível cancelá-la. Verifique o status.', 'Ainda não foi possível verificar a operação. Nada foi cancelado. Verifique o status antes de tentar novamente.', 'Cancelar esta operação? Qualquer autorização de token ou pagamento de aluguel já confirmado permanecerá na rede.'],
+  nl: ['Bewerking annuleren', 'Bewerking geannuleerd. Er wordt niets meer verzonden.', 'Deze transactie is al ondertekend of verzonden en kan niet worden geannuleerd. Controleer de status.', 'De bewerking kan nog niet worden geverifieerd. Er is niets geannuleerd. Controleer de status voordat je het opnieuw probeert.', 'Deze bewerking annuleren? Bevestigde tokentoestemmingen en huurbetalingen blijven op het netwerk staan.'],
+  pl: ['Anuluj operację', 'Operacja anulowana. Nic więcej nie zostanie wysłane.', 'Ta transakcja została już podpisana lub wysłana. Nie można jej anulować. Sprawdź jej status.', 'Nie można jeszcze zweryfikować operacji. Niczego nie anulowano. Przed ponowną próbą sprawdź status.', 'Anulować operację? Potwierdzone zezwolenia na tokeny i płatności za wynajem pozostaną w sieci.'],
+  ar: ['إلغاء العملية', 'أُلغيت العملية. لن يتم إرسال أي شيء آخر.', 'تم توقيع هذه المعاملة أو إرسالها بالفعل. لا يمكن إلغاؤها. تحقق من حالتها.', 'لا يمكن التحقق من العملية بعد. لم يُلغَ أي شيء. تحقق من حالتها قبل إعادة المحاولة.', 'هل تريد إلغاء العملية؟ ستبقى أي موافقة مؤكدة على استخدام الرموز أو دفعة إيجار مؤكدة مسجلة في الشبكة.'],
+  hi: ['कार्रवाई रद्द करें', 'कार्रवाई रद्द कर दी गई। अब कुछ और नहीं भेजा जाएगा।', 'इस लेन-देन पर पहले ही हस्ताक्षर हो चुके हैं या इसे भेजा जा चुका है। इसे रद्द नहीं किया जा सकता। इसकी स्थिति देखें।', 'अभी कार्रवाई की पुष्टि नहीं हो सकी। कुछ भी रद्द नहीं हुआ है। फिर से कोशिश करने से पहले स्थिति देखें।', 'क्या यह कार्रवाई रद्द करें? पहले से पुष्टि की गई टोकन अनुमति या किराये का भुगतान नेटवर्क पर दर्ज रहेगा।'],
+  ja: ['操作をキャンセル', '操作をキャンセルしました。これ以上は送信されません。', 'この取引は署名済み、または送信済みのため、キャンセルできません。状況を確認してください。', '操作の状態をまだ確認できません。キャンセルは行われていません。再試行する前に状況を確認してください。', 'この操作をキャンセルしますか？確認済みのトークン承認やレンタル料金の支払いはネットワークに残ります。'],
+  'zh-CN': ['取消操作', '操作已取消，不会再发送任何内容。', '该交易已签名或已发送，无法取消。请查看状态。', '暂时无法核实该操作，未取消任何内容。请先查看状态，再重试。', '要取消此操作吗？已确认的代币授权或租赁付款仍会保留在链上。'],
+  ko: ['작업 취소', '작업이 취소되었습니다. 더 이상 전송되지 않습니다.', '이미 서명되었거나 전송된 거래라서 취소할 수 없습니다. 상태를 확인하세요.', '아직 작업을 확인할 수 없습니다. 취소된 내용은 없습니다. 다시 시도하기 전에 상태를 확인하세요.', '이 작업을 취소할까요? 확정된 토큰 승인이나 대여 결제는 네트워크에 그대로 남습니다.'],
+};
+for (const [language, labels] of Object.entries(cancellationCopy)) {
+  Object.assign(CONFIRMATION_COPY[language], Object.fromEntries(cancellationKeys.map((key, i) => [key, labels[i]])));
+}
 const historyRows: Record<AppLanguageCode, readonly [string, string, string]> = {
   en: historyKeys,
   ru: ['Незавершённый обмен', 'Незавершённый перевод', 'Проверить статус'],

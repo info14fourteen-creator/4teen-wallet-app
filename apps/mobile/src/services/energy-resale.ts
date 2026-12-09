@@ -184,14 +184,15 @@ export async function detachSettledTransferRental(wallet: string, orderId: strin
 // Check the evidence before the caller archives its operation, but keep the
 // pending rental slot until the caller has durably recorded that closure.
 export async function prepareSettledTransferRentalDetach(wallet: string, orderId: string, expectedQuote?: EnergyResaleQuote,
-  mode: 'settled' | 'explicit-expired-close' = 'settled') {
-  const key = pendingRentalKey('send_transfer', wallet);
+  mode: 'settled' | 'explicit-expired-close' | 'explicit-paused-close' = 'settled',
+  purpose: EnergyResalePurpose = 'send_transfer') {
+  const key = pendingRentalKey(purpose, wallet);
   if (rentalInflight.has(key)) throw new RentalDeliveryPendingError(orderId);
-  const pending = await getPendingEnergyRentalQuote('send_transfer', wallet);
+  const pending = await getPendingEnergyRentalQuote(purpose, wallet);
   if (pending && pending.orderId !== orderId) throw new Error('Stored rental requires reconciliation');
   const recorded = pending ?? expectedQuote;
   if (!recorded || recorded.mode !== 'tronix' || recorded.wallet !== wallet ||
-      recorded.purpose !== 'send_transfer' || recorded.orderId !== orderId ||
+      recorded.purpose !== purpose || recorded.orderId !== orderId ||
       (expectedQuote && (expectedQuote.paymentAddress !== recorded.paymentAddress || expectedQuote.amountSun !== recorded.amountSun))) {
     throw new Error('Stored rental requires reconciliation');
   }
@@ -206,6 +207,8 @@ export async function prepareSettledTransferRentalDetach(wallet: string, orderId
   const expired = paymentConfirmed && isExpiredResourceDelivery(order);
   if (mode === 'explicit-expired-close') {
     if (!expired) throw new RentalDeliveryPendingError(orderId, paymentConfirmed);
+  } else if (mode === 'explicit-paused-close') {
+    if (!paymentConfirmed || order?.fulfillmentPaused !== true) throw new RentalDeliveryPendingError(orderId, paymentConfirmed);
   } else {
     if (expired) throw new RentalDeliveryFailedError(orderId, 'expired');
     if (paymentConfirmed && order.fulfillmentStatus !== 'completed' && order.fulfillmentPaused === true) {
@@ -217,7 +220,7 @@ export async function prepareSettledTransferRentalDetach(wallet: string, orderId
   }
   return async () => {
     if (rentalInflight.has(key)) throw new RentalDeliveryPendingError(orderId, paymentConfirmed);
-    const current = await getPendingEnergyRentalQuote('send_transfer', wallet);
+    const current = await getPendingEnergyRentalQuote(purpose, wallet);
     if (!current) return;
     if (current.orderId !== orderId || current.paymentAddress !== recorded.paymentAddress || current.amountSun !== recorded.amountSun) {
       throw new Error('Stored rental requires reconciliation');
@@ -240,6 +243,33 @@ export async function closeExpiredSendTransfer(wallet: string, orderId: string) 
 export async function closeSettledSendTransfer(wallet: string, orderId: string) {
   const { archiveUnsentTransfer } = await import('./wallet/operation-ledger');
   return archiveUnsentTransfer(wallet, orderId, quote => prepareSettledTransferRentalDetach(wallet, orderId, quote));
+}
+
+export async function closeContractRentalFromHistory(wallet: string, purpose: EnergyResalePurpose, orderId: string,
+  operationId?: string) {
+  const { isApprovedOperationActive } = await import('./wallet/approved-operation');
+  const { archiveUnsentRentalAfterCheck, readOperationLedger } = await import('./wallet/operation-ledger');
+  if (isApprovedOperationActive(wallet, purpose)) return 'pending';
+  const stageKey = `operation:${wallet}:${purpose}:execute`;
+  const ledger = await readOperationLedger(wallet, purpose);
+  if (!ledger || (operationId !== undefined && ledger.approval.operationId !== operationId) ||
+      ledger.approval.quote?.orderId !== orderId) return 'changed';
+  if (ledger.stages.execute || await getRecordedTransfer(stageKey)) return 'submitted';
+  const closed = await archiveUnsentRentalAfterCheck(wallet, purpose, orderId, async quote => {
+    try {
+      return await prepareSettledTransferRentalDetach(wallet, orderId, quote, 'settled', purpose);
+    } catch (error) {
+      if (!(error instanceof RentalDeliveryFailedError) ||
+          (error.status !== 'expired' && error.status !== 'paused')) throw error;
+      if (error.status === 'expired') {
+        return prepareSettledTransferRentalDetach(wallet, orderId, quote, 'explicit-expired-close', purpose);
+      }
+      // A confirmed payment with a paused provider can still be accounted for.
+      // Check it again before releasing the local execution slot.
+      return prepareSettledTransferRentalDetach(wallet, orderId, quote, 'explicit-paused-close', purpose);
+    }
+  }, ledger.approval.operationId);
+  return closed ? 'canceled' : await getRecordedTransfer(stageKey) ? 'submitted' : 'pending';
 }
 
 export async function recoverSendRentalForReview(quote: EnergyResaleQuote, allowed: () => boolean, canClose = true):
@@ -728,6 +758,17 @@ export async function reconcileConfirmedSendRental(wallet: string, txId: string,
     const pending = await getPendingEnergyRentalQuote('send_transfer', wallet);
     if (pending?.orderId === orderId) await AsyncStorage.removeItem(pendingRentalKey('send_transfer', wallet));
     // Keep the matching rental payment proof and never clear an unrelated lease.
+  }, outcome);
+}
+
+export async function reconcileFinalContractHistory(wallet: string, purpose: EnergyResalePurpose, txId: string,
+  receipt: Parameters<typeof import('./wallet/operation-ledger').reconcileFinalOperationLedger>[3],
+  outcome: 'confirmed' | 'failed') {
+  const { reconcileFinalOperationLedger } = await import('./wallet/operation-ledger');
+  return reconcileFinalOperationLedger(wallet, purpose, txId, receipt, async orderId => {
+    if ((await getPendingEnergyRentalQuote(purpose, wallet))?.orderId === orderId && orderId) {
+      await AsyncStorage.removeItem(pendingRentalKey(purpose, wallet));
+    }
   }, outcome);
 }
 

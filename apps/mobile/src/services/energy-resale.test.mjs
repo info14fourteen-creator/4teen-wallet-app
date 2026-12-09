@@ -4,11 +4,13 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import * as confirmationPoll from './wallet/confirmation-poll.ts';
+import * as approvedOperation from './wallet/approved-operation.ts';
 
 function load(path, deps, globals = {}) {
   const module = { exports: {} };
   const code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    fileName: path,
   }).outputText;
   vm.runInNewContext(code, {
     module, exports: module.exports, require: name => { assert.ok(deps[name], name); return deps[name]; },
@@ -59,6 +61,7 @@ function harness() {
       './tron/api': { TRX_TOKEN_ID: 'trx' },
       './wallet/recorded-transfer': recorded,
       './wallet/operation-ledger': ledger,
+      './wallet/approved-operation': approvedOperation,
       './wallet/transfer-fee': transferFee,
       './wallet/send': sender,
     }, {
@@ -303,6 +306,24 @@ test('a previously completed rental is terminal when its delivered resources exp
   await assert.rejects(client.verifyDeliveredRental(h.input.quote),
     error => error instanceof client.RentalDeliveryFailedError && error.status === 'expired');
   assert.equal(h.state.broadcasts, 1);
+});
+
+test('history can cancel an expired BUY rental without resending its payment or the purchase', async () => {
+  const h = harness();
+  const client = h.restart();
+  const purpose = 'direct_buy';
+  const rental = { ...quote, purpose };
+  await client.rentEnergyForPurpose({ ...h.input, purpose, quote: rental });
+  await client.writeOperationLedger({ identity: 'buy', approval: { wallet: 'wallet', purpose, operationId: 'buy-1', quote: rental },
+    rentalReservedSun: 2000000, stages: {} });
+  h.state.fulfillmentClosed = 'resources_expired';
+  assert.equal(await client.closeContractRentalFromHistory('wallet', purpose, 'order-1', 'not-buy-1'), 'changed');
+  assert.equal(await client.closeContractRentalFromHistory('wallet', purpose, 'order-1', 'buy-1'), 'canceled');
+  assert.equal((await client.readPendingWalletOperations('wallet')).contracts.length, 0);
+  assert.equal(await client.getPendingEnergyRentalQuote(purpose, 'wallet'), null);
+  assert.equal((await client.readRecordedRental(rental))?.txId, 'a'.repeat(64));
+  assert.equal(h.state.broadcasts, 1);
+  assert.equal(h.state.finalBroadcasts, 0);
 });
 
 test('managed status without an explicit fresh readiness flag cannot continue a paid operation', async () => {
