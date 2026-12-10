@@ -165,7 +165,8 @@ test('a finalized relay swap queues one result for an opted-in device without an
   assert.match(connectionString, /^postgres(?:ql)?:\/\/[^/]*@(?:127\.0\.0\.1|localhost):\d+\/swap_relay_test$/);
   const pool = new Pool({ connectionString });
   try {
-    for (const file of ['20261209_incoming_push.sql', '20261210_outgoing_push.sql', '20261210_wallet_swap_relay.sql']) {
+    for (const file of ['20261209_incoming_push.sql', '20261210_outgoing_push.sql', '20261210_wallet_swap_relay.sql',
+      '20261211_incoming_push_revocation_fence.sql']) {
       await pool.query(fs.readFileSync(require.resolve('../../db/migrations/' + file), 'utf8'));
     }
     const tron = new TronWeb({ fullHost: 'https://no-chain.invalid' });
