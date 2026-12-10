@@ -39,3 +39,30 @@ export async function syncPushFeedAndRegistration({ allowed, feed, renew }: {
   void renew().catch(() => {});
   return result;
 }
+
+// A wake may replace a waiting job, but it can never run two jobs for one
+// address. Independent lanes keep a slow renewal out of the feed's slots.
+export function createPushWalletLane<T extends { address: string }>(
+  limit: number, run: (wallet: T, allowed: () => boolean) => Promise<unknown>,
+) {
+  const queued = new Map<string, { wallet: T; allowed: () => boolean }>();
+  const active = new Set<string>();
+  function drain() {
+    for (const [address, job] of queued) {
+      if (active.size >= limit) break;
+      if (active.has(address)) continue;
+      queued.delete(address);
+      if (!job.allowed()) continue;
+      active.add(address);
+      void Promise.resolve().then(() => job.allowed() ? run(job.wallet, job.allowed) : undefined)
+        .catch(() => {}).finally(() => { active.delete(address); drain(); });
+    }
+  }
+  return {
+    schedule(wallets: readonly T[], allowed: () => boolean) {
+      for (const wallet of wallets) queued.set(wallet.address, { wallet, allowed });
+      drain();
+    },
+    clear() { queued.clear(); },
+  };
+}
