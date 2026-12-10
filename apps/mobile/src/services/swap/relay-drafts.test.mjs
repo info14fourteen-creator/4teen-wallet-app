@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import { TronWeb, Trx, utils } from 'tronweb';
 import { prepareRelayEnvelope } from './relay-drafts.ts';
@@ -72,7 +73,7 @@ function fixture() {
       swap.parameters[2],
     ] };
   };
-  return { now, input, order, approval, trace, state, withPermit };
+  return { now, input, order, approval, trace, state, withPermit, key };
 }
 
 test('prepares the full signed payment, approval and swap without submitting anything', async () => {
@@ -163,6 +164,60 @@ test('bounds execution expiry by the inline Permit2 deadline even with opt-in ex
   assert.equal(result.expiresAt, permitDeadline * 1000);
   assert.equal(result.steps.approval.raw_data.expiration, result.expiresAt);
   assert.equal(result.steps.swap.raw_data.expiration, result.expiresAt);
+});
+
+test('mobile proof and first-use Permit2 envelope are accepted by the HTTP relay, without chain writes', async () => {
+  const require = createRequire(import.meta.url);
+  const dir = '../../../../api/src/';
+  const entry = dir + 'services/swap-relay/runtime.js';
+  const originalPath = require.resolve(entry);
+  const mobile = fixture();
+  const { input, approval, order, withPermit } = mobile;
+  const id = randomUUID();
+  const secret = 'ae'.repeat(32);
+  const envelope = await prepareRelayEnvelope({ ...input, id, approval, order, swap: withPermit(),
+    extendExecutionExpiry: true });
+  envelope.burnBudgetSun = 0;
+  envelope.paymentBurnSun = 350_000;
+  const h = createHash('sha256').update(secret).digest('hex');
+  const q = envelope.order;
+  const proofText = ['4TEEN Swap Relay v1', id, h, String(envelope.expiresAt), String(envelope.feeBudgetSun),
+    '0', '350000', q.id, q.paymentAddress, q.amountSun, q.expiresAt, q.energy, q.bandwidth,
+    envelope.steps.payment.txID, envelope.steps.approval.txID, envelope.steps.swap.txID].join('\n');
+  const proof = await input.tron.trx.signMessageV2(proofText, mobile.key);
+  const accepted = [];
+  const actual = require(entry);
+  require.cache[originalPath].exports = { enabled: () => true, getStore: () => ({
+    accept: async (saved, access) => {
+      assert.equal(access, secret);
+      accepted.push(saved);
+      return { id, state: 'pending', stage: 'payment', expires_at: new Date(saved.expiresAt),
+        swap_hash: saved.steps.swap.txID };
+    },
+  }) };
+  const routePath = require.resolve(dir + 'routes/swap-relay.js');
+  delete require.cache[routePath];
+  const router = require(routePath);
+  const handler = router.stack.find(layer => layer.route?.path === '/jobs').route.stack[0].handle;
+  try {
+    const send = async body => {
+      const result = {};
+      const res = { status(code) { result.code = code; return this; },
+        sendStatus(code) { result.code = code; }, json(json) { result.json = json; } };
+      await handler({ body, get: () => `Bearer ${secret}` }, res);
+      return result;
+    };
+    const submitted = await send({ envelope, proof });
+    assert.equal(submitted.code, 202);
+    assert.equal(submitted.json.txId, envelope.steps.swap.txID);
+    assert.equal(accepted.length, 1);
+    const drift = await send({ envelope: { ...envelope, paymentBurnSun: 500_000 }, proof });
+    assert.equal(drift.code, 403);
+    assert.equal(accepted.length, 1);
+  } finally {
+    require.cache[originalPath].exports = actual;
+    delete require.cache[routePath];
+  }
 });
 
 test('will not sign an approval without the matching inline Permit2 token and exact amount', async () => {
