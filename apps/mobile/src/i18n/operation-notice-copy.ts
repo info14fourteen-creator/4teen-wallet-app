@@ -201,11 +201,31 @@ const walletAlertsCopy = {
   ko: ['지갑 알림', '앱이 닫혀 있어도 입금 및 작업 결과 알림을 받을 수 있습니다.'],
 } satisfies Record<AppLanguageCode, [string, string]>;
 
+const includedCopy = {
+  en: 'In block, awaiting finality: {{amount}}',
+  ru: 'В блоке, ждём финального подтверждения: {{amount}}',
+  uz: 'Blokka kiritildi, yakuniy tasdiq kutilmoqda: {{amount}}',
+  tr: 'Bloğa eklendi, kesin onay bekleniyor: {{amount}}',
+  de: 'Im Block, endgültige Bestätigung ausstehend: {{amount}}',
+  fr: 'Dans un bloc, confirmation définitive en attente : {{amount}}',
+  es: 'En un bloque, pendiente de confirmación final: {{amount}}',
+  it: 'Nel blocco, in attesa di conferma definitiva: {{amount}}',
+  pt: 'No bloco, aguardando confirmação final: {{amount}}',
+  nl: 'In blok, wacht op definitieve bevestiging: {{amount}}',
+  pl: 'W bloku, oczekuje na ostateczne potwierdzenie: {{amount}}',
+  ar: 'أُدرجت في كتلة، بانتظار التأكيد النهائي: {{amount}}',
+  hi: 'ब्लॉक में शामिल, अंतिम पुष्टि बाकी: {{amount}}',
+  ja: 'ブロックに記録済み、最終確定待ち：{{amount}}',
+  'zh-CN': '已入块，等待最终确认：{{amount}}',
+  ko: '블록에 포함됨, 최종 확정 대기 중: {{amount}}',
+} satisfies Record<AppLanguageCode, string>;
+
 for (const language of Object.keys(walletStatusCopy) as AppLanguageCode[]) {
   const [pending, center, empty] = walletStatusCopy[language];
   const [alerts, help, enable, disable, failure, unavailable, revokeFailure] = pushCopy[language];
   Object.assign(OPERATION_NOTICE_COPY[language], {
     'Pending outgoing: {{amount}}': pending,
+    'In block, awaiting finality: {{amount}}': includedCopy[language],
     'Operation notifications': center,
     'No operation notifications yet.': empty,
     'Received {{amount}}': incomingCopy[language],

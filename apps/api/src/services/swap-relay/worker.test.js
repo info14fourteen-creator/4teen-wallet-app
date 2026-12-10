@@ -50,7 +50,9 @@ test('one paid order resumes at the next step after worker restart and only soli
   s.confirm('approval', 'included-success');
   await s.run();
   s.confirm('swap', 'included-success');
-  assert.equal((await s.run()).state, 'pending');
+  assert.deepEqual(await s.run(), { state: 'pending', stage: 'swap', included: true });
+  s.confirm('swap', 'unknown');
+  assert.notEqual((await s.run()).included, true, 'a reorg can remove provisional inclusion');
   s.confirm('swap');
   assert.equal((await s.run()).state, 'confirmed');
   assert.deepEqual(s.events.filter(x => x[0] === 'submit').map(x => x.slice(1)), [

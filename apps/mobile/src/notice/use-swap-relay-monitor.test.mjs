@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import ts from 'typescript';
+import { createPendingDebitStore } from '../services/wallet/pending-debit.ts';
+
+test('the relay shows inclusion without settling, then records one success without a push subscription', async () => {
+  const wallet = 'fixture-wallet', txId = 'a'.repeat(64);
+  const pendingDebits = createPendingDebitStore();
+  pendingDebits.begin(wallet, 'swap', { tokenId: 'usdt', symbol: 'USDT', amount: '30', intent: 'fixture' }).waitForReceipt(txId);
+  let status = { state: 'pending', included: true };
+  let pending = { id: 'job', txId };
+  let tick, cleanup;
+  const saved = new Map();
+  const deps = {
+    react: { useEffect: run => { cleanup = run(); } },
+    'react-native': { AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) } },
+    '../i18n': { useI18n: () => ({ t: key => key }) },
+    '../wallet/wallet-session': { useWalletSession: () => ({ triggerWalletDataRefresh() {} }) },
+    '../services/wallet/storage': { listWallets: async () => [{ address: wallet }] },
+    '../services/wallet/pending-debit': { pendingDebits },
+    '../services/tron/api': { clearWalletRuntimeCaches() {} },
+    '../services/swap/relay-client': {
+      getActiveRelaySwap: async () => pending, getRelaySwapStatus: async () => status,
+      retainPaidRelay: () => false, clearRelaySwap: async () => { pending = null; },
+    },
+    '../privacy/async-storage': { getItem: async () => null, setItem: async () => undefined },
+    './operation-center': { operationCenter: { record: async (_wallet, item) => { saved.set(item.key, item); } } },
+    './notice-provider': { useNotice: () => ({ showOperationResult: () => assert.fail('no success toast') }) },
+  };
+  const { outputText } = ts.transpileModule(readFileSync(new URL('./use-swap-relay-monitor.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, esModuleInterop: true, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  new Function('require', 'exports', 'setInterval', 'clearInterval', outputText)(
+    id => deps[id], exports, run => { tick = run; return 1; }, () => {},
+  );
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  exports.useSwapRelayMonitor(true);
+  await flush();
+  assert.equal(pendingDebits.snapshot()[0]?.included, true);
+  assert.equal(saved.size, 0);
+  status = { state: 'pending' };
+  tick();
+  await flush();
+  assert.equal(pendingDebits.snapshot()[0]?.included, undefined);
+  status = { state: 'confirmed' };
+  tick();
+  await flush();
+  assert.equal(pendingDebits.snapshot().length, 0);
+  assert.equal(pending, null);
+  assert.equal(saved.get(txId)?.type, 'success');
+  tick();
+  await flush();
+  assert.equal(saved.size, 1);
+  cleanup();
+});

@@ -8,6 +8,7 @@ import { clearWalletRuntimeCaches } from '../services/tron/api';
 import { clearRelaySwap, getActiveRelaySwap, getRelaySwapStatus, retainPaidRelay } from '../services/swap/relay-client';
 import storage from '../privacy/async-storage';
 import { useNotice } from './notice-provider';
+import { operationCenter } from './operation-center';
 
 export function useSwapRelayMonitor(enabled: boolean) {
   const { t } = useI18n();
@@ -26,12 +27,21 @@ export function useSwapRelayMonitor(enabled: boolean) {
           const job = await getActiveRelaySwap(wallet.address);
           if (!job) continue;
           const status = await getRelaySwapStatus(wallet.address, job);
-          if (!active() || !status || status.state === 'pending') continue;
+          if (!active() || !status) continue;
           if ((await getActiveRelaySwap(wallet.address))?.id !== job.id) continue;
+          if (status.state === 'pending') {
+            pendingDebits.setSwapInclusion(wallet.address, job.txId, status.included === true);
+            continue;
+          }
           const noticeKey = `swap-relay-notified:v1:${wallet.address}:${job.id}`;
           clearWalletRuntimeCaches(wallet.address);
           triggerWalletDataRefresh(wallet.address);
           const confirmed = status.state === 'confirmed';
+          if (confirmed) {
+            await operationCenter.record(wallet.address, { key: job.txId, type: 'success', timestamp: Date.now(),
+              message: t('{{operation}} confirmed on TRON.', { operation: t('Operation: Swap') }) }, active);
+            if (!active()) continue;
+          }
           pendingDebits.settleReceipt(wallet.address, 'swap', job.txId, confirmed ? 'confirmed' : 'failed');
           if (!confirmed && !await storage.getItem(noticeKey)) {
             if (!active()) continue;

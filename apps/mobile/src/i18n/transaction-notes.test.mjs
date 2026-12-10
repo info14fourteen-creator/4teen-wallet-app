@@ -88,7 +88,8 @@ test('operation success, failure, and pending notices are localized in every app
     'Operation: Ambassador withdrawal', 'Operation: Liquidity', 'Operation: Token approval'];
   keys.push('{{operation}} was not sent. Check the original rental order.',
     'You left the app. Reopen and confirm the operation again.',
-    'Pending outgoing: {{amount}}', 'Operation notifications', 'No operation notifications yet.', 'Received {{amount}}',
+    'Pending outgoing: {{amount}}', 'In block, awaiting finality: {{amount}}', 'Operation notifications',
+    'No operation notifications yet.', 'Received {{amount}}',
     'Incoming transfer alerts', 'Get an alert when a transfer arrives, even when the app is closed.',
     'Wallet alerts', 'Get alerts for incoming transfers and confirmed or failed operations, even when the app is closed.',
     'Turn on alerts', 'Turn off alerts', 'Could not update incoming alerts.',

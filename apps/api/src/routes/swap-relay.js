@@ -9,6 +9,7 @@ const idValid = id => typeof id === 'string' && /^[a-f0-9-]{36}$/.test(id);
 const publicStatus = row => ({
   id: row.id, state: row.state, stage: row.stage, expiresAt: new Date(row.expires_at).getTime(), txId: row.swap_hash,
   paymentAttempted: row.payment_attempted === true,
+  ...(row.state === 'pending' && row.stage === 'swap' && row.swap_included === true ? { included: true } : {}),
   ...(row.payment_attempted ? { orderId: row.order_id, paymentTxId: row.payment_hash } : {}),
 });
 function authorized(envelope, proof, secret) {

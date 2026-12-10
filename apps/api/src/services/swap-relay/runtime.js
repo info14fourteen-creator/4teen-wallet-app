@@ -14,7 +14,9 @@ let started = false;
 const workerReady = () => lastQueueRead > 0 && Date.now() - lastQueueRead < 60_000;
 function getStore() {
   if (!enabled()) throw new Error('Swap relay disabled');
-  return store ??= createStore(pool, createCodec(process.env.WALLET_SWAP_RELAY_KEY));
+  return store ??= createStore(pool, createCodec(process.env.WALLET_SWAP_RELAY_KEY), {
+    outgoingPush: () => env.INCOMING_PUSH_ENABLED === 'true' && env.OUTGOING_PUSH_ENABLED === 'true',
+  });
 }
 
 function startSwapRelayWorker() {
@@ -46,16 +48,23 @@ function startSwapRelayWorker() {
           if (!job) {
             const step = journal[row.stage];
             if (!step) return { state: 'expired', stage: row.stage };
+            let timestamp;
             const observed = await chain.receipt({ txID: step.hash,
-              raw_data: { contract: [{ type: row.stage === 'payment' ? 'TransferContract' : 'TriggerSmartContract' }] } }, step);
-            if (observed === 'solid-success') return { state: row.stage === 'swap' ? 'confirmed' : 'expired', stage: row.stage };
-            if (observed === 'solid-failed') return { state: 'failed', stage: row.stage };
+              raw_data: { contract: [{ type: row.stage === 'payment' ? 'TransferContract' : 'TriggerSmartContract' }] } },
+            step, time => { timestamp = time; });
+            if (observed === 'solid-success') return { state: row.stage === 'swap' ? 'confirmed' : 'expired', stage: row.stage, timestamp };
+            if (observed === 'solid-failed') return { state: 'failed', stage: row.stage, timestamp };
             if (observed === 'absent') return { state: 'expired', stage: row.stage };
-            return { state: 'pending', stage: row.stage };
+            return { state: 'pending', stage: row.stage, included: row.stage === 'swap' && observed === 'included-success' };
           }
-          return advance(job, journal, { now: Date.now, receipt: chain.receipt,
+          let timestamp;
+          const outcome = await advance(job, journal, { now: Date.now,
+            receipt: (tx, proof) => chain.receipt(tx, proof, time => {
+              if (tx.txID === job.steps.swap.txID) timestamp = time;
+            }),
             readiness: (stage, tx) => chain.readiness(job, stage, tx),
             claimDispatch: claim, submit: (_stage, tx) => chain.submit(tx) });
+          return { ...outcome, timestamp };
         })));
       }
     } catch { lastQueueRead = 0; console.error('[swap-relay] tick failed'); } finally { running = false; }

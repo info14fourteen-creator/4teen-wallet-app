@@ -11,7 +11,7 @@ const states = ['pending', 'confirmed', 'failed', 'expired', 'cancelled'] as con
 export type RelayState = typeof states[number];
 export type LocalRelay = { id: string; txId: string; expiresAt: number; orderId?: string;
   recovery?: { approval: OperationFeeApproval; identity: string } };
-type Status = { state: RelayState; stage?: string; paymentAttempted?: boolean; paymentTxId?: string };
+type Status = { state: RelayState; stage?: string; included?: true; paymentAttempted?: boolean; paymentTxId?: string };
 const locks = new Set<string>();
 const clearLocks = new Map<string, Promise<void>>();
 
@@ -37,9 +37,10 @@ export async function getActiveRelaySwap(wallet: string): Promise<LocalRelay | n
 }
 function parseResponse(value: unknown, job: LocalRelay): Status | null {
   const data = value as { id?: unknown; txId?: unknown; state?: unknown; stage?: unknown; paymentAttempted?: unknown;
-    paymentTxId?: unknown; orderId?: unknown } | null;
+    paymentTxId?: unknown; orderId?: unknown; included?: unknown } | null;
   return data?.id === job.id && data.txId === job.txId && states.includes(data.state as RelayState)
     ? { state: data.state as RelayState, paymentAttempted: data.paymentAttempted === true,
+      ...(data.state === 'pending' && data.stage === 'swap' && data.included === true ? { included: true as const } : {}),
       ...(data.orderId === job.orderId && typeof data.paymentTxId === 'string' &&
         /^[a-f0-9]{64}$/.test(data.paymentTxId) ? { paymentTxId: data.paymentTxId } : {}),
       ...(typeof data.stage === 'string' && ['payment', 'approval', 'swap'].includes(data.stage) ? { stage: data.stage } : {}) } : null;

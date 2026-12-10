@@ -12,8 +12,9 @@ const bell = require('../../assets/icons/ui/wallet_notification_bell.json');
 const usePendingDebits = () => useSyncExternalStore(pendingDebits.subscribe, pendingDebits.snapshot, pendingDebits.snapshot);
 const latestNotices = (items: OperationCenterItem[]) =>
   [...items].sort((a, b) => b.timestamp - a.timestamp).slice(0, 5);
-const pendingText = (item: { amount: string; symbol: string }, t: ReturnType<typeof useI18n>['t']) =>
-  t('Pending outgoing: {{amount}}', { amount: `${item.amount} ${item.symbol}` });
+const pendingText = (item: { amount: string; symbol: string; included?: true }, t: ReturnType<typeof useI18n>['t']) =>
+  t(item.included ? 'In block, awaiting finality: {{amount}}' : 'Pending outgoing: {{amount}}',
+    { amount: `${item.amount} ${item.symbol}` });
 
 export function usePendingDebitLabel(wallet: string | undefined, purpose: EnergyResalePurpose) {
   const { t } = useI18n();

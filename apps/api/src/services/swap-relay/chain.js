@@ -107,7 +107,7 @@ async function verifyAbsence(proof, readSolidHead, readBlocks, readCount) {
 }
 
 function makeChain(tron, { readOrder, registerPayment, now = Date.now }) {
-  async function receipt(tx, proof) {
+  async function receipt(tx, proof, onSolidReceipt) {
     const body = { value: tx.txID };
     const info = await tron.solidityNode.request('walletsolidity/gettransactioninfobyid', body, 'post');
     const contract = tx.raw_data?.contract?.[0]?.type;
@@ -118,7 +118,10 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now }) {
       return null;
     };
     const solid = classify(info, 'solid', contract !== 'TransferContract');
-    if (solid) return solid;
+    if (solid) {
+      if (Number.isSafeInteger(info.blockTimeStamp) && info.blockTimeStamp > 0) onSolidReceipt?.(info.blockTimeStamp);
+      return solid;
+    }
     if (proof && now() > proof.expiration && await verifyAbsence(proof,
       () => tron.solidityNode.request('walletsolidity/getnowblock'), (start, end) => tron.trx.getBlockRange(start, end),
       async height => (await tron.solidityNode.request(

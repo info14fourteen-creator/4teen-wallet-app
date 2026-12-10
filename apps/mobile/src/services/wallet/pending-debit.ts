@@ -2,7 +2,7 @@ import type { EnergyResalePurpose } from '../energy-resale';
 import { startApprovedOperation, type ApprovedOperationContext, type ApprovedOperationOptions } from './approved-operation.ts';
 
 export type OutgoingPrincipal = { tokenId: string; symbol: string; amount: string; intent: string };
-type Entry = OutgoingPrincipal & { key: string; wallet: string; purpose: EnergyResalePurpose };
+type Entry = OutgoingPrincipal & { key: string; wallet: string; purpose: EnergyResalePurpose; included?: true };
 type Evidence = { txId?: string; orderId?: string };
 type Outcome = 'confirmed' | 'failed' | 'intermediate';
 const hashKey = (value: string) => /^[a-f0-9]{64}$/i.test(value) ? value.toLowerCase() : undefined;
@@ -60,6 +60,16 @@ export function createPendingDebitStore() {
           } catch { /* Unreadable evidence is not a definitive stop. */ }
         },
       };
+    },
+    setSwapInclusion(wallet: string, txId: string, included: boolean) {
+      const hash = hashKey(txId);
+      if (!hash) return;
+      for (const item of active.values()) {
+        if (item.entry.wallet !== wallet || item.entry.purpose !== 'swap' || item.evidence.txId !== hash ||
+            Boolean(item.entry.included) === included) continue;
+        item.entry = { ...item.entry, included: included ? true : undefined };
+        publish();
+      }
     },
     settleReceipt(wallet: string, purpose: EnergyResalePurpose, txId: string, outcome: Outcome) {
       const hash = hashKey(txId);
