@@ -1815,6 +1815,7 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'The paid rental expired before the swap was sent. You can close this swap without paying again.':
       'Аренда истекла до отправки обмена. Этот обмен можно закрыть без новой оплаты.',
     'Maximum extra network fee after rental': 'Максимальная доплата сети после аренды',
+    'Maximum total fee': 'Максимальная общая комиссия',
     'Rental delivered. Reopen the original operation to continue.': 'Ресурсы доставлены. Откройте исходную операцию, чтобы продолжить.',
     'BUY sent. Waiting for network confirmation.': 'Покупка отправлена. Ждём подтверждения сети.',
     'Confirmation is pending. Do not send another payment.': 'Ждём подтверждения. Не отправляйте повторный платёж.',

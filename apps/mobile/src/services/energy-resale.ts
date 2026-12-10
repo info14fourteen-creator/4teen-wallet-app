@@ -712,6 +712,29 @@ export async function getPendingEnergyRentalQuote(purpose: EnergyResalePurpose, 
   return quote;
 }
 
+// Persist only proof of the existing relay payment, not a spendable transaction.
+// Used after the relay has permanently stopped dispatching this job.
+export async function adoptPaidSwapRental(quote: EnergyResaleQuote, paymentTxId: string) {
+  if (quote.mode !== 'tronix' || quote.purpose !== 'swap' || !quote.wallet || !quote.orderId ||
+      !/^[a-f0-9]{64}$/.test(paymentTxId)) throw new Error('Stored rental requires reconciliation');
+  const url = `https://tronix.rent/v1/energy/orders/${encodeURIComponent(quote.orderId)}`;
+  const response = await fetchWithRentalTimeout(url, {});
+  const payload = response.ok ? await readJson(response) : null;
+  const order = payload?.result;
+  if (payload?.ok !== true || order?.orderId !== quote.orderId || order.receiverAddress !== quote.wallet ||
+      order.paymentAddress !== quote.paymentAddress || String(order.paymentAmountSun) !== quote.amountSun ||
+      order.paymentTxHash !== paymentTxId || order.paymentStatus !== 'confirmed')
+    throw new Error('Stored rental requires reconciliation');
+  const existing = await getPendingEnergyRentalQuote('swap', quote.wallet);
+  const recorded = await readRecordedRental(quote);
+  if (existing && existing.orderId !== quote.orderId || recorded && recorded.txId !== paymentTxId)
+    throw new Error('Stored rental requires reconciliation');
+  const paymentKey = `recorded-transfer:v1:rental:${quote.wallet}:${quote.orderId}`;
+  await AsyncStorage.multiSet([[paymentKey, JSON.stringify({ version: 1, txId: paymentTxId,
+    identity: JSON.stringify([quote.wallet, quote.orderId, quote.paymentAddress, quote.amountTrx]) })],
+  [pendingRentalKey('swap', quote.wallet), JSON.stringify(quote)]]);
+}
+
 // Only an explicit, matching finality verdict can release a locally signed rental.
 // Never archive a pending provider outcome, a signed main transaction, or the original payment journal.
 export async function releaseAbsentRentalIntent(purpose: EnergyResalePurpose, wallet: string, quote: EnergyResaleQuote) {

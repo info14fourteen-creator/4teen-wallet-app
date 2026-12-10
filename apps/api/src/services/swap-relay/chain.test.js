@@ -1,0 +1,44 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+let chain;
+try { chain = require('./chain'); }
+catch (e) { if (e.code !== 'MODULE_NOT_FOUND' || !e.message.includes("'./chain'")) throw e; }
+
+test('a stale filled status cannot substitute for original payment, expiry, or fresh resources', () => {
+  assert.equal(typeof chain?.orderReady, 'function');
+  const job = { wallet: 'wallet', order: { id: 'ord_ok', paymentAddress: 'broker', amountSun: 2730045,
+    energy: 64000, bandwidth: 2166 }, steps: { payment: { txID: 'a'.repeat(64) } } };
+  const row = { orderId: job.order.id, paymentAddress: 'broker', paymentAmountSun: '2730045',
+    receiverAddress: 'wallet', energyAmount: 64000, bandwidthAmount: 2166, paymentTxHash: 'a'.repeat(64),
+    paymentStatus: 'confirmed', fulfillmentStatus: 'completed', providerCode: 'wallet-funded',
+    walletExecutionReady: true, walletExecutionExpiresAt: new Date(50_000).toISOString() };
+  assert.equal(chain.orderReady(job, row, 10_000), true);
+  assert.equal(chain.orderReady(job, { ...row, walletExecutionReady: false }, 10_000), false);
+  assert.equal(chain.orderReady(job, { ...row, paymentTxHash: 'b'.repeat(64) }, 10_000), false);
+  assert.equal(chain.orderReady(job, row, 49_000), false);
+  assert.equal(chain.orderReady(job, { ...row, fulfillmentClosed: 'customer_stopped' }, 10_000), false);
+});
+
+test('Bandwidth buckets are not additive and Approve consumes from the funded bucket first', () => {
+  assert.equal(typeof chain?.coversQuota, 'function');
+  const live = { EnergyLimit: 110, EnergyUsed: 10, NetLimit: 500, NetUsed: 10, freeNetLimit: 300, freeNetUsed: 0 };
+  assert.equal(chain.coversQuota(live, [{ energy: 100, bytes: 500 }]), false);
+  assert.equal(chain.coversQuota(live, [{ energy: 40, bytes: 100 }, { energy: 60, bytes: 400 }]), false);
+  assert.equal(chain.coversQuota(live, [{ energy: 40, bytes: 100 }, { energy: 60, bytes: 390 }]), true);
+  assert.equal(chain.coversQuota({ ...live, EnergyLimit: 0 }, [{ energy: 40, bytes: 100 }]), false);
+});
+
+test('absence requires complete transaction lists from the signed TAPOS block through a solid expiry block', async () => {
+  assert.equal(typeof chain?.verifyAbsence, 'function');
+  const h = (n, suffix) => n.toString(16).padStart(16, '0') + suffix.repeat(48);
+  const first = { blockID: h(21, 'a'), block_header: { raw_data: { number: 21, timestamp: 6000, txTrieRoot: '0'.repeat(64) } }, transactions: [] };
+  const last = { blockID: h(22, 'b'), block_header: { raw_data: { number: 22, timestamp: 9000, parentHash: first.blockID, txTrieRoot: '0'.repeat(64) } }, transactions: [] };
+  const proof = { hash: 'c'.repeat(64), expiration: 8000,
+    refBytes: first.blockID.slice(12, 16), refHash: first.blockID.slice(16, 32) };
+  const run = (blocks, head = last, counts = async () => 0) => chain.verifyAbsence(proof, async () => head, async () => blocks, counts);
+  assert.equal(await run([first,last]), true);
+  assert.equal(await run([last]), false);
+  assert.equal(await run([first, { ...last, transactions: [{ txID: proof.hash }] }]), false);
+  assert.equal(await run([first,last], first), false);
+  assert.equal(await run([first, {...last, transactions: undefined }], last, async () => 1), false);
+});

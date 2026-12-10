@@ -13,6 +13,7 @@ const { recordOpsEvent, resolveOpsEvent, writeOpsHeartbeat } = require('./src/se
 const { getAirdropResourceSignal, getAmbassadorResourceSignal } = require('./src/services/ops/resourceSignals');
 const { broadcastLiquidityDailyReport } = require('./src/services/ops/telegramAdminBot');
 const { startIncomingPushWorker } = require('./src/services/incoming-push/runtime');
+const { startSwapRelayWorker } = require('./src/services/swap-relay/runtime');
 
 const HOUR_MS = 60 * 60 * 1000;
 const START_DELAY_MS = 15 * 1000;
@@ -152,6 +153,7 @@ async function runTick(trigger) {
 
 console.log('[airdrop-clock] started');
 startIncomingPushWorker();
+startSwapRelayWorker();
 
 setTimeout(() => {
   void runTick('startup');

@@ -698,6 +698,8 @@ export async function buildSwapReview(input: {
   if (!wallet || wallet.kind === 'watch-only') throw new Error(translateNow('No active wallet selected.'));
   const owner = wallet.address;
   if (isSwapSubmissionActive(owner)) throw new SwapSubmissionPendingError();
+  if (typeof process !== 'undefined' && await (await import('./relay-client')).getActiveRelaySwap(owner))
+    throw new SwapSubmissionPendingError();
   const amountIn = normalizeAmountInput(input.amountIn);
   const source = normalizeSwapTokenMeta(input.sourceToken);
   const target = normalizeSwapTokenMeta(input.targetToken);
@@ -959,6 +961,8 @@ export async function executeSwap(input: {
   walletId?: string;
   feeLimitSun?: number;
   approvalFeeLimitSun?: number;
+  swapBandwidth?: number;
+  approvalBandwidth?: number;
   swapAfterApproval?: { estimatedEnergy: number; estimatedBandwidth: number };
   feeApproval?: OperationFeeApproval;
   expiresAt: number;
@@ -1017,6 +1021,85 @@ export async function executeSwap(input: {
     if (isFourteenTrxPair(route.tokens[0], route.tokens.at(-1)!) &&
         !await verifyFourteenRouteLiquidity(tronWeb, owner, route, slippage).catch(() => false)) {
       throw new Error(translateNow('No routes available right now.'));
+    }
+    // An accepted or ambiguous handoff never falls through to the old local
+    // runner. A recovery of a legacy paid order remains explicit and local.
+    if (typeof process !== 'undefined') {
+      const { getActiveRelaySwap, relayAvailable, handoffSwap } = await import('./relay-client');
+      const active = await getActiveRelaySwap(owner);
+      if (active) throw new ConfirmationPendingError(active.txId);
+      const plan = input.feeApproval;
+      if (process.env.EXPO_PUBLIC_WALLET_SWAP_RELAY === 'true' &&
+          !plan.reuseRentalFromOperationId && !plan.reuseApprovalFromOperationId) {
+        if (!await relayAvailable()) throw new Error(translateNow('Unable to build swap review.'));
+        if (await readOperationLedger(owner, 'swap') || await getPendingEnergyRentalQuote('swap', owner) ||
+            await getRecordedTransfer(`operation:${owner}:swap:approval`) ||
+            await getRecordedTransfer(`operation:${owner}:swap:swap`))
+          throw new Error(translateNow('Previous operation requires reconciliation.'));
+        const { prepareRelayEnvelope } = await import('./relay-drafts');
+        const { digestStringAsync, CryptoDigestAlgorithm, getRandomBytes } = await import('expo-crypto');
+        const pricing = await getResourceUnitPricing(tronWeb);
+        const needed = !isNativeSwapToken(sourceToken) && !(await checkAllowance(tronWeb, owner, sourceToken, input.amountIn)).hasEnoughAllowance;
+        if (needed && !input.approvalFeeLimitSun || !input.feeLimitSun || !plan.operationId)
+          throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
+        beforeRentalPayment();
+        const deadlineSeconds = Math.min(Math.floor(Date.now() / 1000) + DEFAULT_DEADLINE_SECONDS, acceptedUntil);
+        const permit = isNativeSwapToken(sourceToken) ? null : await permitMessage(tronWeb, owner, sourceToken.address, amountInRaw,
+          deadlineSeconds, !(input.usesPermit || needed));
+        if (Boolean(permit) !== input.usesPermit && !needed)
+          throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
+        let permitRevision: number | undefined;
+        const signedPermit = permit ? { ...permit.message, signature: await withApprovedSigning(revision => {
+          beforeRentalPayment();
+          permitRevision = revision;
+          return tronWeb.trx._signTypedData(permit.domain, PERMIT2_TYPES, permit.message, privateKey) as `0x${string}`;
+        }) } : undefined;
+        const call = buildUniversalCall(route, slippage, deadlineSeconds, signedPermit);
+        const quote = plan.quote;
+        const chainBalance = await tronWeb.trx.getBalance(owner);
+        // The complete worst-case quote budget plus principal must be funded.
+        // This is only an availability check; it does not debit the cap.
+        if (chainBalance < call.callValue + plan.maxFeeSun) throw new SwapFundingError(call.callValue + plan.maxFeeSun, chainBalance);
+        let signingRevision: number | undefined = permitRevision;
+        const signingGate: typeof withApprovedSigning = (action) => withApprovedSigning(revision => {
+          beforeRentalPayment();
+          signingRevision ??= revision;
+          if (signingRevision !== revision) throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
+          return action(revision);
+        });
+        const envelope = await prepareRelayEnvelope({ id: plan.operationId, tron: tronWeb, owner,
+          feeBudgetSun: plan.maxFeeSun, bandwidthPriceSun: pricing.bandwidthSun,
+          expiresAt: deadlineSeconds * 1000, extendExecutionExpiry: true,
+          order: quote ? { id: quote.orderId ?? '', paymentAddress: quote.paymentAddress, amountSun: Number(quote.amountSun),
+            expiresAt: Date.parse(quote.expiresAt ?? ''), energy: quote.energyQuantity, bandwidth: quote.bandwidthQuantity ?? 0 } : null,
+          approval: needed ? { ...approvalCall(sourceToken, amountInRaw), feeLimitSun: input.approvalFeeLimitSun!,
+            maxBandwidth: input.approvalBandwidth } : undefined,
+          swap: { ...call, contractAddress: ROUTER, feeLimitSun: input.feeLimitSun, maxBandwidth: input.swapBandwidth },
+          withApprovedSigning: signingGate, sign: tx => tronWeb.trx.sign(tx, privateKey),
+        });
+        if (!needed) {
+          // If this exact already-authorized call is not simulatable now, do
+          // not ask the server to buy anything based on a route heuristic.
+          const exact = await simulateSwapCall(tronWeb, owner, { ...call, contractAddress: ROUTER });
+          const sponsor = await readContractEnergySponsor(tronWeb, owner, ROUTER);
+          const total = readSimulatedEnergy(exact);
+          if (callerEnergyForContract(total, sponsor) * pricing.energySun > input.feeLimitSun)
+            throw new SwapEnergyRequoteError(total);
+        }
+        envelope.burnBudgetSun = plan.maxExecutionBurnSun ?? 0;
+        envelope.paymentBurnSun = plan.paymentSun;
+        const secret = Array.from(getRandomBytes(32), byte => byte.toString(16).padStart(2, '0')).join('');
+        const digest = await digestStringAsync(CryptoDigestAlgorithm.SHA256, secret);
+        const ids = [envelope.steps.payment?.txID ?? '-', envelope.steps.approval?.txID ?? '-', envelope.steps.swap.txID];
+        const signedOrder = envelope.order;
+        const message = ['4TEEN Swap Relay v1', envelope.id, digest, String(envelope.expiresAt), String(envelope.feeBudgetSun),
+          String(envelope.burnBudgetSun), String(envelope.paymentBurnSun),
+          ...(signedOrder ? [signedOrder.id, signedOrder.paymentAddress, signedOrder.amountSun,
+            signedOrder.expiresAt, signedOrder.energy, signedOrder.bandwidth] : ['-']), ...ids].join('\n');
+        const proof = await signingGate(() => tronWeb.trx.signMessageV2(message, privateKey));
+        const job = await handoffSwap(envelope, secret, proof, quote ? { approval: plan, identity: operationIdentity } : undefined);
+        throw new ConfirmationPendingError(job.txId);
+      }
     }
     let approvalTxid: string | null = null;
     const onRentalProgress = (progress: { step: 'payment-submitted' | 'waiting-energy' | 'energy-ready'; message: string }) => {
@@ -1122,6 +1205,22 @@ export async function executeSwap(input: {
 
 export async function getActiveSwapWallet(): Promise<WalletMeta | null> {
   return getActiveWallet();
+}
+
+export async function recoverPaidRelaySwap(wallet: string, job: import('./relay-client').LocalRelay, paymentTxId: string) {
+  const recovery = job.recovery;
+  const approval = recovery?.approval;
+  if (!recovery || !approval?.quote || approval.wallet !== wallet || approval.operationId !== job.id ||
+      approval.quote.orderId !== job.orderId) throw new Error(translateNow('Previous operation requires reconciliation.'));
+  const existing = await readOperationLedger(wallet, 'swap');
+  if (existing && existing.approval.operationId !== job.id) throw new Error(translateNow('Previous operation requires reconciliation.'));
+  const { adoptPaidSwapRental } = await import('../energy-resale');
+  await adoptPaidSwapRental(approval.quote, paymentTxId);
+  if (!existing) {
+    const { writeOperationLedger } = await import('../wallet/operation-ledger');
+    await writeOperationLedger({ identity: recovery.identity, intentId: job.id, approval,
+      rentalReservedSun: Number(approval.quote.amountSun) + approval.paymentSun, stages: {} });
+  }
 }
 
 function readSwapReceipt(hash: string) {

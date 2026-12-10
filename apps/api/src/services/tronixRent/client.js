@@ -272,16 +272,17 @@ async function createFrontedEnergyOrder({
   });
 }
 
-async function getEnergyOrder(orderId) {
-  return requestJson(`/v1/energy/orders/${encodeURIComponent(orderId)}`);
+async function getEnergyOrder(orderId, options) {
+  return requestJson(`/v1/energy/orders/${encodeURIComponent(orderId)}${options?.walletExecution ? '?walletExecutionVersion=2' : ''}`,
+    {}, options ? { timeoutMs: options.timeoutMs, retryRateLimit: false } : undefined);
 }
 
-async function submitEnergyOrderPayment({ orderId, paymentTxHash, walletAdvanceRecoveryVersion }) {
+async function submitEnergyOrderPayment({ orderId, paymentTxHash, walletAdvanceRecoveryVersion }, policy) {
   return requestJson(`/v1/energy/orders/${encodeURIComponent(orderId)}/payment`, {
     method: 'POST',
     body: JSON.stringify({ paymentTxHash,
       ...(walletAdvanceRecoveryVersion === 1 ? { walletAdvanceRecoveryVersion: 1 } : {}) })
-  });
+  }, policy);
 }
 
 async function getDashboard({ force = false } = {}) {

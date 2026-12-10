@@ -16,6 +16,7 @@ import process from 'process';
 
 import { NoticeProvider, useNotice } from '../src/notice/notice-provider';
 import { useOperationReceiptMonitor } from '../src/notice/use-operation-receipt-monitor';
+import { useSwapRelayMonitor } from '../src/notice/use-swap-relay-monitor';
 import { useIncomingTransferNotifications } from '../src/notice/use-incoming-transfer-notifications';
 import { useIncomingPush } from '../src/notice/use-incoming-push';
 import { pauseApprovedSigning, resumeApprovedSigning, setApprovedSigningWalletLocked } from '../src/services/wallet/approved-operation';
@@ -93,6 +94,7 @@ function LayoutContent() {
   const [appRecoveryVisible, setAppRecoveryVisible] = useState(false);
   const [boundaryResetKey, setBoundaryResetKey] = useState(0);
   useOperationReceiptMonitor(hasWallet && !resumeShieldVisible && !appRecoveryVisible, pathname);
+  useSwapRelayMonitor(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock');
   useIncomingTransferNotifications(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock', pathname);
   useIncomingPush(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock');
   const showSharedNavigation = shouldRenderSharedNavigation(pathname, rootSegment, { hasWallet });

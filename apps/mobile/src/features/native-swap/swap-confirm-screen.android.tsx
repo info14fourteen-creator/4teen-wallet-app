@@ -22,6 +22,7 @@ import ScreenLoadingOverlay from '../../ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../../ui/use-brief-operation-overlay';
 import { useOperationNotice } from '../../ui/use-operation-notice';
 import { usePendingDebitLabel } from '../../ui/wallet-operation-status';
+import { getActiveRelaySwap, getRelaySwapStatus, clearRelaySwap, retainPaidRelay, type LocalRelay } from '../../services/swap/relay-client';
 import ScreenLoadingState from '../../ui/screen-loading-state';
 import ApprovalAuthModal from '../../ui/approval-auth-modal';
 import { useNavigationInsets } from '../../ui/navigation';
@@ -55,6 +56,7 @@ import {
   verifyPasscode,
 } from '../../security/local-auth';
 import { useWalletSession } from '../../wallet/wallet-session';
+import { getWalletById } from '../../services/wallet/storage';
 import { completeEnergyRental, RentalDeliveryFailedError, RentalDeliveryPendingError } from '../../services/energy-resale';
 import { notifyReceiptBroadcastAcknowledged } from '../../notice/receipt-monitor-events';
 import { ConfirmationPendingError, TransactionFailedError } from '../../services/wallet/confirmation-poll';
@@ -125,6 +127,7 @@ export default function SwapConfirmScreen() {
   const [errorText, setErrorText] = useState('');
   const [fundingError, setFundingError] = useState<SwapFundingError | null>(null);
   const [rentalPending, setRentalPending] = useState(false);
+  const [relayJob, setRelayJob] = useState<{ wallet: string; job: LocalRelay } | null>(null);
   const [savedRental, setSavedRental] = useState<SavedSwapRentalError | null>(null);
   const [recovering, setRecovering] = useState(false);
   const [passcodeOpen, setPasscodeOpen] = useState(false);
@@ -188,6 +191,33 @@ export default function SwapConfirmScreen() {
 
       if (!draft) {
         throw new Error(t('Swap request is missing. Go back and build the swap again.'));
+      }
+      {
+        const wallet = draft.walletId ? await getWalletById(draft.walletId) : null;
+        const job = wallet && await getActiveRelaySwap(wallet.address);
+        if (wallet && job) {
+          const status = await getRelaySwapStatus(wallet.address, job);
+          if (status?.state === 'confirmed') {
+            await clearRelaySwap(wallet.address, job);
+            setRelayJob(null);
+            await finishSwap(wallet.address, job.txId);
+            return;
+          }
+          if (status && status.state !== 'pending') {
+            const retain = retainPaidRelay(job, status);
+            if (!retain) await clearRelaySwap(wallet.address, job);
+            setRelayJob(retain ? { wallet: wallet.address, job } : null);
+            pendingDebits.settleReceipt(wallet.address, 'swap', job.txId, 'failed');
+            throw new Error(t(status.stage === 'swap' && status.state === 'failed'
+              ? '{{operation}} failed on TRON.' : '{{operation}} was not sent. Check the original rental order.',
+            { operation: t('Operation: Swap') }));
+          }
+          setRelayJob({ wallet: wallet.address, job });
+          setReview(null);
+          setRentalPending(true);
+          return;
+        }
+        setRelayJob(null);
       }
       if (historyWalletId && draft.walletId !== historyWalletId)
         throw new Error(t('Previous operation requires reconciliation.'));
@@ -357,6 +387,8 @@ export default function SwapConfirmScreen() {
           walletId: review.wallet.id,
           feeLimitSun: review.resources.swap?.recommendedFeeLimitSun,
           approvalFeeLimitSun: review.resources.approval?.recommendedFeeLimitSun,
+          approvalBandwidth: review.resources.approval?.estimatedBandwidth,
+          swapBandwidth: review.resources.swap?.estimatedBandwidth,
           swapAfterApproval: review.resources.swap ?? undefined,
           onProgress(progress) {
             if (!isBackground() && focusedRef.current) setApprovalStatusMessage(progress.message);
@@ -645,6 +677,27 @@ export default function SwapConfirmScreen() {
               <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton} onPress={continueInBackground}>
                 <Text style={styles.secondaryButtonText}>{t('Continue in background').toUpperCase()}</Text>
               </TouchableOpacity>
+              {relayJob ? <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton}
+                disabled={loading || refreshing || submitting || recovering} onPress={() => {
+                  void (async () => {
+                    setRecovering(true);
+                    try {
+                      const result = await getRelaySwapStatus(relayJob.wallet, relayJob.job, true);
+                      if (result?.state !== 'cancelled') {
+                        notice.showNeutralNotice(t('The previous swap cannot be closed yet. Check its status first.'), 3200);
+                        return;
+                      }
+                      if (!retainPaidRelay(relayJob.job, result)) await clearRelaySwap(relayJob.wallet, relayJob.job);
+                      pendingDebits.settleReceipt(relayJob.wallet, 'swap', relayJob.job.txId, 'failed');
+                      setRelayJob(null);
+                      leaveToWallet();
+                    } catch {
+                      notice.showNeutralNotice(t('The previous swap cannot be closed yet. Check its status first.'), 3200);
+                    } finally { setRecovering(false); }
+                  })();
+                }}>
+                <Text style={styles.secondaryButtonText}>{t('Cancel operation').toUpperCase()}</Text>
+              </TouchableOpacity> : null}
             </View>
           ) : errorText || !review ? (
             <View style={styles.errorWrap}>
@@ -793,6 +846,13 @@ export default function SwapConfirmScreen() {
                       {feeText}
                     </Text>
                   </View>
+                  {process.env.EXPO_PUBLIC_WALLET_SWAP_RELAY === 'true' && !review.feeApproval.reuseRentalFromOperationId &&
+                    !review.feeApproval.reuseApprovalFromOperationId ? (
+                      <View style={styles.detailRow}>
+                        <Text style={styles.detailLabel}>{t('Maximum total fee')}</Text>
+                        <Text style={styles.detailValue}>{formatOperationSun(review.feeApproval.maxFeeSun)} TRX</Text>
+                      </View>
+                  ) : null}
                   <OperationFeeDetails plan={review.feeApproval} rowStyle={styles.detailRow}
                     labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />
                   {review.feeApproval.reuseRentalFromOperationId ? (
