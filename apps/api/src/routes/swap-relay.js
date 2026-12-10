@@ -30,7 +30,7 @@ router.use((req, res, next) => {
   if (!runtime.enabled()) return res.status(503).json({ ok: false });
   return next();
 });
-router.get('/ready', (_req, res) => res.json({ version: 1 }));
+router.get('/ready', (_req, res) => runtime.workerReady() ? res.json({ version: 1 }) : res.status(503).json({ ok: false }));
 router.post('/jobs', async (req, res) => {
   const secret = capability(req);
   if (!secret) return res.sendStatus(401);
