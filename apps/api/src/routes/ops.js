@@ -29,6 +29,7 @@ const {
   runCodexJobForTask
 } = require('../services/ops/codexJobs');
 const {
+  assertExecutionRequestAccess,
   cancelExecutionRequest,
   claimExecutionRequest,
   confirmExecutionRequestByCode,
@@ -49,6 +50,7 @@ const {
 } = require('../services/ops/telegramAdminBot');
 
 const router = express.Router();
+const HEROKU_RECOVERY_APP = 'fourteen-wallet-api-recovery';
 
 function normalizeValue(value) {
   return String(value || '').trim();
@@ -222,7 +224,6 @@ function readAdminToken(req) {
 
   return (
     normalizeValue(req.headers['x-admin-token']) ||
-    normalizeValue(req.query.adminToken) ||
     normalizeValue(req.body?.adminToken)
   );
 }
@@ -246,13 +247,7 @@ async function resolveOpsAuth(req, options = {}) {
   }
 
   if (options.allowGithubRunner) {
-    return verifyGithubActionsOidcToken(readBearerToken(req), {
-      repoKey: options.expectedRepoKey || '',
-      allowAnyWorkflow: options.allowAnyWorkflow === true,
-      allowedWorkflowPatterns: Array.isArray(options.allowedWorkflowPatterns)
-        ? options.allowedWorkflowPatterns
-        : undefined
-    });
+    return verifyGithubActionsOidcToken(readBearerToken(req));
   }
 
   if (!expected) {
@@ -288,92 +283,6 @@ function sanitizeRunnerFileSnapshots(input) {
     path: sanitizeText(item?.path, 240).replace(/^\/+/, ''),
     content: String(item?.content || '').slice(0, 40_000)
   }));
-}
-
-function ensureRunnerCanAccessExecutionRequest(req, executionRequest) {
-  if (!executionRequest) {
-    const error = new Error('Execution request not found');
-    error.status = 404;
-    throw error;
-  }
-
-  if (req.opsAuth?.kind !== 'github-runner') {
-    return;
-  }
-
-  if (normalizeRepoKey(executionRequest.repo_key) !== normalizeRepoKey(req.opsAuth.repoKey)) {
-    const error = new Error('GitHub runner cannot access a different repository request');
-    error.status = 403;
-    throw error;
-  }
-
-  if (normalizeActionType(executionRequest.action_type) === 'apply' && normalizeValue(executionRequest.status) !== 'running') {
-    const error = new Error('Execution request is not in running state');
-    error.status = 409;
-    throw error;
-  }
-}
-
-function buildRunnerConfigForExecutionRequest(executionRequest) {
-  const repoKey = normalizeRepoKey(executionRequest?.repo_key);
-  const actionType = normalizeActionType(executionRequest?.action_type);
-  const config = {
-    repoKey,
-    actionType,
-    github: {
-      owner: normalizeValue(env.GITHUB_REMOTE_OWNER) || 'info14fourteen-creator',
-      walletRepo: normalizeValue(env.GITHUB_WALLET_REPO) || '4teen-wallet-app',
-      websiteRepo: normalizeValue(env.GITHUB_WEBSITE_REPO) || '4teen-website'
-    }
-  };
-
-  if (repoKey === 'wallet-app' && (actionType === 'deploy' || actionType === 'restart')) {
-    const appName = normalizeValue(env.OPS_WALLET_HEROKU_APP_NAME) || 'fourteen-wallet-api';
-    config.heroku = {
-      configured: Boolean(
-        normalizeValue(env.OPS_REMOTE_HEROKU_API_KEY) &&
-          normalizeValue(env.OPS_REMOTE_HEROKU_EMAIL) &&
-          appName
-      ),
-      appName,
-      email: normalizeValue(env.OPS_REMOTE_HEROKU_EMAIL) || null,
-      apiKey: normalizeValue(env.OPS_REMOTE_HEROKU_API_KEY) || null,
-      gitUrl: appName ? `https://git.heroku.com/${appName}.git` : null,
-      deploySubdir: 'apps/api'
-    };
-  }
-
-  if (repoKey === 'website' && actionType === 'deploy') {
-    config.cloudflare = {
-      configured: Boolean(normalizeValue(env.OPS_REMOTE_CLOUDFLARE_API_TOKEN)),
-      apiToken: normalizeValue(env.OPS_REMOTE_CLOUDFLARE_API_TOKEN) || null
-    };
-  }
-
-  return config;
-}
-
-function buildBlogDailyPublishConfig() {
-  return {
-    databaseUrl: normalizeValue(env.DATABASE_URL),
-    blogDatabaseUrl: normalizeValue(env.DATABASE_URL),
-    openAiApiKey: normalizeValue(env.OPENAI_API_KEY),
-    openAiOrgId: normalizeValue(env.OPENAI_ORG_ID),
-    openAiProjectId: normalizeValue(env.OPENAI_PROJECT_ID),
-    cloudflareApiToken: normalizeValue(env.OPS_REMOTE_CLOUDFLARE_API_TOKEN),
-    feedUrl: 'https://rss.app/feeds/v1.1/tKryunfPwo68YKWa.json',
-    writerModel: 'gpt-5.5',
-    writerEffort: 'high',
-    triageModel: 'gpt-5-nano',
-    analysisModel: 'gpt-5-mini',
-    metadataModel: 'gpt-5-nano',
-    imageMode: 'openai-generate',
-    scanArticles: '24',
-    deepAnalysisArticles: '8',
-    maxArticles: '12',
-    lookbackHours: '24',
-    signature: 'Stan At, 4teen Founder'
-  };
 }
 
 router.get('/health', async (_req, res) => {
@@ -439,22 +348,8 @@ router.get('/health', async (_req, res) => {
   }
 });
 
-router.get('/blog-daily-publish-config', requireOpsAuth({
-  allowGithubRunner: true,
-  expectedRepoKey: 'website',
-  allowAnyWorkflow: true
-}), async (_req, res) => {
-  try {
-    return res.json({
-      ok: true,
-      result: buildBlogDailyPublishConfig()
-    });
-  } catch (error) {
-    return res.status(error.status || 500).json({
-      ok: false,
-      error: error.message
-    });
-  }
+router.get('/blog-daily-publish-config', (_req, res) => {
+  return res.status(410).json({ ok: false, error: 'Legacy blog runner configuration is disabled' });
 });
 
 router.post('/telegram/webhook/:secret', async (req, res) => {
@@ -991,6 +886,7 @@ router.post('/tasks/:id/execution-request', requireAdminToken, async (req, res) 
       taskId: req.params.id,
       repoKey: sanitizeText(req.body?.repoKey, 60),
       actionType: sanitizeText(req.body?.actionType, 40),
+      approvedSha: req.body?.approvedSha,
       requestedByChatId: sanitizeText(req.body?.requestedByChatId, 80),
       requestedByUserId: sanitizeText(req.body?.requestedByUserId, 80),
       requestedMessage: sanitizeText(req.body?.requestedMessage, 1_000),
@@ -1058,7 +954,9 @@ router.post('/execution-requests/claim', requireOpsAuth({
           ? normalizeRepoKey(req.opsAuth.repoKey)
           : sanitizeText(req.body?.repoKey, 60),
       actionType: sanitizeText(req.body?.actionType, 40),
-      runnerId: sanitizeText(req.body?.runnerId, 120)
+      runnerId: sanitizeText(req.body?.runnerId, 120),
+      requestId: req.body?.requestId,
+      auth: req.opsAuth
     });
 
     return res.json({
@@ -1078,7 +976,7 @@ router.get('/execution-requests/:id/work-order', requireOpsAuth({
 }), async (req, res) => {
   try {
     const executionRequest = await getExecutionRequestById(req.params.id);
-    ensureRunnerCanAccessExecutionRequest(req, executionRequest);
+    assertExecutionRequestAccess(executionRequest, req.opsAuth);
 
     const task = await getTaskById(executionRequest.task_id);
     if (!task) {
@@ -1101,17 +999,30 @@ router.get('/execution-requests/:id/work-order', requireOpsAuth({
   }
 });
 
-router.get('/execution-requests/:id/runner-config', requireOpsAuth({
+router.get('/execution-requests/:id/runner-config', (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.status(410).json({ ok: false, error: 'Runner credentials are no longer served over HTTP' });
+});
+
+router.get('/execution-requests/:id/production-authorization', requireOpsAuth({
   allowGithubRunner: true
 }), async (req, res) => {
   try {
     const executionRequest = await getExecutionRequestById(req.params.id);
-    ensureRunnerCanAccessExecutionRequest(req, executionRequest);
+    assertExecutionRequestAccess(executionRequest, req.opsAuth, {
+      productionAuthorization: true,
+      deploySha: req.get('x-ops-deploy-sha')
+    });
 
+    res.set('Cache-Control', 'no-store');
     return res.json({
       ok: true,
-      result: buildRunnerConfigForExecutionRequest(executionRequest),
-      request: executionRequest
+      result: {
+        requestId: String(executionRequest.id),
+        actionType: executionRequest.action_type,
+        appName: HEROKU_RECOVERY_APP,
+        approvedSha: executionRequest.approved_sha ?? null
+      }
     });
   } catch (error) {
     return res.status(error.status || 500).json({
@@ -1121,12 +1032,10 @@ router.get('/execution-requests/:id/runner-config', requireOpsAuth({
   }
 });
 
-router.post('/execution-requests/:id/apply-plan', requireOpsAuth({
-  allowGithubRunner: true
-}), async (req, res) => {
+router.post('/execution-requests/:id/apply-plan', requireAdminToken, async (req, res) => {
   try {
     const executionRequest = await getExecutionRequestById(req.params.id);
-    ensureRunnerCanAccessExecutionRequest(req, executionRequest);
+    assertExecutionRequestAccess(executionRequest, req.opsAuth, { mutation: true });
 
     if (normalizeActionType(executionRequest.action_type) !== 'apply') {
       return res.status(422).json({
@@ -1190,9 +1099,8 @@ router.post('/execution-requests/:id/finish', requireOpsAuth({
   allowGithubRunner: true
 }), async (req, res) => {
   try {
-    const executionRequest = await getExecutionRequestById(req.params.id);
-    ensureRunnerCanAccessExecutionRequest(req, executionRequest);
     const result = await finishExecutionRequest(req.params.id, {
+      auth: req.opsAuth,
       status: sanitizeText(req.body?.status, 40),
       runnerId: sanitizeText(req.body?.runnerId, 120),
       summary: sanitizeText(req.body?.summary, 500),

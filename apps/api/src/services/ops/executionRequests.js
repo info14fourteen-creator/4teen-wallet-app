@@ -3,12 +3,75 @@ const env = require('../../config/env');
 const { pool } = require('../../db/pool');
 const { ensureOpsTables } = require('./store');
 const { getTaskById, updateTaskStatus } = require('./tasks');
-const { dispatchExecutionRequest } = require('./githubRemoteRunner');
+const { dispatchExecutionRequest, isRemoteExecutionAction } = require('./githubRemoteRunner');
 
 const ACTIVE_STATUSES = new Set(['awaiting_confirmation', 'confirmed', 'running']);
 const TERMINAL_STATUSES = new Set(['done', 'blocked', 'canceled', 'expired']);
 const EXECUTION_REPOS = new Set(['wallet-app', 'website']);
 const EXECUTION_ACTIONS = new Set(['apply', 'publish', 'deploy', 'restart']);
+const FULL_SHA = /^[0-9a-f]{40}$/;
+let ensureExecutionSecurityColumnsPromise;
+
+// Match the existing idempotent Ops bootstrap; old rows are deliberately not
+// backfilled with an approval or owner that was never authenticated.
+async function ensureExecutionSecurityColumns() {
+  await ensureOpsTables();
+  if (!ensureExecutionSecurityColumnsPromise) {
+    ensureExecutionSecurityColumnsPromise = pool.query(`
+      ALTER TABLE ops_execution_requests
+        ADD COLUMN IF NOT EXISTS approved_sha TEXT,
+        ADD COLUMN IF NOT EXISTS runner_claim_owner TEXT
+    `).catch((error) => {
+      ensureExecutionSecurityColumnsPromise = null;
+      throw error;
+    });
+  }
+  await ensureExecutionSecurityColumnsPromise;
+}
+
+function executionError(status, message) {
+  return Object.assign(new Error(message), { status });
+}
+
+function isPrivilegedAction(actionType) {
+  return actionType === 'deploy' || actionType === 'restart';
+}
+
+function assertExecutionRequestClaim(repoKey, actionType, auth) {
+  if (auth?.kind === 'admin' && !isPrivilegedAction(actionType)) return null;
+  const requiredRole = isPrivilegedAction(actionType) ? 'production' : 'publish';
+  if (auth?.kind === 'github-runner' && auth.repoKey === repoKey && auth.claimOwner &&
+      auth.role === requiredRole && isRemoteExecutionAction(repoKey, actionType)) return auth.claimOwner;
+  // In-process legacy runners without an authenticated identity must not run
+  // task code in the API environment or claim privileged provider work.
+  throw executionError(403, 'This executor cannot claim the requested action');
+}
+
+function assertExecutionRequestAccess(request, auth, { productionAuthorization = false, mutation = false, deploySha } = {}) {
+  if (!request) throw executionError(404, 'Execution request not found');
+
+  if (auth?.kind === 'admin' && !productionAuthorization && !mutation) return;
+
+  if (auth?.kind === 'github-runner') {
+    const owner = assertExecutionRequestClaim(request.repo_key, request.action_type, auth);
+    if (request.runner_claim_owner !== owner) throw executionError(403, 'Execution request belongs to another claim');
+  } else if (auth?.kind !== 'admin' || productionAuthorization ||
+      isPrivilegedAction(request.action_type) || request.runner_claim_owner) {
+    throw executionError(403, 'This executor cannot access the requested action');
+  }
+
+  if (request.status !== 'running' || !request.confirmed_at) {
+    throw executionError(409, 'Execution request is not a confirmed, running claim');
+  }
+
+  if (productionAuthorization && !isPrivilegedAction(request.action_type)) {
+    throw executionError(403, 'This execution action is not a production action');
+  }
+  if (request.action_type === 'deploy' && (!FULL_SHA.test(request.approved_sha || '') ||
+      (productionAuthorization && deploySha !== request.approved_sha))) {
+    throw executionError(409, 'A matching approved deployment SHA is required');
+  }
+}
 
 function normalizeValue(value) {
   return String(value || '').trim();
@@ -255,7 +318,12 @@ async function findActiveExecutionRequest(taskId, repoKey, actionType = 'apply')
 }
 
 async function issueExecutionRequest(input = {}) {
-  await ensureOpsTables();
+  const actionType = normalizeActionType(input?.actionType);
+  const approvedSha = actionType === 'deploy' ? normalizeValue(input?.approvedSha).toLowerCase() : null;
+  if (actionType === 'deploy' && !FULL_SHA.test(approvedSha)) {
+    throw executionError(422, 'Deployment requires the full reviewed commit SHA as approvedSha');
+  }
+  await ensureExecutionSecurityColumns();
   await expirePendingExecutionRequests();
 
   const task = await getTaskById(input?.taskId);
@@ -272,12 +340,15 @@ async function issueExecutionRequest(input = {}) {
     throw error;
   }
 
-  const actionType = normalizeActionType(input?.actionType);
+  if (isPrivilegedAction(actionType) && !isRemoteExecutionAction(repoKey, actionType)) {
+    throw executionError(422, 'Automatic deployment or restart is not available for this repository');
+  }
   const existing = await findActiveExecutionRequest(task.id, repoKey, actionType);
   const code = buildConfirmationCode();
   const codeHash = hashCode(code);
   const expiresAt = buildConfirmationExpiry();
-  const summary = buildRequestSummary(task, repoKey, actionType);
+  const summary = [buildRequestSummary(task, repoKey, actionType), approvedSha && `SHA=${approvedSha}`]
+    .filter(Boolean).join(' • ');
 
   if (existing?.status === 'confirmed' || existing?.status === 'running') {
     return {
@@ -301,8 +372,10 @@ async function issueExecutionRequest(input = {}) {
             requested_message = COALESCE(NULLIF($6, ''), requested_message),
             summary = $7,
             details_json = COALESCE($8::jsonb, details_json),
+            approved_sha = $9,
             updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1 AND status = 'awaiting_confirmation'
+          AND confirmation_code_hash = $10 AND confirmation_expires_at > NOW()
         RETURNING *
       `,
       [
@@ -313,15 +386,18 @@ async function issueExecutionRequest(input = {}) {
         expiresAt.toISOString(),
         normalizeValue(input?.requestedMessage),
         summary,
-        normalizeJson(input?.details)
+        normalizeJson(input?.details),
+        approvedSha,
+        existing.confirmation_code_hash
       ]
     );
 
+    if (!refreshed.rows[0]) throw executionError(409, 'Execution confirmation changed; retry the request');
     return {
       created: false,
       reissued: true,
       confirmationCode: code,
-      request: refreshed.rows[0] || existing,
+      request: refreshed.rows[0],
       task,
       repoKey,
       actionType
@@ -342,10 +418,11 @@ async function issueExecutionRequest(input = {}) {
         requested_message,
         summary,
         details_json,
+        approved_sha,
         created_at,
         updated_at
       )
-      VALUES ($1,$2,$3,'awaiting_confirmation',$4,$5,$6,$7,$8,$9,$10,NOW(),NOW())
+      VALUES ($1,$2,$3,'awaiting_confirmation',$4,$5,$6,$7,$8,$9,$10,$11,NOW(),NOW())
       RETURNING *
     `,
     [
@@ -358,7 +435,8 @@ async function issueExecutionRequest(input = {}) {
       expiresAt.toISOString(),
       normalizeValue(input?.requestedMessage) || null,
       summary,
-      normalizeJson(input?.details)
+      normalizeJson(input?.details),
+      approvedSha
     ]
   );
 
@@ -373,7 +451,7 @@ async function issueExecutionRequest(input = {}) {
 }
 
 async function confirmExecutionRequestByCode(input = {}) {
-  await ensureOpsTables();
+  await ensureExecutionSecurityColumns();
   await expirePendingExecutionRequests();
 
   const chatId = normalizeValue(input?.chatId);
@@ -406,6 +484,9 @@ async function confirmExecutionRequestByCode(input = {}) {
       notFound: true
     };
   }
+  if (request.action_type === 'deploy' && !FULL_SHA.test(request.approved_sha || '')) {
+    throw executionError(409, 'Reissue deployment with an explicit reviewed commit SHA');
+  }
 
   const updated = await pool.query(
     `
@@ -414,15 +495,19 @@ async function confirmExecutionRequestByCode(input = {}) {
           confirmation_code_hash = NULL,
           confirmed_at = NOW(),
           updated_at = NOW()
-      WHERE id = $1
+      WHERE id = $1 AND status = 'awaiting_confirmation'
+        AND requested_by_chat_id = $2 AND confirmation_code_hash = $3
+        AND confirmation_expires_at > NOW()
+        AND approved_sha IS NOT DISTINCT FROM $4::text
       RETURNING *
     `,
-    [request.id]
+    [request.id, chatId, hashCode(code), request.approved_sha ?? null]
   );
 
-  const confirmedRequest = updated.rows[0] || request;
+  const confirmedRequest = updated.rows[0];
+  if (!confirmedRequest) return { confirmed: false, notFound: true };
   const task = await getTaskById(request.task_id);
-  const dispatch = await dispatchExecutionRequest(confirmedRequest, task).catch((error) => ({
+  const dispatch = await dispatchExecutionRequest(confirmedRequest).catch((error) => ({
     ok: false,
     error: error.message
   }));
@@ -477,9 +562,6 @@ async function cancelExecutionRequest(input = {}) {
 }
 
 async function claimExecutionRequest(input = {}) {
-  await ensureOpsTables();
-  await expirePendingExecutionRequests();
-
   const repoKey = normalizeRepoKey(input?.repoKey);
   if (!repoKey) {
     const error = new Error('repoKey is required');
@@ -487,6 +569,18 @@ async function claimExecutionRequest(input = {}) {
     throw error;
   }
   const actionType = normalizeActionType(input?.actionType);
+  const claimOwner = assertExecutionRequestClaim(repoKey, actionType, input.auth);
+  let requestId = null;
+  if (isPrivilegedAction(actionType)) {
+    const candidate = typeof input.requestId === 'string' || typeof input.requestId === 'number'
+      ? String(input.requestId)
+      : '';
+    if (!/^[1-9]\d*$/.test(candidate) || !Number.isSafeInteger(Number(candidate))) {
+      throw executionError(422, 'Production claim requires an explicit execution request ID');
+    }
+    requestId = candidate;
+  }
+  await ensureExecutionSecurityColumns();
 
   const client = await pool.connect();
   try {
@@ -499,20 +593,24 @@ async function claimExecutionRequest(input = {}) {
           WHERE repo_key = $1
             AND action_type = $2
             AND status = 'confirmed'
+            AND confirmed_at IS NOT NULL AND runner_claim_owner IS NULL
+            AND (action_type <> 'deploy' OR approved_sha ~ '^[0-9a-f]{40}$')
+            AND ($5::bigint IS NULL OR id = $5::bigint)
           ORDER BY confirmed_at ASC NULLS LAST, id ASC
           LIMIT 1
           FOR UPDATE SKIP LOCKED
         )
         UPDATE ops_execution_requests request
         SET status = 'running',
-            runner_id = COALESCE(NULLIF($3, ''), runner_id),
+            runner_id = NULLIF($3, ''),
+            runner_claim_owner = $4,
             started_at = NOW(),
             updated_at = NOW()
         FROM candidate
         WHERE request.id = candidate.id
         RETURNING request.*
       `,
-      [repoKey, actionType, normalizeValue(input?.runnerId)]
+      [repoKey, actionType, claimOwner ? 'github-actions-wallet-app' : normalizeValue(input?.runnerId), claimOwner, requestId]
     );
 
     const request = claimedResult.rows[0] || null;
@@ -545,7 +643,7 @@ async function claimExecutionRequest(input = {}) {
 }
 
 async function finishExecutionRequest(requestId, input = {}) {
-  await ensureOpsTables();
+  await ensureExecutionSecurityColumns();
 
   const request = await getExecutionRequestById(requestId);
   if (!request) {
@@ -553,6 +651,7 @@ async function finishExecutionRequest(requestId, input = {}) {
     error.status = 404;
     throw error;
   }
+  assertExecutionRequestAccess(request, input.auth, { mutation: true });
 
   const safeStatus = normalizeExecutionStatus(input?.status);
   if (!['done', 'blocked', 'canceled'].includes(safeStatus)) {
@@ -565,14 +664,15 @@ async function finishExecutionRequest(requestId, input = {}) {
     `
       UPDATE ops_execution_requests
       SET status = $2,
-          runner_id = COALESCE(NULLIF($3, ''), runner_id),
+          runner_id = CASE WHEN runner_claim_owner IS NULL THEN COALESCE(NULLIF($3, ''), runner_id) ELSE runner_id END,
           summary = COALESCE(NULLIF($4, ''), summary),
           result_message = COALESCE(NULLIF($5, ''), result_message),
           details_json = COALESCE($6::jsonb, details_json),
           finished_at = NOW(),
           canceled_at = CASE WHEN $2 = 'canceled' THEN NOW() ELSE canceled_at END,
           updated_at = NOW()
-      WHERE id = $1
+      WHERE id = $1 AND status = 'running' AND confirmed_at IS NOT NULL
+        AND runner_claim_owner IS NOT DISTINCT FROM $7::text
       RETURNING *
     `,
     [
@@ -581,11 +681,13 @@ async function finishExecutionRequest(requestId, input = {}) {
       normalizeValue(input?.runnerId),
       normalizeValue(input?.summary),
       normalizeValue(input?.resultMessage),
-      normalizeJson(input?.details)
+      normalizeJson(input?.details),
+      input.auth.kind === 'github-runner' ? input.auth.claimOwner : null
     ]
   );
 
-  const updated = result.rows[0] || request;
+  const updated = result.rows[0];
+  if (!updated) throw executionError(409, 'Execution claim is no longer running');
 
   if (request.action_type === 'apply' && safeStatus === 'done') {
     await updateTaskStatus(request.task_id, 'done', {
@@ -656,6 +758,8 @@ async function findLatestCompletedApplyRequest(taskId, repoKey = '') {
 }
 
 module.exports = {
+  assertExecutionRequestAccess,
+  assertExecutionRequestClaim,
   cancelExecutionRequest,
   claimExecutionRequest,
   confirmExecutionRequestByCode,
