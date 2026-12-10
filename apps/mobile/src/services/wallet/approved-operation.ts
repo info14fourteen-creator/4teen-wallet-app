@@ -8,6 +8,7 @@ let walletLocked = false;
 let signingRevision = 0;
 let resumeWaiters = new Set<() => void>();
 export type ApprovedOperationContext = { isBackground: () => boolean; sendToBackground: () => boolean };
+export type ApprovedOperationOptions = { manualBackground?: boolean };
 
 export function isApprovedOperationActive(wallet: string, purpose: EnergyResalePurpose) {
   return activeOperations.has(`${wallet}:${purpose}`);
@@ -47,7 +48,8 @@ export async function withApprovedSigning<T>(action: (revision: number) => T): P
 // The review deadline only releases the UI. It never cancels or retries the job.
 // The original services still own signing, order recovery and transaction journals.
 export function startApprovedOperation<T>(wallet: string, purpose: EnergyResalePurpose,
-  run: (context: ApprovedOperationContext) => T | Promise<T>, onBackground: () => void) {
+  run: (context: ApprovedOperationContext) => T | Promise<T>, onBackground: () => void,
+  options?: ApprovedOperationOptions) {
   if (isApprovedOperationActive(wallet, purpose)) return null;
   const key = `${wallet}:${purpose}`;
   activeOperations.add(key);
@@ -62,7 +64,7 @@ export function startApprovedOperation<T>(wallet: string, purpose: EnergyResaleP
     else void withApprovedSigning(() => { if (!settled) onBackground(); }).catch(() => {});
     return true;
   };
-  const timer = setTimeout(sendToBackground, APPROVAL_REVIEW_WAIT_MS);
+  const timer = options?.manualBackground ? undefined : setTimeout(sendToBackground, APPROVAL_REVIEW_WAIT_MS);
   const done = Promise.resolve().then(() => run({ isBackground: () => background, sendToBackground })).finally(() => {
     settled = true;
     clearTimeout(timer);

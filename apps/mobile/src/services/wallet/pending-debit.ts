@@ -1,5 +1,5 @@
 import type { EnergyResalePurpose } from '../energy-resale';
-import { startApprovedOperation, type ApprovedOperationContext } from './approved-operation.ts';
+import { startApprovedOperation, type ApprovedOperationContext, type ApprovedOperationOptions } from './approved-operation.ts';
 
 export type OutgoingPrincipal = { tokenId: string; symbol: string; amount: string; intent: string };
 type Entry = OutgoingPrincipal & { key: string; wallet: string; purpose: EnergyResalePurpose };
@@ -95,9 +95,10 @@ export function startApprovedOperationWithDebit<T>(
   work: (context: ApprovedOperationContext, debit: PendingDebit) => T | Promise<T>,
   onBackground: () => void,
   store = pendingDebits,
+  options?: ApprovedOperationOptions,
 ) {
   let preview: PendingDebit;
-  const job = startApprovedOperation(wallet, purpose, context => work(context, preview), onBackground);
+  const job = startApprovedOperation(wallet, purpose, context => work(context, preview), onBackground, options);
   // startApprovedOperation schedules work in a microtask. Do not show anything
   // for an approval rejected by the operation lock.
   if (job) preview = store.begin(wallet, purpose, principal);

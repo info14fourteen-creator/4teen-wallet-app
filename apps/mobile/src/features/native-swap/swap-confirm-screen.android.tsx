@@ -49,6 +49,7 @@ import {
   restoreSwapAfterApprovalDraft,
   SavedSwapRentalError,
   SwapFundingError,
+  usesDurableSwapRelay,
   type FourteenSwapReview,
 } from '../../services/swap/sunio';
 import {
@@ -124,6 +125,7 @@ export default function SwapConfirmScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [review, setReview] = useState<FourteenSwapReview | null>(null);
+  const preparingRelay = Boolean(submitting && review && usesDurableSwapRelay(review.feeApproval));
   const [errorText, setErrorText] = useState('');
   const [fundingError, setFundingError] = useState<SwapFundingError | null>(null);
   const [rentalPending, setRentalPending] = useState(false);
@@ -351,8 +353,9 @@ export default function SwapConfirmScreen() {
   }, [router]);
 
   const continueInBackground = useCallback(() => {
+    if (preparingRelay) return;
     if (!submission.current?.sendToBackground()) leaveToWallet();
-  }, [leaveToWallet]);
+  }, [leaveToWallet, preparingRelay]);
 
   const swapProgressMessage = t('In progress: {{operation}}. Do not submit it again.', { operation: t(operationLabels.swap) });
   const performSwap = useCallback(async () => {
@@ -450,7 +453,7 @@ export default function SwapConfirmScreen() {
     }, () => {
       clearProgress = notice.showOperationProgress(swapProgressMessage);
       leaveToWallet();
-    });
+    }, pendingDebits, { manualBackground: usesDurableSwapRelay(review.feeApproval) });
     if (!job) {
       notice.showNeutralNotice(swapProgressMessage, 4500);
       return;
@@ -772,11 +775,11 @@ export default function SwapConfirmScreen() {
                   (submitting || review.wallet.kind === 'watch-only') && styles.primaryButtonDisabled,
                 ]}
                 onPress={submitting ? continueInBackground : () => void handleApprove()}
-                disabled={!submitting && (refreshing || loading || review.wallet.kind === 'watch-only')}
+                disabled={preparingRelay || !submitting && (refreshing || loading || review.wallet.kind === 'watch-only')}
               >
                 {submitting ? (
                   <Text style={styles.primaryButtonText} numberOfLines={2} adjustsFontSizeToFit minimumFontScale={0.78}>
-                    {t('Continue in background').toUpperCase()}
+                    {t(preparingRelay ? 'Preparing swap...' : 'Continue in background').toUpperCase()}
                   </Text>
                 ) : (
                   <Text
@@ -877,7 +880,7 @@ export default function SwapConfirmScreen() {
                 </View>
               ) : null}
 
-              <TouchableOpacity
+              {!preparingRelay ? <TouchableOpacity
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
                 onPress={() => {
@@ -897,7 +900,7 @@ export default function SwapConfirmScreen() {
                   {submitting || rentalPending ? t('Continue in background').toUpperCase() :
                     review.feeApproval.reuseRentalFromOperationId ? t('Close previous swap').toUpperCase() : t('REJECT')}
                 </Text>
-              </TouchableOpacity>
+              </TouchableOpacity> : null}
             </>
           )}
         </ScrollView>

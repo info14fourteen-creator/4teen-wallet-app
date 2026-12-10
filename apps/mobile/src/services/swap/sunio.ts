@@ -683,6 +683,11 @@ export class SwapFundingError extends Error {
   }
 }
 
+export function usesDurableSwapRelay(plan: OperationFeeApproval) {
+  return process.env.EXPO_PUBLIC_WALLET_SWAP_RELAY === 'true' &&
+    !plan.reuseRentalFromOperationId && !plan.reuseApprovalFromOperationId;
+}
+
 // Only a permit-bearing call needs a previous authorized simulation to fill
 // the gap in review. Keep just its Energy for one review window, not the permit.
 const permitEnergyMeasurements = new Map<string, { units: number; expiresAt: number }>();
@@ -865,13 +870,14 @@ export async function buildSwapReview(input: {
         missingFirstUseRental = true;
         throw new Error('Resources do not cover both swap steps. Approval was not sent.');
       }
-      if (!approval && rentalPrice && rentalPrice.amountSun + estimatedPaymentSun >= burnSun) rentalPrice = null;
+      const rentalAlternativeSun = rentalPrice ? rentalPrice.amountSun + estimatedPaymentSun : Infinity;
+      if (!approval && rentalAlternativeSun >= burnSun) rentalPrice = null;
       const paymentSun = rentalPrice ? estimatedPaymentSun : 0;
       const feeSun = rentalPrice ? rentalPrice.amountSun + paymentSun : burnSun;
       const maxFeeSun = (rentalPrice?.amountSun ?? 0) + paymentSun + stages.reduce((sum, stage) =>
         sum + Math.ceil(stage.estimatedEnergy * pricing.energySun * 1.15) + MAX_SWAP_BANDWIDTH * pricing.bandwidthSun, 0);
       const minOutRaw = BigInt(route.expectedOutRaw) * (10000n - slippage) / 10000n;
-      return { route, swap, provisional, required, burnSun, rentalPrice, paymentSun, feeSun, maxFeeSun, minOutRaw,
+      return { route, swap, provisional, required, burnSun, rentalPrice, rentalAlternativeSun, paymentSun, feeSun, maxFeeSun, minOutRaw,
         minOutUsd: route.outUsd * Number(10000n - slippage) / 10000 };
     }));
     for (const result of batch) if (result.status === 'fulfilled') priced.push(result.value);
@@ -908,6 +914,24 @@ export async function buildSwapReview(input: {
     paymentSun: paidRental?.approval.paymentSun ?? (quote ? best.paymentSun : 0), quote,
     reuseRentalFromOperationId: paidRental?.approval.operationId,
     reuseApprovalFromOperationId: confirmedApproval?.approval.operationId };
+  const swap = best.swap;
+  if (typeof process !== 'undefined' && usesDurableSwapRelay(approvalPlan) && !approval) {
+    // The signed call is measured after confirmation. Show its authorized
+    // capacity now; the tighter estimated charge is not the TVM fee limit.
+    const bandwidthSun = swap.estimatedBandwidth * pricing.bandwidthSun;
+    const withinBudget = approvalPlan.maxFeeSun - (quote ? selectedFee : 0) - bandwidthSun;
+    if (quote) {
+      // Reuse any surplus already included in the locked order (e.g. minimum
+      // package size); this doesn't change the rental amount or authorize burn.
+      swap.recommendedFeeLimitSun = Math.min(withinBudget, sizingFeeLimit,
+        (available.energy + quote.energyQuantity) * pricing.energySun);
+    } else {
+      approvalPlan.maxExecutionBurnSun = Math.min(approvalPlan.maxFeeSun, best.rentalAlternativeSun);
+      const bandwidthBurn = best.required.burnBandwidth * pricing.bandwidthSun;
+      swap.recommendedFeeLimitSun = Math.min(withinBudget, sizingFeeLimit,
+        available.energy * pricing.energySun + approvalPlan.maxExecutionBurnSun - bandwidthBurn);
+    }
+  }
   return {
     wallet, inputToken: { ...source, balanceFormatted: source.balanceFormatted ?? '', balance: source.balance ?? 0 },
     outputToken: target, amountIn, slippage: input.slippage, route: best.route,
@@ -918,7 +942,7 @@ export async function buildSwapReview(input: {
       quote && !paidRental ? Date.parse(quote.expiresAt!) : Infinity),
     provisional: best.provisional,
     usesPermit: Boolean(previewPermit),
-    resources: { approval, swap: best.swap, estimatedBurnSun: best.burnSun },
+    resources: { approval, swap, estimatedBurnSun: best.burnSun },
   };
 }
 
@@ -1029,8 +1053,7 @@ export async function executeSwap(input: {
       const active = await getActiveRelaySwap(owner);
       if (active) throw new ConfirmationPendingError(active.txId);
       const plan = input.feeApproval;
-      if (process.env.EXPO_PUBLIC_WALLET_SWAP_RELAY === 'true' &&
-          !plan.reuseRentalFromOperationId && !plan.reuseApprovalFromOperationId) {
+      if (usesDurableSwapRelay(plan)) {
         if (!await relayAvailable()) throw new Error(translateNow('Unable to build swap review.'));
         if (await readOperationLedger(owner, 'swap') || await getPendingEnergyRentalQuote('swap', owner) ||
             await getRecordedTransfer(`operation:${owner}:swap:approval`) ||
@@ -1056,6 +1079,38 @@ export async function executeSwap(input: {
         }) } : undefined;
         const call = buildUniversalCall(route, slippage, deadlineSeconds, signedPermit);
         const quote = plan.quote;
+        let executionFeeLimitSun = input.feeLimitSun;
+        if (!needed) {
+          const [exact, sponsor, live] = await Promise.all([
+            simulateSwapCall(tronWeb, owner, { ...call, contractAddress: ROUTER }),
+            readContractEnergySponsor(tronWeb, owner, ROUTER),
+            tronWeb.trx.getAccountResources(owner),
+          ]);
+          const total = readSimulatedEnergy(exact);
+          const callerEnergy = callerEnergyForContract(total, sponsor);
+          const exactFee = callerEnergy * pricing.energySun;
+          const available = {
+            energy: Math.max(0, (live?.EnergyLimit ?? 0) - (live?.EnergyUsed ?? 0)),
+            staked: Math.max(0, (live?.NetLimit ?? 0) - (live?.NetUsed ?? 0)),
+            free: Math.max(0, (live?.freeNetLimit ?? 0) - (live?.freeNetUsed ?? 0)),
+          };
+          const bandwidth = input.swapBandwidth;
+          if (!live || !Object.values(available).every(Number.isSafeInteger) || !bandwidth || !Number.isSafeInteger(exactFee))
+            throw new Error('Unable to verify available resources.');
+          const stages = [{ estimatedEnergy: callerEnergy, estimatedBandwidth: bandwidth }];
+          const gaps = quote ? swapRentalDeficits(stages, available, RENTAL_PAYMENT_BYTES) : resourceDeficits(stages, available);
+          const liveCostAllowed = quote
+            ? gaps.energy <= quote.energyQuantity && gaps.bandwidth <= (quote.bandwidthQuantity ?? 0) &&
+              gaps.paymentBurnBytes * pricing.bandwidthSun <= plan.paymentSun
+            : gaps.energy * pricing.energySun + gaps.burnBandwidth * pricing.bandwidthSun <= (plan.maxExecutionBurnSun ?? 0);
+          if (exactFee > input.feeLimitSun || !liveCostAllowed) {
+            throw new SwapEnergyRequoteError(total);
+          }
+          // A smaller fee_limit does not spend the unused authorization.
+          // For rented execution, the backend checks this exact capacity
+          // before the rental payment, then checks actual quota before sending.
+          executionFeeLimitSun = exactFee;
+        }
         const chainBalance = await tronWeb.trx.getBalance(owner);
         // The complete worst-case quote budget plus principal must be funded.
         // This is only an availability check; it does not debit the cap.
@@ -1074,18 +1129,9 @@ export async function executeSwap(input: {
             expiresAt: Date.parse(quote.expiresAt ?? ''), energy: quote.energyQuantity, bandwidth: quote.bandwidthQuantity ?? 0 } : null,
           approval: needed ? { ...approvalCall(sourceToken, amountInRaw), feeLimitSun: input.approvalFeeLimitSun!,
             maxBandwidth: input.approvalBandwidth } : undefined,
-          swap: { ...call, contractAddress: ROUTER, feeLimitSun: input.feeLimitSun, maxBandwidth: input.swapBandwidth },
+          swap: { ...call, contractAddress: ROUTER, feeLimitSun: executionFeeLimitSun, maxBandwidth: input.swapBandwidth },
           withApprovedSigning: signingGate, sign: tx => tronWeb.trx.sign(tx, privateKey),
         });
-        if (!needed) {
-          // If this exact already-authorized call is not simulatable now, do
-          // not ask the server to buy anything based on a route heuristic.
-          const exact = await simulateSwapCall(tronWeb, owner, { ...call, contractAddress: ROUTER });
-          const sponsor = await readContractEnergySponsor(tronWeb, owner, ROUTER);
-          const total = readSimulatedEnergy(exact);
-          if (callerEnergyForContract(total, sponsor) * pricing.energySun > input.feeLimitSun)
-            throw new SwapEnergyRequoteError(total);
-        }
         envelope.burnBudgetSun = plan.maxExecutionBurnSun ?? 0;
         envelope.paymentBurnSun = plan.paymentSun;
         const secret = Array.from(getRandomBytes(32), byte => byte.toString(16).padStart(2, '0')).join('');

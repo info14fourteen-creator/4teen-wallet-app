@@ -9,6 +9,7 @@ import * as indicative from './indicative-quote.ts';
 import * as fees from '../wallet/operation-fee.ts';
 import * as tronFees from '../wallet/tron-fee.ts';
 import * as receipts from '../wallet/confirmation-poll.ts';
+import { prepareRelayEnvelope } from './relay-drafts.ts';
 
 const source = ts.transpileModule(readFileSync(new URL('./sunio.ts', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -35,10 +36,12 @@ const missingPermit = { result: { result: true }, transaction: { ret: [{ ret: 'F
 
 // Run the real review and requote path with local node/provider responses.
 // The executor can only return a simulated requote error; it cannot sign or send.
-function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFourteen = false, sponsor } = {}) {
-  let now = Date.parse('2026-12-10T00:00:00Z');
-  const state = { permit, energy, tokenAllowance: '50000000', requoteEnergy: null };
+function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFourteen = false, buyWithUsdt = false,
+  relay = false, rentalPrice, sponsor } = {}) {
+  let now = relay ? Date.now() : Date.parse('2026-12-10T00:00:00Z');
+  const state = { permit, energy, tokenAllowance: '50000000', requoteEnergy: null, exactEnergy: null };
   const rentals = [];
+  const handedOff = [];
   const reviewed = sellFourteen ? {
     ...input,
     sourceToken: { tokenId: fourteen, address: fourteen, symbol: '4TEEN', decimals: 6, amountRaw: '340713716', balance: 340.7 },
@@ -46,6 +49,8 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
     ...input,
     sourceToken: { tokenId: 'trx', address: trx, symbol: 'TRX', decimals: 6, isNative: true, amountRaw: '100000000' },
     targetToken: { tokenId: fourteen, address: fourteen, symbol: '4TEEN', decimals: 6 },
+  } : buyWithUsdt ? {
+    ...input, amountIn: '25', targetToken: { tokenId: fourteen, address: fourteen, symbol: '4TEEN', decimals: 6 },
   } : input;
   const quoted = sellFourteen ? {
     ...quote, tokens: [fourteen, trx], symbols: ['4TEEN', 'TRX'],
@@ -53,8 +58,21 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
   } : buyFourteen ? {
     ...quote, tokens: [trx, fourteen], symbols: ['TRX', '4TEEN'],
     poolKeys: [{ ...quote.poolKeys[0], token1: fourteen }], amountOutRaw: '95351917', outUsd: '0',
+  } : buyWithUsdt ? {
+    ...quote, tokens: [usdt, trx, fourteen], symbols: ['USDT', 'TRX', '4TEEN'],
+    poolVersions: ['v4', 'v4'], poolFees: ['500', '3000', '0'],
+    poolKeys: [...quote.poolKeys, { ...quote.poolKeys[0], token1: fourteen, fee: 3000 }],
+    amountInRaw: '25000000', amountOutRaw: '664868249', outUsd: '0',
   } : quote;
   const unexpected = () => assert.fail('Signing and broadcasting are not available to this test');
+  const rentalSun = quantity => rentalPrice ?? (buyWithUsdt ? 500_000 : sponsor && quantity === 0 ? 50_000 : 1_000_000);
+  const syntheticKey = 'a'.repeat(64);
+  const signingTron = new TronWeb({ fullHost: 'https://no-network.invalid' });
+  signingTron.fullNode.request = unexpected;
+  const activeWallet = relay ? { ...wallet, address: TronWeb.address.fromPrivateKey(syntheticKey) } : wallet;
+  signingTron.trx.getCurrentRefBlockParams = async () => ({
+    ref_block_bytes: '1234', ref_block_hash: '0011223344556677', timestamp: now, expiration: now + 30_000,
+  });
   class LocalTronWeb {
     static isAddress = TronWeb.isAddress;
     address = TronWeb.address;
@@ -66,7 +84,10 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
         ? { EnergyLimit: sponsor.energy, EnergyUsed: 0 }
         : { EnergyLimit: sponsor?.walletEnergy ?? 200_000, EnergyUsed: 0, NetLimit: sponsor?.walletBandwidth ?? 5000, NetUsed: 0 },
       getBalance: async () => 100_000_000,
-      sign: unexpected, _signTypedData: unexpected, sendRawTransaction: unexpected,
+      sign: relay ? signingTron.trx.sign.bind(signingTron.trx) : unexpected,
+      _signTypedData: relay ? signingTron.trx._signTypedData.bind(signingTron.trx) : unexpected,
+      signMessageV2: relay ? signingTron.trx.signMessageV2.bind(signingTron.trx) : unexpected,
+      sendRawTransaction: unexpected,
     };
     contract = async () => ({ allowance: () => ({ call: async () => state.tokenAllowance }) });
     transactionBuilder = {
@@ -78,7 +99,9 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
           word(state.permit ? 0 : 50_000_000) + word(state.permit ? 0 : 4_000_000_000) + word(7),
         ] };
       },
-      triggerSmartContract: async () => ({
+      sendTrx: (...args) => signingTron.transactionBuilder.sendTrx(...args, { txLocal: true }),
+      triggerSmartContract: async (...args) => args[2].txLocal || state.exactEnergy !== null
+        ? signingTron.transactionBuilder.triggerSmartContract(args[0], args[1], { ...args[2], txLocal: true }, args[3], args[4]) : ({
         result: { result: true }, transaction: { raw_data_hex: '00'.repeat(650) },
       }),
     };
@@ -97,7 +120,10 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
         assert.equal(body.call_value, buyFourteen ? 10_000_000 : 0);
         const [commands] = utils.abi.decodeParams([], ['bytes', 'bytes[]', 'uint256'],
           '0x' + body.parameter);
-        assert.ok(!commands.startsWith('0x0a'), 'Never simulate the placeholder permit');
+        if (commands.startsWith('0x0a')) {
+          assert.ok(relay && state.exactEnergy !== null, 'Never simulate a placeholder permit');
+          return success(state.exactEnergy);
+        }
         return !buyFourteen && state.permit ? missingPermit : success(state.energy);
       },
     };
@@ -107,13 +133,15 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
   }
   const deps = {
     tronweb: { TronWeb: LocalTronWeb },
-    'expo-crypto': { randomUUID: () => 'fixture-operation' },
+    'expo-crypto': { randomUUID: () => 'fixture-operation',
+      getRandomBytes: n => new Uint8Array(n).fill(27), CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+      digestStringAsync: async () => 'd'.repeat(64) },
     '../../config/tron': { TRONGRID_BASE_URL: 'https://rpc.invalid', buildTrongridHeaders: () => ({}) },
     '../tron/api': { TRX_TOKEN_ID: 'trx', USDT_CONTRACT: usdt, FOURTEEN_CONTRACT: fourteen, getTrxUsdPrice: async () => 0.25 },
     '../wallet/storage': {
-      getActiveWallet: async () => wallet,
-      // Only a format-valid fixture for executeSwap's mocked signing context.
-      getWalletSecret: async () => ({ privateKey: 'a'.repeat(64) }),
+      getActiveWallet: async () => activeWallet,
+      getWalletById: async () => activeWallet,
+      getWalletSecret: async () => ({ privateKey: syntheticKey }),
     },
     '../wallet/resources': { getResourceUnitPricing: async () => ({
       energySun: 100, bandwidthSun: 1000, maxContractFeeSun: 1_000_000_000,
@@ -122,15 +150,19 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
     './disclosure': { SUNIO_UNIVERSAL_ROUTER_ADDRESS: router },
     './universal-route': routes,
     './swap-rental-pricing': {
-      priceSwapRental: async (_owner, energyQuantity) => ({ amountSun: sponsor && energyQuantity === 0 ? 50_000 : 1_000_000 }),
+      priceSwapRental: async (_owner, energyQuantity) => ({ amountSun: rentalSun(energyQuantity) }),
       lockSwapRental: async (owner, energyQuantity, bandwidthQuantity) => {
         const order = { wallet: owner, purpose: 'swap', mode: 'tronix', orderId: 'fixture-order',
-          amountSun: sponsor && energyQuantity === 0 ? '50000' : '1000000', energyQuantity, bandwidthQuantity, expiresAt: '2099-01-01T00:00:00Z' };
+          paymentAddress: wallet.address,
+          amountSun: String(rentalSun(energyQuantity)),
+          energyQuantity: buyWithUsdt && energyQuantity > 0 ? Math.max(64_000, energyQuantity) : energyQuantity,
+          bandwidthQuantity, expiresAt: '2099-01-01T00:00:00Z' };
         rentals.push(order);
         return order;
       },
     },
-    '../energy-resale': { getPendingEnergyRentalQuote: async () => null },
+    '../energy-resale': { getPendingEnergyRentalQuote: async () => null,
+      RentalDeliveryPendingError: class extends Error {}, RentalDeliveryFailedError: class extends Error {} },
     '../wallet/operation-ledger': { clearUnstartedOperationLedger: async () => {}, readOperationLedger: async () => null },
     '../wallet/contract-operation': {
       SwapEnergyRequoteError,
@@ -140,27 +172,39 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
       },
     },
     '../wallet/recorded-transfer': { getRecordedTransfer: async () => null },
-    '../wallet/approved-operation': { withApprovedSigning: unexpected },
+    '../wallet/approved-operation': { withApprovedSigning: relay ? async fn => fn(7) : unexpected },
     '../wallet/operation-fee': fees,
     '../wallet/tron-fee': tronFees,
     './indicative-quote': indicative,
     '../wallet/confirmation-poll': receipts,
-    './submission': { isSwapSubmissionActive: () => false, getSwapSubmissionErrorKey: () => undefined },
+    './submission': { isSwapSubmissionActive: () => false, getSwapSubmissionErrorKey: () => undefined,
+      SwapSubmissionPendingError: class extends Error {} },
+    './relay-client': { getActiveRelaySwap: async () => null, relayAvailable: async () => true,
+      handoffSwap: async envelope => {
+        handedOff.push(envelope);
+        return { txId: envelope.steps.swap.txID };
+      } },
+    './relay-drafts': { prepareRelayEnvelope },
   };
   const exports = {};
   vm.runInNewContext(source, {
     exports,
     require: id => { assert.ok(id in deps, id); return deps[id]; },
     fetch: async url => {
-      assert.equal(new URL(url).searchParams.get('amountIn'), '10000000');
+      assert.equal(new URL(url).searchParams.get('amountIn'), buyWithUsdt ? '25000000' : '10000000');
       return { ok: true, json: async () => ({ code: 0, data: [quoted] }) };
     },
-    Date: class extends Date { static now() { return now; } },
+    Date: class extends Date { static now() { return now; } }, Error, Buffer, Uint8Array,
+    ...(relay ? { process: { env: { EXPO_PUBLIC_WALLET_SWAP_RELAY: 'true' } } } : {}),
     URLSearchParams, AbortController, setTimeout, clearTimeout,
   });
   return {
-    state, rentals, advance: ms => { now += ms; },
+    state, rentals, handedOff, advance: ms => { now += ms; },
     review: () => exports.buildSwapReview(reviewed),
+    execute(review) {
+      return exports.executeSwap({ ...review, sourceToken: review.inputToken,
+        feeLimitSun: review.resources.swap.recommendedFeeLimitSun, swapBandwidth: review.resources.swap.estimatedBandwidth });
+    },
     async requote(review, units) {
       state.requoteEnergy = units;
       await assert.rejects(exports.executeSwap({ ...review, sourceToken: review.inputToken }), SwapEnergyRequoteError);
@@ -206,6 +250,50 @@ test('fresh Permit2 Energy includes the permit in both sizing and the recommende
   assert.equal(review.resources.swap.estimatedEnergy, 302_000);
   assert.equal(review.resources.swap.recommendedFeeLimitSun, 30_200_000);
   assert.equal(review.feeApproval.quote.energyQuantity, 102_000);
+});
+
+test('25 USDT to 4TEEN reviews a sponsored Permit2 swap with the capacity already covered by the locked rental and fee ceiling', async () => {
+  const h = fixture({ buyWithUsdt: true, relay: true,
+    sponsor: { energy: 1_000_000, walletEnergy: 0, walletBandwidth: 0 } });
+  const review = await h.review();
+  assert.equal(review.amountIn, '25');
+  assert.equal(review.expectedOut, '664.868249');
+  assert.equal(review.approvalRequired, false);
+  assert.equal(review.resources.swap.estimatedEnergy, 3_470);
+  assert.equal(review.feeApproval.quote.energyQuantity, 64_000);
+  assert.equal(review.feeApproval.feeSun, 850_000);
+  assert.equal(review.feeApproval.maxFeeSun, 5_370_050);
+  // 4,987 caller Energy observed on a real swap of this amount; a more
+  // expensive signed simulation still fits without another order or payment.
+  assert.equal(review.resources.swap.recommendedFeeLimitSun, 3_736_050);
+  assert.equal(h.rentals.length, 1);
+});
+
+test('25 USDT to 4TEEN without rental can use its shown maximum but never spend more than the rental alternative', async () => {
+  const h = fixture({ buyWithUsdt: true, relay: true, rentalPrice: 3_460_000,
+    sponsor: { energy: 1_000_000, walletEnergy: 0, walletBandwidth: 0 } });
+  const review = await h.review();
+  assert.equal(review.feeApproval.quote, null);
+  assert.equal(review.feeApproval.feeSun, 1_131_000);
+  assert.equal(review.feeApproval.maxFeeSun, 4_495_050);
+  assert.equal(review.feeApproval.maxExecutionBurnSun, 3_810_000);
+  assert.equal(review.resources.swap.recommendedFeeLimitSun, 3_026_000);
+  assert.deepEqual(h.rentals, []);
+});
+
+test('25 USDT to 4TEEN signs the exact measured fee for the original rental, without broadcasting', async () => {
+  const h = fixture({ buyWithUsdt: true, relay: true,
+    sponsor: { energy: 1_000_000, walletEnergy: 0, walletBandwidth: 0 } });
+  h.state.exactEnergy = 498_682;
+  const review = await h.review();
+  await assert.rejects(h.execute(review), receipts.ConfirmationPendingError);
+  assert.equal(h.handedOff.length, 1);
+  const [job] = h.handedOff;
+  assert.equal(job.order.id, review.feeApproval.quote.orderId);
+  assert.equal(job.steps.swap.raw_data.fee_limit, 498_700);
+  assert.equal(job.feeBudgetSun, review.feeApproval.maxFeeSun);
+  assert.equal(job.steps.approval, undefined);
+  assert.equal(h.rentals.length, 1);
 });
 
 test('a lower matching authorized measurement replaces the heuristic before requesting another rental quote', async () => {

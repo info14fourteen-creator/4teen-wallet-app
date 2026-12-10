@@ -42,6 +42,27 @@ test('a fast failure does not navigate at the deadline, and can be retried expli
   assert.equal(await retry.done, false);
 });
 
+test('a relay swap stays on review when fees change after 3 s, and leaves once a handoff is recorded', async t => {
+  const { startApprovedOperation } = await import('./approved-operation.ts');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const navigations = [];
+  let reject;
+  const changed = new Promise((_resolve, fail) => { reject = fail; });
+  const first = startApprovedOperation('wallet', 'swap', () => changed,
+    () => navigations.push('leave'), { manualBackground: true });
+  await Promise.resolve();
+  t.mock.timers.tick(5000);
+  const duringReview = [...navigations];
+  reject(new Error('resources changed'));
+  await assert.rejects(first.done, /resources changed/);
+  assert.deepEqual(duringReview, []);
+  const retry = startApprovedOperation('wallet', 'swap', async ({ sendToBackground }) => {
+    assert.equal(sendToBackground(), true);
+  }, () => navigations.push('leave'), { manualBackground: true });
+  await retry.done;
+  assert.deepEqual(navigations, ['leave']);
+});
+
 test('a slow contract rejection reaches the original result handler after leaving', async t => {
   const { startApprovedOperation } = await import('./approved-operation.ts');
   t.mock.timers.enable({ apis: ['setTimeout'] });
