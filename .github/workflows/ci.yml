@@ -47,7 +47,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: CI gate contract
-        run: node --test .github/scripts/ci-workflow.test.mjs
+        run: node --test .github/scripts/*.test.mjs
 
       - name: Set up isolated push test database
         run: docker exec -e PGPASSWORD=wallet_ci ${{ job.services.postgres.id }} createdb -U wallet_ci incoming_push_test
