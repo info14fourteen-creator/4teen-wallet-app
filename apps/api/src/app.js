@@ -11,6 +11,7 @@ const siteRouter = require('./routes/site');
 const opsRouter = require('./routes/ops');
 const transferPassRouter = require('./routes/transfer-pass');
 const incomingPushRouter = require('./routes/incoming-push');
+const swapRelayRouter = require('./routes/swap-relay');
 
 const app = express();
 
@@ -64,5 +65,6 @@ app.use('/site', siteRouter);
 app.use('/ops', opsRouter);
 app.use('/transfer-pass', transferPassRouter);
 app.use('/incoming-push', incomingPushRouter);
+app.use('/swap-relay', swapRelayRouter);
 
 module.exports = app;

@@ -4,7 +4,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const { runInNewContext } = require('node:vm');
 
-test('the web process starts the push worker after it starts listening, without a clock dyno', () => {
+test('the web process starts the push and swap relay workers after it starts listening, without a clock dyno', () => {
   const calls = [];
   let onListening;
   const dependencies = {
@@ -13,6 +13,7 @@ test('the web process starts the push worker after it starts listening, without 
     './src/config/env': { PORT: 3000 },
     './src/services/ops/monitor': { startOpsMonitor() { calls.push('ops'); } },
     './src/services/incoming-push/runtime': { startIncomingPushWorker() { calls.push('push'); } },
+    './src/services/swap-relay/runtime': { startSwapRelayWorker() { calls.push('swap-relay'); } },
   };
   runInNewContext(readFileSync(path.resolve(__dirname, '../../../server.js'), 'utf8'), {
     require(name) { assert.ok(Object.hasOwn(dependencies, name), name); return dependencies[name]; },
@@ -20,5 +21,5 @@ test('the web process starts the push worker after it starts listening, without 
   });
   assert.deepEqual(calls, []);
   onListening();
-  assert.deepEqual(calls, ['ops', 'push']);
+  assert.deepEqual(calls, ['ops', 'push', 'swap-relay']);
 });
