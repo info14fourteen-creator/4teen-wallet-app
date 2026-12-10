@@ -48,7 +48,7 @@
     ],
     "android": {
       "package": "me.fourteen.wallet",
-      "versionCode": 67,
+      "versionCode": 68,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/launcher-icons/previews/black.png",
