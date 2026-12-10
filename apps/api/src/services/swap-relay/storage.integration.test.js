@@ -67,6 +67,97 @@ test('Postgres restart, idempotent acceptance, exclusive worker claim and cancel
   }
 });
 
+test('cancel fences an active dispatch and later reconciles the claimed payment without another send', {
+  skip: !process.env.SWAP_RELAY_TEST_DATABASE_URL,
+}, async () => {
+  const connectionString = process.env.SWAP_RELAY_TEST_DATABASE_URL;
+  assert.match(connectionString, /^postgres(?:ql)?:\/\/[^/]*@127\.0\.0\.1:\d+\/swap_relay_test$/);
+  const db = new Pool({ connectionString });
+  const one = createStore(db, createCodec('a1'.repeat(32)));
+  const two = createStore(db, createCodec('a1'.repeat(32)));
+  const id = randomUUID(), expiresAt = Date.now() + 120_000;
+  const hash = () => randomUUID().replaceAll('-', '').repeat(2);
+  const step = () => ({ txID: hash(), raw_data: { expiration: expiresAt } });
+  const job = { id, expiresAt, wallet: id, order: { id: randomUUID(), expiresAt },
+    feeBudgetSun: 1, steps: { payment: step(), swap: step() } };
+  const capability = 'ab'.repeat(32);
+  let entered, release, running;
+  const enteredGate = new Promise(resolve => { entered = resolve; });
+  const releaseGate = new Promise(resolve => { release = resolve; });
+  let submissions = 0;
+  const run = (store, receipt, send = async () => assert.fail('stopped job must not send')) =>
+    store.withJob(id, (saved, journal, claim, row) => advance(saved, journal, {
+      stage: row.stage, now: Date.now, receipt: async () => receipt, readiness: async () => true,
+      claimDispatch: claim, submit: send,
+    }));
+  try {
+    await db.query(fs.readFileSync(require.resolve('../../db/migrations/20261210_wallet_swap_relay.sql'), 'utf8'));
+    await one.accept(job, capability);
+    running = run(one, 'unknown', async () => { submissions++; entered(); await releaseGate; });
+    await enteredGate;
+    const busy = await two.cancel(id, capability);
+    assert.equal(busy.state, 'pending');
+    assert.notEqual(busy.stop_requested, true, 'a live send is not acknowledged as stopped');
+    release();
+    await running;
+    const stopping = await two.cancel(id, capability);
+    assert.equal(stopping.state, 'pending', 'old clients must not retire the job during reconciliation');
+    assert.equal(stopping.stop_requested, true);
+    assert.equal(stopping.payment_outcome, 'unknown');
+    assert.equal((await db.query('SELECT payload FROM wallet_swap_relay WHERE id=$1', [id])).rows[0].payload, null);
+    await run(two, 'unknown');
+    assert.equal((await one.status(id, capability)).state, 'pending');
+    await db.query('UPDATE wallet_swap_relay SET next_run_at=now() WHERE id=$1', [id]);
+    await run(one, 'absent');
+    const closed = await two.status(id, capability);
+    assert.equal(closed.state, 'cancelled');
+    assert.equal(closed.payment_outcome, 'absent');
+    assert.equal(submissions, 1);
+  } finally {
+    release();
+    await running?.catch(() => {});
+    await db.query('DELETE FROM wallet_swap_relay WHERE id=$1', [id]).catch(() => {});
+    await db.end();
+  }
+});
+
+test('an accepted cancel while readiness is in progress defeats the stale worker claim', {
+  skip: !process.env.SWAP_RELAY_TEST_DATABASE_URL,
+}, async () => {
+  const connectionString = process.env.SWAP_RELAY_TEST_DATABASE_URL;
+  assert.match(connectionString, /^postgres(?:ql)?:\/\/[^/]*@127\.0\.0\.1:\d+\/swap_relay_test$/);
+  const db = new Pool({ connectionString });
+  const store = createStore(db, createCodec('a2'.repeat(32)));
+  const id = randomUUID(), expiresAt = Date.now() + 120_000;
+  const swap = { txID: id.replaceAll('-', '').repeat(2), raw_data: { expiration: expiresAt } };
+  const capability = 'ac'.repeat(32);
+  let entered, release, pending;
+  const enteredGate = new Promise(resolve => { entered = resolve; });
+  const releaseGate = new Promise(resolve => { release = resolve; });
+  try {
+    await db.query(fs.readFileSync(require.resolve('../../db/migrations/20261210_wallet_swap_relay.sql'), 'utf8'));
+    await store.accept({ id, expiresAt, wallet: id, feeBudgetSun: 1, steps: { swap } }, capability);
+    pending = store.withJob(id, (saved, journal, claim) => advance(saved, journal, {
+      now: Date.now, receipt: async () => 'unknown',
+      readiness: async () => { entered(); await releaseGate; return true; },
+      claimDispatch: claim, submit: async () => assert.fail('no broadcast after a confirmed cancellation'),
+    }));
+    await enteredGate;
+    const result = await store.cancel(id, capability);
+    assert.equal(result.state, 'cancelled');
+    assert.equal(result.stop_requested, true);
+    release();
+    await pending;
+    const { rows: [row] } = await db.query('SELECT journal FROM wallet_swap_relay WHERE id=$1', [id]);
+    assert.deepEqual(row.journal, { stopRequested: true });
+  } finally {
+    release();
+    await pending?.catch(() => {});
+    await db.query('DELETE FROM wallet_swap_relay WHERE id=$1', [id]).catch(() => {});
+    await db.end();
+  }
+});
+
 test('a finalized relay swap queues one result for an opted-in device without an app watch', {
   skip: !process.env.SWAP_RELAY_TEST_DATABASE_URL,
 }, async () => {

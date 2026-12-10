@@ -22,7 +22,8 @@ import ScreenLoadingOverlay from '../../ui/screen-loading-overlay';
 import { useBriefOperationOverlay } from '../../ui/use-brief-operation-overlay';
 import { useOperationNotice } from '../../ui/use-operation-notice';
 import { usePendingDebitLabel } from '../../ui/wallet-operation-status';
-import { getActiveRelaySwap, getRelaySwapStatus, clearRelaySwap, retainPaidRelay, type LocalRelay } from '../../services/swap/relay-client';
+import { getActiveRelaySwap, getRelaySwapForHistory, getRelaySwapStatus, getCancelledPaidRelay,
+  clearRelaySwap, finalizeCancelledRelay, relayStatusUnresolved, retainPaidRelay, type LocalRelay } from '../../services/swap/relay-client';
 import ScreenLoadingState from '../../ui/screen-loading-state';
 import ApprovalAuthModal from '../../ui/approval-auth-modal';
 import { useNavigationInsets } from '../../ui/navigation';
@@ -106,9 +107,9 @@ function getSwapConfirmErrorText(error: unknown) {
 
 export default function SwapConfirmScreen() {
   const router = useRouter();
-  const { historyWalletId, historyOrderId, historyTxId, historyApprovalTxId, historyOperationId, afterApproval } = useLocalSearchParams<{
+  const { historyWalletId, historyRelayId, historyCancel, historyOrderId, historyTxId, historyApprovalTxId, historyOperationId, afterApproval } = useLocalSearchParams<{
     historyWalletId?: string; historyOrderId?: string; historyTxId?: string;
-    historyApprovalTxId?: string; historyOperationId?: string; afterApproval?: string;
+    historyApprovalTxId?: string; historyOperationId?: string; historyRelayId?: string; historyCancel?: string; afterApproval?: string;
   }>();
   const notice = useNotice();
   const confirmedNotice = useOperationNotice();
@@ -130,6 +131,7 @@ export default function SwapConfirmScreen() {
   const [fundingError, setFundingError] = useState<SwapFundingError | null>(null);
   const [rentalPending, setRentalPending] = useState(false);
   const [relayJob, setRelayJob] = useState<{ wallet: string; job: LocalRelay } | null>(null);
+  const [relayStopping, setRelayStopping] = useState(false);
   const [savedRental, setSavedRental] = useState<SavedSwapRentalError | null>(null);
   const [recovering, setRecovering] = useState(false);
   const [passcodeOpen, setPasscodeOpen] = useState(false);
@@ -164,6 +166,33 @@ export default function SwapConfirmScreen() {
     await completeEnergyRental('swap', wallet, txId).catch(error => console.warn('[4TEEN] Swap cleanup pending', error));
   }, [confirmedNotice, t, triggerWalletDataRefresh]);
 
+  const loadRelay = useCallback(async (wallet: string, job: LocalRelay) => {
+    const status = await getRelaySwapStatus(wallet, job);
+    const unresolved = status ? relayStatusUnresolved(job, status) : true;
+    setReview(null);
+    setRelayStopping(unresolved && (status?.stopRequested === true || status?.state === 'cancelled'));
+    if (status?.state === 'confirmed') {
+      await clearRelaySwap(wallet, job);
+      setRelayJob(null);
+      await finishSwap(wallet, job.txId);
+      return;
+    }
+    if (status && !unresolved) {
+      pendingDebits.settleReceipt(wallet, 'swap', job.txId, 'failed');
+      let retain = retainPaidRelay(job, status);
+      if (status.state === 'cancelled') retain = !await finalizeCancelledRelay(wallet, job, status);
+      else if (!retain) await clearRelaySwap(wallet, job);
+      setRelayJob(retain ? { wallet, job } : null);
+      throw new Error(t(status.state === 'cancelled'
+        ? retain ? 'Swap cancelled. The original rental remains for reconciliation.' : 'Swap cancelled.'
+        : status.stage === 'swap' && status.state === 'failed'
+          ? '{{operation}} failed on TRON.' : '{{operation}} was not sent. Check the original rental order.',
+      { operation: t('Operation: Swap') }));
+    }
+    setRelayJob({ wallet, job });
+    setRentalPending(true);
+  }, [finishSwap, t]);
+
   const load = useCallback(async () => {
     try {
       setLoading(true);
@@ -171,6 +200,21 @@ export default function SwapConfirmScreen() {
       setFundingError(null);
       setSavedRental(null);
       setRentalPending(false);
+
+      if (historyRelayId !== undefined) {
+        // Explicit history routes never need a swap draft and never resolve
+        // to a different job for the same wallet.
+        const wallet = typeof historyWalletId === 'string' ? await getWalletById(historyWalletId) : null;
+        if (!wallet || typeof historyRelayId !== 'string' || !/^[a-f0-9-]{36}$/.test(historyRelayId))
+          throw new Error(t('Previous operation requires reconciliation.'));
+        const job = await getRelaySwapForHistory(wallet.address, historyRelayId);
+        if (job) await loadRelay(wallet.address, job);
+        else if (await getCancelledPaidRelay(wallet.address, historyRelayId)) {
+          setRelayJob(null);
+          throw new Error(t('Swap cancelled.'));
+        } else throw new Error(t('Previous operation requires reconciliation.'));
+        return;
+      }
 
       if (historyTxId) {
         if (!historyWalletId) throw new Error(t('Previous operation requires reconciliation.'));
@@ -198,28 +242,11 @@ export default function SwapConfirmScreen() {
         const wallet = draft.walletId ? await getWalletById(draft.walletId) : null;
         const job = wallet && await getActiveRelaySwap(wallet.address);
         if (wallet && job) {
-          const status = await getRelaySwapStatus(wallet.address, job);
-          if (status?.state === 'confirmed') {
-            await clearRelaySwap(wallet.address, job);
-            setRelayJob(null);
-            await finishSwap(wallet.address, job.txId);
-            return;
-          }
-          if (status && status.state !== 'pending') {
-            const retain = retainPaidRelay(job, status);
-            if (!retain) await clearRelaySwap(wallet.address, job);
-            setRelayJob(retain ? { wallet: wallet.address, job } : null);
-            pendingDebits.settleReceipt(wallet.address, 'swap', job.txId, 'failed');
-            throw new Error(t(status.stage === 'swap' && status.state === 'failed'
-              ? '{{operation}} failed on TRON.' : '{{operation}} was not sent. Check the original rental order.',
-            { operation: t('Operation: Swap') }));
-          }
-          setRelayJob({ wallet: wallet.address, job });
-          setReview(null);
-          setRentalPending(true);
+          await loadRelay(wallet.address, job);
           return;
         }
         setRelayJob(null);
+        setRelayStopping(false);
       }
       if (historyWalletId && draft.walletId !== historyWalletId)
         throw new Error(t('Previous operation requires reconciliation.'));
@@ -251,7 +278,8 @@ export default function SwapConfirmScreen() {
     } finally {
       setLoading(false);
     }
-  }, [afterApproval, confirmedNotice, finishSwap, historyApprovalTxId, historyOperationId, historyOrderId, historyTxId, historyWalletId, t, triggerWalletDataRefresh]);
+  }, [afterApproval, confirmedNotice, finishSwap, historyApprovalTxId, historyOperationId, historyOrderId, historyRelayId,
+    historyTxId, historyWalletId, loadRelay, t, triggerWalletDataRefresh]);
 
   const restoreRentalSwap = async (original: SavedSwapRentalError) => {
     setRecovering(true);
@@ -672,7 +700,12 @@ export default function SwapConfirmScreen() {
             </View>
           ) : rentalPending ? (
             <View style={styles.noticeCard}>
-              <Text style={styles.noticeCardText}>{t('Confirmation is pending. Do not send another payment.')}</Text>
+              <Text style={styles.noticeCardText}>{t(relayStopping
+                ? 'Swap stopped. Checking transactions already submitted.'
+                : 'Confirmation is pending. Do not send another payment.')}</Text>
+              {historyCancel === '1' && relayJob && !relayStopping ? (
+                <Text style={styles.noticeCardText}>{t('You can stop remaining steps. Already submitted transactions cannot be recalled.')}</Text>
+              ) : null}
               <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton}
                 disabled={loading || refreshing || submitting} onPress={() => void handleRefresh()}>
                 <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>
@@ -680,24 +713,34 @@ export default function SwapConfirmScreen() {
               <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton} onPress={continueInBackground}>
                 <Text style={styles.secondaryButtonText}>{t('Continue in background').toUpperCase()}</Text>
               </TouchableOpacity>
-              {relayJob ? <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton}
+              {relayJob && !relayStopping ? <TouchableOpacity activeOpacity={0.9} style={styles.secondaryButton}
                 disabled={loading || refreshing || submitting || recovering} onPress={() => {
-                  void (async () => {
-                    setRecovering(true);
-                    try {
-                      const result = await getRelaySwapStatus(relayJob.wallet, relayJob.job, true);
-                      if (result?.state !== 'cancelled') {
-                        notice.showNeutralNotice(t('The previous swap cannot be closed yet. Check its status first.'), 3200);
-                        return;
-                      }
-                      if (!retainPaidRelay(relayJob.job, result)) await clearRelaySwap(relayJob.wallet, relayJob.job);
-                      pendingDebits.settleReceipt(relayJob.wallet, 'swap', relayJob.job.txId, 'failed');
-                      setRelayJob(null);
-                      leaveToWallet();
-                    } catch {
-                      notice.showNeutralNotice(t('The previous swap cannot be closed yet. Check its status first.'), 3200);
-                    } finally { setRecovering(false); }
-                  })();
+                  Alert.alert(t('Cancel operation'), t('You can stop remaining steps. Already submitted transactions cannot be recalled.'),
+                    [{ text: t('Keep waiting'), style: 'cancel' }, {
+                      text: t('Cancel operation'), style: 'destructive', onPress: () => {
+                        void (async () => {
+                          setRecovering(true);
+                          try {
+                            const result = await getRelaySwapStatus(relayJob.wallet, relayJob.job, true);
+                            if (result && relayStatusUnresolved(relayJob.job, result) &&
+                                (result.stopRequested || result.state === 'cancelled')) {
+                              setRelayStopping(true);
+                              return;
+                            }
+                            if (result?.state !== 'cancelled') {
+                              notice.showNeutralNotice(t('The previous swap cannot be closed yet. Check its status first.'), 3200);
+                              return;
+                            }
+                            pendingDebits.settleReceipt(relayJob.wallet, 'swap', relayJob.job.txId, 'failed');
+                            await finalizeCancelledRelay(relayJob.wallet, relayJob.job, result);
+                            setRelayJob(null);
+                            leaveToWallet();
+                          } catch {
+                            notice.showNeutralNotice(t('The previous swap cannot be closed yet. Check its status first.'), 3200);
+                          } finally { setRecovering(false); }
+                        })();
+                      },
+                    }]);
                 }}>
                 <Text style={styles.secondaryButtonText}>{t('Cancel operation').toUpperCase()}</Text>
               </TouchableOpacity> : null}

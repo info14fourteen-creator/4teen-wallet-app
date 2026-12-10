@@ -61,6 +61,32 @@ test('unfinished history cards distinguish swap, transfer, and the status action
     assert.equal(new Set(labels).size, 3, code);
   }
 });
+
+test('the swap cancellation flow resolves all seven strings without a locale fallback', () => {
+  const keys = [
+    'Swap cancelled. The original rental remains for reconciliation.',
+    'Swap cancelled.',
+    'Swap stopped. Checking transactions already submitted.',
+    'You can stop remaining steps. Already submitted transactions cannot be recalled.',
+    'Keep waiting',
+    'Swap cancelled. The original rental payment is recorded.',
+    'The previous swap cannot be closed yet. Check its status first.',
+  ];
+  assert.equal(getLanguageOptions().length, 16);
+  const missing = getLanguageOptions().flatMap(({ code }) =>
+    keys.filter(key => !Object.hasOwn(dictionaries[code], key)).map(key => `${code}: ${key}`));
+  assert.deepEqual(missing, []);
+  for (const { code } of getLanguageOptions()) {
+    const copy = keys.map(key => translateNow(key, undefined, code));
+    if (code === 'en') assert.deepEqual(copy, keys);
+    else copy.forEach((text, i) => {
+      assert.ok(text.trim(), `${code}: ${keys[i]}`);
+      assert.notEqual(text, keys[i], `${code}: ${keys[i]}`);
+    });
+    assert.equal(new Set(copy).size, keys.length, code);
+  }
+});
+
 test('the alternative fee label is local in every app language', () => {
   for (const { code } of getLanguageOptions()) {
     const label = translateNow('Without rental', undefined, code);

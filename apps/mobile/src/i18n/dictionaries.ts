@@ -1,5 +1,5 @@
 import type { AppLanguageCode } from './index';
-import { CONFIRMATION_COPY } from './confirmation-copy';
+import { CONFIRMATION_COPY, SWAP_CANCELLATION_COPY } from './confirmation-copy';
 import { SWAP_DISCLOSURE_SLICES } from './swap-disclosure-slices';
 import { PROTOCOL_READONLY_SLICES } from './protocol-readonly-slices';
 import { IOS_EXCHANGE_INFO_SLICES } from './ios-exchange-info-slices';
@@ -5116,6 +5116,10 @@ for (const [language, ceiling] of Object.entries(feeCeilings)) {
 
 for (const [language, copy] of Object.entries(CONFIRMATION_COPY)) {
   Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+for (const [language, copy] of Object.entries(SWAP_CANCELLATION_COPY)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ??= {}, copy);
 }
 
 for (const [language, copy] of Object.entries(OPERATION_NOTICE_COPY)) {

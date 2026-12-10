@@ -2,6 +2,7 @@ import storage from '../../privacy/async-storage';
 import { acknowledgeRecordedTransfer, getRecordedTransfer, isRecordedTransferActive } from './recorded-transfer';
 import type { OperationFeeApproval } from './operation-fee';
 import { readSavedTransferIntent } from './transfer-fee';
+import { getActiveRelaySwap } from '../swap/relay-client';
 
 export type OperationLedger = {
   intentId?: string;
@@ -91,17 +92,19 @@ async function isConfirmedForHistory(wallet: string, txId: string | undefined, l
 }
 
 export async function readPendingWalletOperations(wallet: string) {
-  const [ledger, send, finalSwap, sendLedger, sendStage, swapApproval] = await Promise.all([
+  const [ledger, send, finalSwap, sendLedger, sendStage, swapApproval, relayJob] = await Promise.all([
     readOperationLedger(wallet, 'swap'), getRecordedTransfer(`send:${wallet}`),
     getRecordedTransfer(`operation:${wallet}:swap:swap`),
     readOperationLedger(wallet, 'send_transfer'), getRecordedTransfer(`operation:${wallet}:send_transfer:execute`),
     getRecordedTransfer(`operation:${wallet}:swap:approval`),
+    getActiveRelaySwap(wallet).catch(() => null),
   ]);
   const orderId = ledger?.approval.quote?.orderId;
   const txId = ledger?.stages.swap?.txId ?? finalSwap?.txId;
   const approvalOnly = Boolean(ledger && !txId && !ledger.rentalReservedSun &&
     (ledger.stages.approval?.txId || swapApproval?.txId));
   const swapIntent = ledger ? readSavedSwapIntent(ledger.identity) : null;
+  const relayIntent = relayJob?.recovery ? readSavedSwapIntent(relayJob.recovery.identity) : null;
   let sendIntent: { tokenId: string; recipient: string; amount: string } | null = null;
   if (send) {
     try {
@@ -138,7 +141,8 @@ export async function readPendingWalletOperations(wallet: string) {
     } catch { return null; }
   }))).filter(item => item !== null);
   return {
-    swap: !swapConfirmed && (txId || approvalOnly || (orderId && ledger && ledger.rentalReservedSun > 0))
+    relaySwap: relayJob ? { job: relayJob, intent: relayIntent?.wallet === wallet ? relayIntent : null } : null,
+    swap: !relayJob && !swapConfirmed && (txId || approvalOnly || (orderId && ledger && ledger.rentalReservedSun > 0))
       ? { orderId: approvalOnly ? undefined : orderId, txId, approvalOnly,
         operationId: ledger?.approval.operationId,
         approvalTxId: ledger?.stages.approval?.txId ?? swapApproval?.txId,

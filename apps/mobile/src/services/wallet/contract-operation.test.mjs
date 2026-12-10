@@ -26,7 +26,8 @@ function scenario(signing = approvedOperation) {
     setItem: async (k,v) => { if (state.writeFails) throw Error('Disk'); values.set(k,v); }, removeItem: async k => values.delete(k) };
   const recorded = load('./recorded-transfer.ts', { '../../privacy/async-storage': storage, './confirmation-poll': confirmationPoll });
   const ledger = load('./operation-ledger.ts', { '../../privacy/async-storage': storage,
-    './recorded-transfer': recorded, './transfer-fee': transferFee });
+    './recorded-transfer': recorded, './transfer-fee': transferFee,
+    '../swap/relay-client': { getActiveRelaySwap: async () => null } });
   const fee = load('./operation-fee.ts', {});
   const tronWeb = {
     transactionBuilder: {

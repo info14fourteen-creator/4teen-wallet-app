@@ -1,7 +1,7 @@
 const RETRY_DELAY_MS = 8_000;
 const DISPATCH_MARGIN_MS = 3_000;
 
-async function advance(job, journal, io) {
+async function advanceActive(job, journal, io) {
   // A previously submitted final swap cannot be undone by a failure or
   // reorg of any earlier step. Do not release its financial guard.
   if (journal.swap) {
@@ -42,14 +42,69 @@ async function advance(job, journal, io) {
     if (journal[stage] && now < journal[stage].attemptedAt + RETRY_DELAY_MS) return { state: 'pending', stage };
     if (!await io.readiness(stage, tx)) return { state: 'pending', stage };
     const dispatchAt = io.now();
-    if (dispatchAt + DISPATCH_MARGIN_MS >= expiresAt ||
-        !await io.claimDispatch(stage, tx, dispatchAt)) return { state: 'pending', stage };
-    // The claim is durable before the network call. Timeouts do not authorize
-    // a replacement transaction: the next pass reads the same hash first.
-    try { await io.submit(stage, tx); } catch { /* transport result is not finality */ }
+    if (dispatchAt + DISPATCH_MARGIN_MS >= expiresAt) return { state: 'pending', stage };
+    // Storage brackets the network call with a durable dispatch marker. A
+    // cancelled or ambiguous job must never acquire a new send authorization.
+    await io.claimDispatch(stage, tx, dispatchAt, async () => {
+      if (io.now() + DISPATCH_MARGIN_MS >= expiresAt) return;
+      try { await io.submit(stage, tx); } catch { /* transport result is not finality */ }
+    });
     return { state: 'pending', stage };
   }
   return { state: 'pending', stage: 'swap' };
+}
+
+async function reconcileClaimed(journal, receipt, terminal) {
+  let pending, included;
+  let { state, stage } = terminal;
+  const outcomes = {};
+  // The display stage may not have been dispatched. Reconcile the journal,
+  // even after the signed payload was shredded and regardless of that stage.
+  for (const step of ['swap', 'approval', 'payment']) {
+    const proof = journal[step];
+    const key = step + 'Outcome';
+    const success = step === 'payment' ? 'paid' : 'confirmed';
+    if (!proof) {
+      if (step !== 'swap') outcomes[key] = 'not-attempted';
+      continue;
+    }
+    const cached = journal[key];
+    let status;
+    if ([success, 'failed', 'absent'].includes(cached)) {
+      status = cached === success ? 'solid-success' : cached === 'failed' ? 'solid-failed' : 'absent';
+    } else {
+      const type = step === 'payment' ? 'TransferContract' : 'TriggerSmartContract';
+      status = await receipt({ txID: proof.hash, raw_data: { contract: [{ type }] } }, proof).catch(() => 'unknown');
+    }
+    const result = { 'solid-success': success, 'solid-failed': 'failed', absent: 'absent' }[status] ?? 'unknown';
+    if (step !== 'swap') outcomes[key] = result;
+    if (result === 'unknown') {
+      pending ??= step;
+      if (step === 'swap' && status === 'included-success') included = true;
+    } else if (step === 'swap') {
+      // No cancellation is possible after a final swap claim.
+      state = result === 'absent' ? 'expired' : result;
+      stage = 'swap';
+    }
+  }
+  if (pending && !(journal.swap && state === 'confirmed')) {
+    return { ...outcomes, state: 'pending', stage: pending, ...(included && { included }),
+      ...(state !== 'cancelled' && { reconcileOnly: { state, stage } }) };
+  }
+  return { ...outcomes, state, stage };
+}
+
+async function advance(job, journal, io) {
+  const observed = new Map();
+  const receipt = (tx, proof) => {
+    if (!observed.has(tx.txID)) observed.set(tx.txID, Promise.resolve().then(() => io.receipt(tx, proof)));
+    return observed.get(tx.txID);
+  };
+  if (journal.stopRequested) return reconcileClaimed(journal, receipt, { state: 'cancelled', stage: io.stage ?? 'swap' });
+  if (journal.reconcileOnly || !job) return reconcileClaimed(journal, receipt,
+    journal.reconcileOnly ?? { state: 'expired', stage: io.stage ?? 'swap' });
+  const outcome = await advanceActive(job, journal, { ...io, receipt });
+  return outcome.state === 'pending' ? outcome : reconcileClaimed(journal, receipt, outcome);
 }
 
 module.exports = { advance };

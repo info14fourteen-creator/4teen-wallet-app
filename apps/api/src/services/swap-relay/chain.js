@@ -71,19 +71,20 @@ async function callerEnergy(tron, job, tx, total) {
   return Math.max(1, total - Math.min(Math.floor(total * (100 - percent) / 100), max, Math.max(0, limit - used)));
 }
 
-async function verifyAbsence(proof, readSolidHead, readBlocks, readCount) {
+async function verifyAbsence(proof, readSolidHead, readBlocks, readCount, readSolidBlock) {
   if (!proof || !/^[a-f0-9]{4}$/i.test(proof.refBytes ?? '') ||
       !/^[a-f0-9]{16}$/i.test(proof.refHash ?? '') || !/^[a-f0-9]{64}$/.test(proof.hash ?? '') ||
       !Number.isSafeInteger(proof.expiration)) return false;
   const solid = await readSolidHead();
   const head = solid?.block_header?.raw_data;
-  if (!Number.isSafeInteger(head?.number) || head.timestamp < proof.expiration) return false;
+  if (!Number.isSafeInteger(head?.number) || !Number.isSafeInteger(head.timestamp) || head.timestamp < proof.expiration) return false;
   const suffix = parseInt(proof.refBytes, 16);
   const start = head.number - ((head.number - suffix + 65536) % 65536);
-  if (start < 0 || head.number - start > 400) return false;
+  if (start < 0) return false;
+  const limit = Math.min(head.number, start + 399);
   let previous, timestamp;
-  for (let from = start; from <= head.number; from += 50) {
-    const to = Math.min(from + 49, head.number);
+  for (let from = start; from <= limit; from += 50) {
+    const to = Math.min(from + 49, limit);
     const blocks = await readBlocks(from, to);
     if (!Array.isArray(blocks) || blocks.length !== to - from + 1) return false;
     for (const [offset, block] of blocks.entries()) {
@@ -96,14 +97,22 @@ async function verifyAbsence(proof, readSolidHead, readBlocks, readCount) {
       if (block.transactions !== undefined && !Array.isArray(block.transactions)) return false;
       const count = await readCount(height);
       if (!Number.isSafeInteger(count) || count !== (block.transactions?.length ?? 0)) return false;
-      if (block.transactions?.some(tx => !/^[a-f0-9]{64}$/i.test(tx.txID ?? '') || tx.txID.toLowerCase() === proof.hash))
-        return false;
+      const hashes = (block.transactions ?? []).map(tx => tx?.txID?.toLowerCase());
+      if (new Set(hashes).size !== count || hashes.some(hash => !/^[a-f0-9]{64}$/.test(hash ?? '') ||
+          hash === proof.hash)) return false;
       previous = id;
       timestamp = raw.timestamp;
-      // Read the remainder through the exact solid head before accepting.
+      if (timestamp >= proof.expiration) {
+        // A historical window must link to an independently read solid
+        // expiry block, not merely a block returned by the full node.
+        const anchor = height === head.number ? solid : await readSolidBlock?.(height);
+        const anchorRaw = anchor?.block_header?.raw_data;
+        return anchor?.blockID?.toLowerCase() === id && anchorRaw?.number === height &&
+          anchorRaw.timestamp === timestamp;
+      }
     }
   }
-  return previous === solid.blockID?.toLowerCase() && timestamp >= proof.expiration;
+  return false;
 }
 
 function makeChain(tron, { readOrder, registerPayment, now = Date.now }) {
@@ -125,7 +134,8 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now }) {
     if (proof && now() > proof.expiration && await verifyAbsence(proof,
       () => tron.solidityNode.request('walletsolidity/getnowblock'), (start, end) => tron.trx.getBlockRange(start, end),
       async height => (await tron.solidityNode.request(
-        'walletsolidity/gettransactioncountbyblocknum', { num: height }, 'post'))?.count)) return 'absent';
+        'walletsolidity/gettransactioncountbyblocknum', { num: height }, 'post'))?.count,
+      height => tron.solidityNode.request('walletsolidity/getblockbynum', { num: height }, 'post'))) return 'absent';
     if (!contract) return 'unknown'; // expired ciphertext has already been shredded
     const included = await tron.fullNode.request('wallet/gettransactioninfobyid', body, 'post');
     return classify(included, 'included', contract === 'TriggerSmartContract') ?? 'unknown';

@@ -182,7 +182,7 @@ function getBuiltInHistoryToken(tokenId: string) {
 
 function PendingHistoryRow({ title, details, reference, action, onPress, cancel, onCancel, busy, status }: {
   title: string; details?: string; reference?: string; action: string; onPress: () => void;
-  cancel: string; onCancel: () => void; busy?: boolean; status?: string;
+  cancel?: string; onCancel?: () => void; busy?: boolean; status?: string;
 }) {
   return (
     <View style={[styles.historyRow, styles.historyRowPending]}>
@@ -193,9 +193,9 @@ function PendingHistoryRow({ title, details, reference, action, onPress, cancel,
       <TouchableOpacity accessibilityRole="button" onPress={onPress} disabled={busy} style={styles.pendingHistoryAction}>
         <Text style={[styles.historyType, styles.historyTypeSwap]}>{action}</Text>
       </TouchableOpacity>
-      <TouchableOpacity accessibilityRole="button" onPress={onCancel} disabled={busy} style={styles.pendingHistoryAction}>
+      {cancel && onCancel ? <TouchableOpacity accessibilityRole="button" onPress={onCancel} disabled={busy} style={styles.pendingHistoryAction}>
         <Text style={[styles.historyType, { color: colors.red }]}>{cancel}</Text>
-      </TouchableOpacity>
+      </TouchableOpacity> : null}
     </View>
   );
 }
@@ -2894,6 +2894,21 @@ export default function HomeScreen() {
               </View>
 
               <View style={styles.historyBlockHome}>
+                {pending?.relaySwap && activeWallet ? (() => {
+                  const { intent, job } = pending.relaySwap;
+                  const openRelay = (showCancel = false) => router.push({ pathname: '/swap-confirm', params: {
+                    historyWalletId: activeWallet.id, historyRelayId: job.id,
+                    ...(showCancel ? { historyCancel: '1' } : {}),
+                  } });
+                  return <PendingHistoryRow title={t('Unfinished swap')}
+                    details={intent ? `${intent.amount} ${pendingTokenLabel(intent.sourceTokenId)} → ${pendingTokenLabel(intent.targetTokenId)}` : undefined}
+                    reference={job.orderId ? `${t('Resource rental')}: ${formatShortHash(job.orderId)}` : undefined}
+                    action={t('Check status').toUpperCase()}
+                    onPress={() => openRelay()}
+                    cancel={cancelLabel}
+                    onCancel={() => openRelay(true)}
+                  />;
+                })() : null}
                 {pending?.swap && activeWallet ? (() => {
                   const { intent, txId, orderId, approvalOnly, operationId, approvalTxId } = pending.swap;
                   return <PendingHistoryRow title={t('Unfinished swap')}

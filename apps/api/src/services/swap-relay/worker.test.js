@@ -20,10 +20,11 @@ function scenario() {
   const run = () => load()(job, structuredClone(journal), {
     now: () => now, receipt: async tx => receipts.get(tx.txID) ?? 'unknown',
     readiness: async step => ready && Boolean(step),
-    claimDispatch: async (step, tx, time) => {
+    claimDispatch: async (step, tx, time, dispatch) => {
       if (!owns) return false;
-      journal[step] = { attemptedAt: time };
+      journal[step] = { attemptedAt: time, hash: tx.txID };
       events.push(['claim', step, tx.txID]);
+      await dispatch?.();
       return true;
     },
     submit: async (step, tx) => {
@@ -32,6 +33,7 @@ function scenario() {
     },
   });
   return { job, events, run, confirm(step, receipt = 'solid-success') { receipts.set(job.steps[step].txID, receipt); },
+    stop() { journal.stopRequested = true; },
     ready(value) { ready = value; }, fail(value) { fail = value; }, now(value) { now = value; }, owns(value) { owns = value; } };
 }
 
@@ -114,4 +116,53 @@ test('an already-dispatched swap is reconciled before acting on an earlier reorg
   s.confirm('swap');
   assert.equal((await s.run()).state, 'confirmed');
   assert.deepEqual(s.events.filter(x => x[0] === 'submit').map(x => x[1]), ['swap']);
+});
+
+test('an accepted stop reconciles both attempted hashes and never retries or prepares another step', async () => {
+  const s = scenario();
+  await s.run();
+  s.confirm('payment', 'included-success');
+  await s.run();
+  s.stop();
+  s.now(12_000);
+  s.ready(false);
+  s.confirm('approval', 'solid-success');
+  const waiting = await s.run();
+  assert.equal(waiting.state, 'pending');
+  assert.equal(waiting.paymentOutcome, 'unknown');
+  assert.equal(waiting.approvalOutcome, 'confirmed');
+  s.confirm('payment', 'solid-success');
+  const outcome = await s.run();
+  assert.equal(outcome.state, 'cancelled');
+  assert.equal(outcome.paymentOutcome, 'paid');
+  assert.deepEqual(s.events.filter(x => x[0] === 'submit').map(x => x[1]), ['payment', 'approval']);
+});
+
+for (const [receipt, outcome] of [['absent', 'absent'], ['solid-failed', 'failed']]) {
+  test('a stopped payment releases on definitive ' + outcome + ', including after payload shredding', async () => {
+    const events = [];
+    const journal = { stopRequested: true, payment: { hash: '1'.repeat(64), expiration: 1000 } };
+    const io = { now: () => 2000, stage: 'payment', receipt: async (tx, proof) => {
+      events.push(tx.txID);
+      assert.equal(proof.expiration, 1000);
+      assert.equal(tx.raw_data.contract[0].type, 'TransferContract');
+      return receipt;
+    }, readiness: async () => assert.fail('reconciliation cannot prepare dispatch'),
+    claimDispatch: async () => assert.fail('reconciliation cannot claim dispatch'),
+    submit: async () => assert.fail('reconciliation cannot submit') };
+    const result = await load()(null, journal, io);
+    assert.equal(result.state, 'cancelled');
+    assert.equal(result.paymentOutcome, outcome);
+    assert.deepEqual(events, ['1'.repeat(64)]);
+  });
+}
+
+test('expiry must reconcile all claimed stages even if the saved display stage was never dispatched', async () => {
+  const attempted = { payment: { hash: '1'.repeat(64) }, approval: { hash: '2'.repeat(64) } };
+  const outcome = await load()(null, attempted, {
+    stage: 'swap', receipt: async tx => tx.txID === attempted.payment.hash ? 'solid-success' : 'unknown',
+  });
+  assert.equal(outcome.state, 'pending');
+  assert.equal(outcome.stage, 'approval');
+  assert.equal(outcome.paymentOutcome, 'paid');
 });

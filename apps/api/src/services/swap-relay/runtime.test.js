@@ -26,3 +26,33 @@ test('relay readiness stays unavailable until the worker reads the queue', async
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { version: 1 });
 });
+
+test('relay status preserves pending for old clients until a stop is reconciled', async t => {
+  const runtime = require('./runtime');
+  t.mock.method(runtime, 'enabled', () => true);
+  const id = 'a'.repeat(36);
+  let row = { id, expires_at: new Date(20_000), swap_hash: 'b'.repeat(64), stage: 'payment',
+    order_id: 'order-fixture', payment_hash: 'c'.repeat(64), payment_attempted: true,
+    stop_requested: true, payment_outcome: 'unknown', approval_outcome: 'not-attempted', state: 'pending' };
+  t.mock.method(runtime, 'getStore', () => ({
+    status: async () => row,
+    cancel: async () => row,
+  }));
+  const app = express();
+  app.use('/swap-relay', require('../../routes/swap-relay'));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const endpoint = `http://127.0.0.1:${server.address().port}/swap-relay/jobs/${id}`;
+  const headers = { Authorization: 'Bearer ' + 'd'.repeat(64) };
+  const stopped = await (await fetch(endpoint, { method: 'DELETE', headers })).json();
+  assert.equal(stopped.state, 'pending');
+  assert.equal(stopped.stopRequested, true);
+  assert.equal(stopped.paymentOutcome, 'unknown');
+  assert.equal(stopped.paymentAttempted, true);
+  row = { ...row, state: 'cancelled', payment_outcome: 'absent' };
+  const terminal = await (await fetch(endpoint, { headers })).json();
+  assert.equal(terminal.state, 'cancelled');
+  assert.equal(terminal.paymentAttempted, false, 'old clients may release a proven nonpayment');
+  assert.equal(terminal.paymentOutcome, 'absent');
+});

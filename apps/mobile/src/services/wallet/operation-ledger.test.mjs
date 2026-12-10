@@ -18,6 +18,9 @@ function harness() {
   }).outputText;
   vm.runInNewContext(code, { module, exports: module.exports, require: name => {
     if (name === '../../privacy/async-storage') return storage;
+    if (name === '../swap/relay-client') return {
+      getActiveRelaySwap: async wallet => JSON.parse(values.get(`swap-relay:v1:${wallet}`) ?? 'null'),
+    };
     if (name === './transfer-fee') return transferFee;
     if (name === './recorded-transfer') return {
       acknowledgeRecordedTransfer: async (key, txId) => {
@@ -34,6 +37,21 @@ function harness() {
   const key = 'operation-fee:v1:wallet:send_transfer';
   return { values, storage, ledger, key, api: module.exports };
 }
+
+test('history preserves the original background swap identity even before the final hash is dispatched', async () => {
+  const { api, values } = harness();
+  const job = {
+    id: '413e0760-38e9-47e6-81a8-bbb86fa74513',
+    txId: 'f'.repeat(64), orderId: 'original-order', expiresAt: 1800000000000,
+    recovery: { identity: JSON.stringify(['swap', 'wallet', 'contract', '5', '3', { fromTokenId: 'usdt', toTokenId: 'trx' }]) },
+  };
+  values.set('swap-relay:v1:wallet', JSON.stringify(job));
+  const pending = await api.readPendingWalletOperations('wallet');
+  assert.equal(pending.relaySwap.job.id, job.id);
+  assert.equal(pending.relaySwap.intent.amount, '5');
+  assert.equal(pending.swap, null);
+  assert.equal((await api.readPendingWalletOperations('another-wallet')).relaySwap, null);
+});
 
 test('history retains a paid Swap after Approve and never calls it a completed Swap', async () => {
   const { api, values } = harness();

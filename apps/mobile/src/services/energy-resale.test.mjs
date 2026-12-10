@@ -36,6 +36,7 @@ function harness() {
     const transferFee = load('./wallet/transfer-fee.ts', {});
     const ledger = load('./wallet/operation-ledger.ts', {
       '../../privacy/async-storage': storage, './recorded-transfer': recorded, './transfer-fee': transferFee,
+      '../swap/relay-client': { getActiveRelaySwap: async () => null },
     });
     const sender = {
       estimateAssetTransfer: async () => ({ wallet: { address: 'wallet' }, token: { isNative: false }, trxCoverage: { trxBalanceRaw: '100000000', requiredTrxSun: 2000000 }, resources: {
