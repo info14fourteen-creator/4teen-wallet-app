@@ -129,6 +129,16 @@ test('report the cheapest required TRX if all valid Swap quotes exceed the balan
   });
 });
 
+test('without a 4TEEN USD price, rank funded routes by minimum token output then fee', () => {
+  const high = { id: 'more output', minOutUsd: 0, minOutRaw: 9_000_002n, feeSun: 4_000_000 };
+  const same = { ...high, id: 'same output, lower fee', feeSun: 3_000_000 };
+  const cheap = { ...high, id: 'less output', minOutRaw: 9_000_001n, feeSun: 2_000_000 };
+  assert.equal(selectFundedSwapRoute([high, same, cheap], 0, 5_000_000, 1_000_000, 'token-output').best, same);
+  assert.equal(selectFundedSwapRoute([high, same, cheap], 0, 3_000_000, 1_000_000, 'token-output').best, cheap);
+  assert.deepEqual(selectFundedSwapRoute([high, same, cheap, { ...cheap, feeSun: 0, minOutRaw: 0n }],
+    0, 2_000_000, 1_000_000, 'token-output'), { best: null, requiredSun: 3_000_000 });
+});
+
 test('Bandwidth reserve alone does not create a paid rental', () => {
   const stages = [{ estimatedEnergy: 99764, estimatedBandwidth: 345 }];
   assert.deepEqual(swapRentalDeficits(stages, { energy: 99764, staked: 345, free: 0 }, 350),

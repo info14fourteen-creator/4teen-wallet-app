@@ -231,13 +231,20 @@ const validPricedRoute = (route: { minOutUsd: number; feeSun: number }) =>
   Number.isSafeInteger(route.feeSun) && route.feeSun >= 0;
 
 export function selectFundedSwapRoute<T extends { minOutUsd: number; feeSun: number }>(
-  routes: T[], trxUsd: number, balanceSun: number, callValueSun: number,
+  routes: (T & { minOutRaw?: bigint })[], trxUsd: number, balanceSun: number, callValueSun: number,
+  ranking: 'net-usd' | 'token-output' = 'net-usd',
 ) {
   if (![balanceSun, callValueSun].every(value => Number.isSafeInteger(value) && value >= 0))
     throw new Error('Unable to verify TRX balance.');
-  const valid = routes.filter(validPricedRoute);
+  const valid = ranking === 'token-output' ? routes.filter(route =>
+    typeof route.minOutRaw === 'bigint' && route.minOutRaw > 0n &&
+    Number.isSafeInteger(route.feeSun) && route.feeSun >= 0) : routes.filter(validPricedRoute);
   const totals = valid.map(route => route.feeSun + callValueSun);
-  const best = chooseNetRoute(valid.filter((_, index) => totals[index] <= balanceSun), trxUsd);
+  const funded = valid.filter((_, index) => totals[index] <= balanceSun);
+  const best = ranking === 'token-output' ? funded.reduce<(typeof funded)[number] | null>((best, route) =>
+    !best || route.minOutRaw! > best.minOutRaw! ||
+    (route.minOutRaw === best.minOutRaw && route.feeSun < best.feeSun) ? route : best, null)
+    : chooseNetRoute(funded, trxUsd);
   return { best, requiredSun: totals.length ? Math.min(...totals) : null };
 }
 

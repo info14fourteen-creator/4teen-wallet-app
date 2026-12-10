@@ -867,13 +867,19 @@ export async function buildSwapReview(input: {
       const feeSun = rentalPrice ? rentalPrice.amountSun + paymentSun : burnSun;
       const maxFeeSun = (rentalPrice?.amountSun ?? 0) + paymentSun + stages.reduce((sum, stage) =>
         sum + Math.ceil(stage.estimatedEnergy * pricing.energySun * 1.15) + MAX_SWAP_BANDWIDTH * pricing.bandwidthSun, 0);
-      return { route, swap, provisional, required, burnSun, rentalPrice, paymentSun, feeSun, maxFeeSun,
+      const minOutRaw = BigInt(route.expectedOutRaw) * (10000n - slippage) / 10000n;
+      return { route, swap, provisional, required, burnSun, rentalPrice, paymentSun, feeSun, maxFeeSun, minOutRaw,
         minOutUsd: route.outUsd * Number(10000n - slippage) / 10000 };
     }));
     for (const result of batch) if (result.status === 'fulfilled') priced.push(result.value);
   }
   const callValueSun = isNativeSwapToken(source) ? Number(amountRaw) : 0;
-  const { best, requiredSun } = selectFundedSwapRoute(priced, trxUsd, trxBalance, callValueSun);
+  // SUN.io can return zero USD for 4TEEN even when the route has valid output.
+  // Compare like with like across all eligible routes without inventing a price.
+  const missingFourteenUsd = target.address === FOURTEEN_CONTRACT &&
+    (!Number.isFinite(trxUsd) || trxUsd <= 0 || priced.some(route => !(route.minOutUsd > 0 && Number.isFinite(route.minOutUsd))));
+  const { best, requiredSun } = selectFundedSwapRoute(priced, trxUsd, trxBalance, callValueSun,
+    missingFourteenUsd ? 'token-output' : 'net-usd');
   if (!best) {
     if (paidRental?.approval.operationId && paidRental.approval.quote?.orderId) {
       throw new SavedSwapRentalError(wallet.id, paidRental.approval.quote.orderId, paidRental.approval.operationId, false);
@@ -899,12 +905,11 @@ export async function buildSwapReview(input: {
     paymentSun: paidRental?.approval.paymentSun ?? (quote ? best.paymentSun : 0), quote,
     reuseRentalFromOperationId: paidRental?.approval.operationId,
     reuseApprovalFromOperationId: confirmedApproval?.approval.operationId };
-  const minimum = BigInt(best.route.expectedOutRaw) * (10000n - slippage) / 10000n;
   return {
     wallet, inputToken: { ...source, balanceFormatted: source.balanceFormatted ?? '', balance: source.balance ?? 0 },
     outputToken: target, amountIn, slippage: input.slippage, route: best.route,
     expectedOut: rawToDecimalString(best.route.expectedOutRaw, target.decimals),
-    minReceived: rawToDecimalString(minimum.toString(), target.decimals),
+    minReceived: rawToDecimalString(best.minOutRaw.toString(), target.decimals),
     approvalRequired: Boolean(approval), feeApproval: approvalPlan,
     expiresAt: Math.min(now + REVIEW_TTL_MS, (deadline - DEFAULT_DEADLINE_SECONDS) * 1000 + REVIEW_TTL_MS,
       quote && !paidRental ? Date.parse(quote.expiresAt!) : Infinity),

@@ -35,17 +35,24 @@ const missingPermit = { result: { result: true }, transaction: { ret: [{ ret: 'F
 
 // Run the real review and requote path with local node/provider responses.
 // The executor can only return a simulated requote error; it cannot sign or send.
-function fixture({ permit = true, energy = 120_000, sellFourteen = false } = {}) {
+function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFourteen = false } = {}) {
   let now = Date.parse('2026-12-10T00:00:00Z');
   const state = { permit, energy, tokenAllowance: '50000000', requoteEnergy: null };
   const rentals = [];
   const reviewed = sellFourteen ? {
     ...input,
     sourceToken: { tokenId: fourteen, address: fourteen, symbol: '4TEEN', decimals: 6, amountRaw: '340713716', balance: 340.7 },
+  } : buyFourteen ? {
+    ...input,
+    sourceToken: { tokenId: 'trx', address: trx, symbol: 'TRX', decimals: 6, isNative: true, amountRaw: '100000000' },
+    targetToken: { tokenId: fourteen, address: fourteen, symbol: '4TEEN', decimals: 6 },
   } : input;
   const quoted = sellFourteen ? {
     ...quote, tokens: [fourteen, trx], symbols: ['4TEEN', 'TRX'],
     poolKeys: [{ ...quote.poolKeys[0], token1: fourteen }], amountOutRaw: '496769',
+  } : buyFourteen ? {
+    ...quote, tokens: [trx, fourteen], symbols: ['TRX', '4TEEN'],
+    poolKeys: [{ ...quote.poolKeys[0], token1: fourteen }], amountOutRaw: '95351917', outUsd: '0',
   } : quote;
   const unexpected = () => assert.fail('Signing and broadcasting are not available to this test');
   class LocalTronWeb {
@@ -73,18 +80,20 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false } = {})
     fullNode = {
       request: async (path, body) => {
         assert.equal(path, 'wallet/triggerconstantcontract');
-        if (body.function_selector.startsWith('quoteExactInputSingle')) return { result: { result: false } };
+        if (body.function_selector.startsWith('quoteExactInputSingle')) return buyFourteen ? {
+          result: { result: true }, constant_result: [(95_351_917).toString(16).padStart(64, '0') + '0'.repeat(64)],
+        } : { result: { result: false } };
         if (body.contract_address === reviewed.sourceToken.address && body.function_selector === 'approve(address,uint256)') {
           if (sellFourteen) assert.fail('The first approval must not even be sized after a rejected pool quote');
           return success(41_000);
         }
         assert.equal(body.contract_address, router);
         assert.equal(body.function_selector, routes.UNIVERSAL_SWAP_SELECTOR);
-        assert.equal(body.call_value, 0);
+        assert.equal(body.call_value, buyFourteen ? 10_000_000 : 0);
         const [commands] = utils.abi.decodeParams([], ['bytes', 'bytes[]', 'uint256'],
           '0x' + body.parameter);
         assert.ok(!commands.startsWith('0x0a'), 'Never simulate the placeholder permit');
-        return state.permit ? missingPermit : success(state.energy);
+        return !buyFourteen && state.permit ? missingPermit : success(state.energy);
       },
     };
   }
@@ -158,6 +167,16 @@ test('an unfillable first 4TEEN sale cannot create a rental or advance to Approv
   const h = fixture({ sellFourteen: true });
   h.state.tokenAllowance = '0';
   await assert.rejects(h.review(), /No routes available right now/);
+  assert.deepEqual(h.rentals, []);
+});
+
+test('a full simulated TRX to 4TEEN buy can be reviewed even when SUN.io supplies no USD valuation', async () => {
+  const h = fixture({ buyFourteen: true });
+  const review = await h.review();
+  assert.equal(review.expectedOut, '95.351917');
+  assert.equal(review.minReceived, '94.875157');
+  assert.equal(review.approvalRequired, false);
+  assert.equal(review.feeApproval.quote, null);
   assert.deepEqual(h.rentals, []);
 });
 
