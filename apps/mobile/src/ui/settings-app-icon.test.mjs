@@ -15,7 +15,7 @@ function load(path, deps) {
   return exported;
 }
 
-function settings(rtl) {
+function settings(rtl, incomingPushEnabled = false) {
   const element = (type, props) => ({ type, props });
   const rn = {
     Pressable: 'Pressable', TouchableOpacity: 'TouchableOpacity', StyleSheet: { create: o => o, absoluteFillObject: {} },
@@ -45,7 +45,7 @@ function settings(rtl) {
     '../src/wallet/wallet-session': { useWalletSession: () => ({}) }, '../src/security/local-auth': {},
     '../src/settings/display-currency': { getCachedDisplayCurrency: () => 'USD' },
     '../src/ui/settings-row': row, '../src/features/native-swap-access': { isDirectBuyEnabled: () => true },
-    '../src/notice/incoming-push-subscription': { incomingPushClientEnabled: false },
+    '../src/notice/incoming-push-subscription': { incomingPushClientEnabled: incomingPushEnabled },
   });
   function buttons(value) {
     if (Array.isArray(value)) return value.flatMap(buttons);
@@ -60,6 +60,16 @@ function settings(rtl) {
   }
   return { rows: buttons(screen()).map(node => ({ label: label(node), ...node.props })), routes };
 }
+
+test('Wallet alerts opens directly below Authentication Method when push is available', () => {
+  const { rows, routes } = settings(false, true);
+  const authIndex = rows.findIndex(row => row.label.startsWith('Authentication Method'));
+  assert.notEqual(authIndex, -1);
+  assert.equal(rows[authIndex + 1].label, 'Wallet alerts');
+  rows[authIndex + 1].onPress();
+  assert.deepEqual(routes, ['/incoming-alerts']);
+  assert.ok(!settings(false).rows.some(row => row.label === 'Wallet alerts'));
+});
 
 test('App icon sits between Appearance and Clear cache and opens its own setting', () => {
   const { rows, routes } = settings(false);

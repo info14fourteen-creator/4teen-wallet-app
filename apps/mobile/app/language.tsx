@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 
 import { useNotice } from '../src/notice/notice-provider';
@@ -12,9 +12,8 @@ import {
   useLocaleLayout,
   type AppLanguageCode,
 } from '../src/i18n';
-import { colors, radius } from '../src/theme/tokens';
-import { ui } from '../src/theme/ui';
 import { ProductScreen } from '../src/ui/product-shell';
+import { settingsChoiceStyles as styles } from '../src/ui/settings-choice-styles';
 import { ToggleOffIcon, ToggleOnIcon } from '../src/ui/ui-icons';
 import { useWalletSession } from '../src/wallet/wallet-session';
 
@@ -130,49 +129,3 @@ export default function LanguageScreen() {
     </ProductScreen>
   );
 }
-
-const styles = StyleSheet.create({
-  sectionEyebrow: {
-    ...ui.sectionEyebrow,
-    marginBottom: 10,
-  },
-  list: {
-    gap: 12,
-  },
-  optionCard: {
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderRadius: radius.md,
-    borderWidth: 1,
-    borderColor: colors.lineSoft,
-    backgroundColor: colors.surfaceSoft,
-  },
-  optionCardSelected: {
-    borderColor: colors.lineStrong,
-    backgroundColor: 'rgba(255,105,0,0.08)',
-  },
-  optionRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-  optionText: {
-    flex: 1,
-    gap: 4,
-  },
-  optionNative: {
-    ...ui.actionLabel,
-    color: colors.text,
-  },
-  optionEnglish: {
-    color: colors.textDim,
-    fontSize: 13,
-    lineHeight: 18,
-    fontFamily: 'Sora_600SemiBold',
-  },
-  toggleWrap: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-});

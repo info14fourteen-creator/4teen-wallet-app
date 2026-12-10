@@ -39,7 +39,7 @@ function harness(component = 'TransactionCardContent', initial = '') {
       AppState: { currentState: 'active', addEventListener: (_name, fn) => { appListeners.add(fn); return { remove: () => appListeners.delete(fn) }; } },
       Alert: { alert: (...args) => alerts.push(args) }, Keyboard: { dismiss() {} },
     },
-    'react-native-safe-area-context': { SafeAreaView: 'SafeAreaView' },
+    'react-native-safe-area-context': { SafeAreaProvider: 'SafeAreaProvider', SafeAreaView: 'SafeAreaView' },
     '../../i18n': { useI18n: () => ({ t: (text, params) => text.replace(/\{\{(\w+)\}\}/g, (_, key) => String(params?.[key] ?? '')) }) },
     '../../theme/tokens': { colors: { accent: 'orange' }, radius: { lg: 24, md: 16 }, fontFamilies: { display: 'Sora' } },
     './note-icon': { NoteIcon: 'NoteIcon' },
@@ -79,6 +79,23 @@ function harness(component = 'TransactionCardContent', initial = '') {
   };
   return h;
 }
+
+test('the native modal measures its own safe area and Close stays outside the scroll body', async () => {
+  const h = harness();
+  const tree = await h.settle();
+  const modal = h.find('Modal', tree);
+  const provider = h.find('SafeAreaProvider', modal);
+  const safe = h.find('SafeAreaView', provider);
+  const close = h.button('Close', safe);
+  const scroll = h.find('ScrollView', safe);
+  assert.ok(safe.props.edges.includes('top') && safe.props.edges.includes('bottom'));
+  assert.equal(nodes(scroll).some(node => node === close), false);
+  assert.ok(close.props.style.minHeight >= 48 && close.props.style.minWidth >= 48);
+  assert.equal(scroll.props.style.flexShrink, 1);
+  h.press('Close');
+  assert.equal(h.closed, 1);
+  h.unmount();
+});
 
 test('loads a note, explicitly saves changes and keeps note out of explorer navigation', async () => {
   const h = harness('TransactionCardContent', 'Rent');

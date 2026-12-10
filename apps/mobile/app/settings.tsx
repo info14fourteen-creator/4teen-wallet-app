@@ -175,6 +175,9 @@ export default function SettingsScreen() {
               value={authValue}
               onPress={() => router.push('/authentication-method')}
             />
+            {incomingPushClientEnabled
+              ? <SettingsRow label={t('Wallet alerts')} onPress={() => router.push('/incoming-alerts')} />
+              : null}
             <SettingsRow
               label={t('Appearance')}
               value={t('Dark Side Only')}
@@ -196,9 +199,6 @@ export default function SettingsScreen() {
               hint={t('Delete a local wallet or all saved wallets and wallet data.')}
               onPress={() => router.push('/delete-wallet')}
             />
-            {incomingPushClientEnabled
-              ? <SettingsRow label={t('Wallet alerts')} onPress={() => router.push('/incoming-alerts')} />
-              : null}
           </View>
     </ProductScreen>
   );

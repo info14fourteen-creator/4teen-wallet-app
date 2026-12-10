@@ -19,10 +19,12 @@ import { useI18n } from '../src/i18n';
 import {
   canOpenInEmbeddedBrowser,
   getBrowserAddressLabel,
+  isTronScanUrl,
   normalizeBrowserUrl,
   shouldOpenExternally,
 } from '../src/features/browser-url';
 import { colors, radius } from '../src/theme/tokens';
+import { useNotice } from '../src/notice/notice-provider';
 
 import {
   BrowserBackIcon,
@@ -40,6 +42,7 @@ function getReadableTitle(title: string) {
 export default function BrowserScreen() {
   const router = useRouter();
   const { t } = useI18n();
+  const notice = useNotice();
   const params = useLocalSearchParams<{ url?: string | string[] }>();
   const webViewRef = useRef<WebView>(null);
   const inputRef = useRef<TextInput>(null);
@@ -55,6 +58,7 @@ export default function BrowserScreen() {
   const [canGoBack, setCanGoBack] = useState(false);
   const [canGoForward, setCanGoForward] = useState(false);
   const [editingUrl, setEditingUrl] = useState(false);
+  const externalExplorer = currentUrl !== null && isTronScanUrl(currentUrl);
 
   const domainLabel = useMemo(() => getBrowserAddressLabel(currentUrl, t('Browser')), [currentUrl, t]);
   const titleLabel = useMemo(
@@ -93,17 +97,26 @@ export default function BrowserScreen() {
     }
   }, [currentUrl]);
 
+  const openExplorer = useCallback((url: string) => {
+    void Linking.openURL(url).catch(() => notice.showErrorNotice(t('Failed to open Tronscan.')));
+  }, [notice, t]);
+
   const submitUrl = useCallback(() => {
     const normalized = normalizeBrowserUrl(draftUrl);
 
     Keyboard.dismiss();
     setEditingUrl(false);
+    if (normalized && isTronScanUrl(normalized)) {
+      setDraftUrl(currentUrl ?? '');
+      openExplorer(normalized);
+      return;
+    }
     setLoading(Boolean(normalized));
     setHasLoadedOnce(!normalized);
     setLoadProgress(normalized ? 0.08 : 1);
     setCurrentUrl(normalized);
     setDraftUrl(normalized ?? '');
-  }, [draftUrl]);
+  }, [currentUrl, draftUrl, openExplorer]);
 
   const cancelEditing = useCallback(() => {
     Keyboard.dismiss();
@@ -129,6 +142,11 @@ export default function BrowserScreen() {
       return false;
     }
 
+    if (isTronScanUrl(nextUrl)) {
+      if (request.isTopFrame !== false) openExplorer(nextUrl);
+      return false;
+    }
+
     if (shouldOpenExternally(nextUrl)) {
       void Linking.openURL(nextUrl).catch((error) => {
         console.warn('Failed to open external deep link:', error);
@@ -145,7 +163,7 @@ export default function BrowserScreen() {
     });
 
     return false;
-  }, []);
+  }, [openExplorer]);
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -194,8 +212,8 @@ export default function BrowserScreen() {
 
             <TouchableOpacity
               activeOpacity={0.85}
-              style={[styles.headerIconButton, !currentUrl && styles.headerIconButtonDisabled]}
-              disabled={!currentUrl}
+              style={[styles.headerIconButton, (!currentUrl || externalExplorer) && styles.headerIconButtonDisabled]}
+              disabled={!currentUrl || externalExplorer}
               onPress={() => {
                 if (!currentUrl) return;
                 setLoading(true);
@@ -236,7 +254,7 @@ export default function BrowserScreen() {
                 styles.progressFill,
                 {
                   width: `${Math.max(8, Math.min(loadProgress * 100, 100))}%`,
-                  opacity: loading ? 1 : 0,
+                  opacity: loading && !externalExplorer ? 1 : 0,
                 },
               ]}
             />
@@ -244,7 +262,17 @@ export default function BrowserScreen() {
         </View>
 
         <View style={styles.webviewWrap}>
-          {currentUrl ? (
+          {externalExplorer ? (
+            <View style={styles.explorerFallback}>
+              <TouchableOpacity
+                accessibilityRole="link"
+                style={styles.editActionButton}
+                onPress={() => openExplorer(currentUrl)}
+              >
+                <Text style={styles.editGoText}>{t('Open in browser')} ↗</Text>
+              </TouchableOpacity>
+            </View>
+          ) : currentUrl ? (
             <WebView
               ref={webViewRef}
               source={{ uri: currentUrl }}
@@ -288,7 +316,7 @@ export default function BrowserScreen() {
             />
           )}
 
-          {!hasLoadedOnce ? (
+          {!hasLoadedOnce && !externalExplorer ? (
             <View style={styles.fullscreenLoader}>
               <ActivityIndicator color={colors.accent} size="small" />
             </View>
@@ -337,6 +365,12 @@ const styles = StyleSheet.create({
   screen: {
     flex: 1,
     backgroundColor: colors.bg,
+  },
+  explorerFallback: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 20,
   },
 
   header: {

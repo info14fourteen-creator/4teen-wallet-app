@@ -21,8 +21,14 @@ export function normalizeBrowserUrl(input?: string | string[] | null) {
   return `https://${trimmed}`;
 }
 
+export function isTronScanUrl(url: string) {
+  // Match the authority from the original string; React Native's URL
+  // polyfill may treat an @ in the path as part of the authority.
+  return /^https?:\/\/(?:www\.)?tronscan\.org(?::\d+)?(?:[/?#]|$)/i.test(url);
+}
+
 export function shouldOpenExternally(url: string) {
-  return EXTERNAL_SCHEMES.some((scheme) => url.startsWith(scheme));
+  return EXTERNAL_SCHEMES.some((scheme) => url.startsWith(scheme)) || isTronScanUrl(url);
 }
 
 export function canOpenInEmbeddedBrowser(url: string) {
