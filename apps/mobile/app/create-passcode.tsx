@@ -1,13 +1,13 @@
-import { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
+import { AppState, ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useI18n, useLocaleLayout } from '../src/i18n';
 import NumericKeypad from '../src/ui/numeric-keypad';
 import { colors, layout, radius } from '../src/theme/tokens';
 import { ui } from '../src/theme/ui';
-import { setPasscodeDraft, verifyPasscode } from '../src/security/local-auth';
+import { authorizePasscodeChange, clearPasscodeDraft, disableWalletProtection, passcodeReturnPath, setPasscodeDraft, type PasscodeChangeAuthorization } from '../src/security/local-auth';
 import { BackspaceIcon } from '../src/ui/ui-icons';
 import ScreenBrow from '../src/ui/screen-brow';
 import { getPasscodeContentInsets, getPasscodeLayoutMode } from '../src/ui/passcode-layout';
@@ -17,8 +17,9 @@ export default function CreatePasscodeScreen() {
   const { t } = useI18n();
   const locale = useLocaleLayout();
   const params = useLocalSearchParams<{ next?: string; flow?: string }>();
-  const nextPath = typeof params.next === 'string' ? params.next : '/import-wallet';
-  const flow = typeof params.flow === 'string' ? params.flow : 'create-passcode';
+  const isChangeFlow = params.flow === 'change-passcode';
+  const isDisableFlow = params.flow === 'disable-protection';
+  const nextPath = isChangeFlow || isDisableFlow ? '/authentication-method' : passcodeReturnPath(params.next);
   const safeAreaInsets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
   const layoutMode = getPasscodeLayoutMode(width, height);
@@ -31,56 +32,119 @@ export default function CreatePasscodeScreen() {
 
   const [digits, setDigits] = useState('');
   const [error, setError] = useState('');
-  const [step, setStep] = useState<'verify-current' | 'create-new'>(
-    flow === 'change-passcode' ? 'verify-current' : 'create-new'
-  );
+  const [isVerified, setIsVerified] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const entry = useRef('');
+  const busy = useRef(false);
+  const authorization = useRef<PasscodeChangeAuthorization | null>(null);
+  const live = useRef<object | null>(null);
+  const handedOff = useRef(false);
+  const canContinue = digits.length === 6 && !submitting;
+  const isVerifyCurrentStep = isDisableFlow || (isChangeFlow && !isVerified);
 
-  const canContinue = useMemo(() => digits.length === 6, [digits]);
-  const isChangeFlow = flow === 'change-passcode';
-  const isVerifyCurrentStep = isChangeFlow && step === 'verify-current';
+  useFocusEffect(useCallback(() => {
+    const reset = () => {
+      live.current = null;
+      entry.current = '';
+      authorization.current = null;
+      busy.current = false;
+      setIsVerified(false);
+      setSubmitting(false);
+      setDigits('');
+      setError('');
+    };
+    handedOff.current = false;
+    clearPasscodeDraft();
+    reset();
+    if (AppState.currentState === 'active') live.current = {};
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') live.current ??= {};
+      else reset();
+    });
+    return () => {
+      subscription.remove();
+      live.current = null;
+      entry.current = '';
+      authorization.current = null;
+      if (!handedOff.current) clearPasscodeDraft();
+    };
+  }, []));
 
   const handleDigitPress = (digit: string) => {
+    if (!live.current || busy.current || entry.current.length >= 6) return;
     setError('');
-    setDigits((prev) => {
-      if (prev.length >= 6) return prev;
-      return `${prev}${digit}`;
-    });
+    entry.current += digit;
+    setDigits(entry.current);
   };
 
   const handleBackspace = () => {
+    if (!live.current || busy.current) return;
     setError('');
-    setDigits((prev) => prev.slice(0, -1));
+    entry.current = entry.current.slice(0, -1);
+    setDigits(entry.current);
   };
 
   const handleCancel = () => {
+    if (!live.current || busy.current) return;
+    clearPasscodeDraft();
     router.replace(nextPath as any);
   };
 
   const handleContinue = async () => {
-    if (!canContinue) return;
+    const visit = live.current;
+    const pin = entry.current;
+    if (!visit || AppState.currentState !== 'active' || pin.length !== 6 || busy.current) return;
+    const isCurrent = () => live.current === visit && AppState.currentState === 'active';
 
     if (isVerifyCurrentStep) {
-      const ok = await verifyPasscode(digits);
-
-      if (!ok) {
-        setError(t('Wrong current passcode.'));
-        setDigits('');
-        return;
+      busy.current = true;
+      setSubmitting(true);
+      try {
+        if (isDisableFlow) {
+          const disabled = await disableWalletProtection(pin);
+          if (!isCurrent()) return;
+          if (disabled) router.replace('/authentication-method');
+          else setError(t('Wrong current passcode.'));
+        } else {
+          const approval = await authorizePasscodeChange(pin);
+          if (!isCurrent()) return;
+          if (approval) {
+            authorization.current = approval;
+            setError('');
+            setIsVerified(true);
+          } else {
+            setError(t('Wrong current passcode.'));
+          }
+        }
+      } catch {
+        if (isCurrent()) setError(t('Failed to verify passcode.'));
+      } finally {
+        if (isCurrent()) {
+          busy.current = false;
+          entry.current = '';
+          setSubmitting(false);
+          setDigits('');
+        }
       }
-
-      setDigits('');
-      setError('');
-      setStep('create-new');
       return;
     }
 
-    setPasscodeDraft(digits);
+    const approval = authorization.current;
+    if ((isChangeFlow && !approval) || !setPasscodeDraft(pin, approval ?? undefined)) {
+      authorization.current = null;
+      entry.current = '';
+      setIsVerified(false);
+      setDigits('');
+      setError(t('Passcode draft is missing. Start again.'));
+      return;
+    }
 
+    handedOff.current = true;
     router.replace({
       pathname: '/confirm-passcode',
       params: {
         next: nextPath,
-        flow,
+        flow: isChangeFlow ? 'change-passcode' : 'create-passcode',
       },
     } as any);
   };
@@ -100,7 +164,7 @@ export default function CreatePasscodeScreen() {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <ScreenBrow label={isChangeFlow ? t('CHANGE PASSCODE') : t('CREATE PASSCODE')} rtl={locale.isRTL} />
+          <ScreenBrow label={isDisableFlow ? t('Turn Off Protection') : isChangeFlow ? t('CHANGE PASSCODE') : t('CREATE PASSCODE')} rtl={locale.isRTL} />
           <Text style={[styles.title, compact && styles.titleCompact, locale.textStart]}>
             {isVerifyCurrentStep
               ? t('Confirm your current 6-digit passcode')
@@ -110,11 +174,13 @@ export default function CreatePasscodeScreen() {
           </Text>
 
           <Text style={[styles.lead, compact && styles.leadCompact, locale.textStart]}>
-            {isVerifyCurrentStep
-              ? t('Enter your current 6-digit passcode before setting a new one.')
-              : isChangeFlow
-              ? t('Set the new 6-digit passcode that will protect this app.')
-              : t('Signing wallets should not be imported into an unprotected local shell. Set a passcode first, then continue.')}
+            {isDisableFlow
+              ? t('Disabling protection removes the passcode gate and turns biometric unlock off too. The app will open straight into wallet screens until you create a new passcode again.')
+              : isVerifyCurrentStep
+                ? t('Enter your current 6-digit passcode before setting a new one.')
+                : isChangeFlow
+                  ? t('Set the new 6-digit passcode that will protect this app.')
+                  : t('Signing wallets should not be imported into an unprotected local shell. Set a passcode first, then continue.')}
           </Text>
 
           <View style={[styles.card, compact && styles.cardCompact]}>
@@ -160,7 +226,7 @@ export default function CreatePasscodeScreen() {
             onPress={() => void handleContinue()}
           >
             <Text style={[ui.buttonLabel, !canContinue && styles.primaryButtonTextDisabled]}>
-              {isVerifyCurrentStep ? t('Verify Current Passcode') : t('Continue')}
+              {isDisableFlow ? t('Turn Off Protection') : isVerifyCurrentStep ? t('Verify Current Passcode') : t('Continue')}
             </Text>
           </TouchableOpacity>
         </View>

@@ -6,7 +6,6 @@ import { useI18n, useLocaleLayout } from '../src/i18n';
 import { ProductScreen } from '../src/ui/product-shell';
 import {
   type AutoLockMode,
-  disableWalletProtection,
   getAutoLockMode,
   getAutoLockModeLabel,
   getBiometricsStatus,
@@ -32,7 +31,6 @@ export default function AuthenticationMethodScreen() {
   const [infoExpanded, setInfoExpanded] = useState(false);
   const [autoLockExpanded, setAutoLockExpanded] = useState(false);
   const [disableExpanded, setDisableExpanded] = useState(false);
-  const [disablingProtection, setDisablingProtection] = useState(false);
   const [status, setStatus] = useState<AuthStatus>({
     passcodeEnabled: false,
     biometricsEnabled: false,
@@ -97,21 +95,9 @@ export default function AuthenticationMethodScreen() {
     [t]
   );
 
-  const handleDisableProtection = useCallback(async () => {
-    if (disablingProtection) return;
-
-    try {
-      setDisablingProtection(true);
-      await disableWalletProtection();
-      setDisableExpanded(false);
-      setAutoLockExpanded(false);
-      await loadStatus();
-    } catch (error) {
-      console.warn(error);
-    } finally {
-      setDisablingProtection(false);
-    }
-  }, [disablingProtection, loadStatus]);
+  const openProtectionAction = (flow: 'change-passcode' | 'disable-protection') => {
+    router.push({ pathname: '/create-passcode', params: { flow } });
+  };
 
   return (
     <ProductScreen
@@ -159,14 +145,11 @@ export default function AuthenticationMethodScreen() {
               {t('Disabling protection removes the passcode gate and turns biometric unlock off too. The app will open straight into wallet screens until you create a new passcode again.')}
             </Text>
 
-            <Pressable
-              style={[styles.inlineButton, styles.inlineDangerButton, disablingProtection && styles.inlineButtonDisabled]}
-              onPress={() => void handleDisableProtection()}
-              disabled={disablingProtection}
-            >
-              <Text style={styles.inlineDangerButtonText}>
-                {disablingProtection ? t('Turning Off…') : t('Turn Off Protection')}
-              </Text>
+            <Pressable accessibilityRole="button" style={[styles.inlineButton, styles.inlineChangeButton]} onPress={() => openProtectionAction('change-passcode')}>
+              <Text style={styles.inlineButtonText}>{t('CHANGE PASSCODE')}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="button" style={[styles.inlineButton, styles.inlineDangerButton]} onPress={() => openProtectionAction('disable-protection')}>
+              <Text style={styles.inlineButtonText}>{t('Turn Off Protection')}</Text>
             </Pressable>
           </View>
         ) : null}
@@ -309,11 +292,12 @@ const styles = StyleSheet.create({
     backgroundColor: colors.red,
   },
 
-  inlineButtonDisabled: {
-    opacity: 0.55,
+  inlineChangeButton: {
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
   },
 
-  inlineDangerButtonText: {
+  inlineButtonText: {
     textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
