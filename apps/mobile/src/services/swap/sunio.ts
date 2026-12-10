@@ -35,7 +35,7 @@ import { executeContractOperation, SwapEnergyRequoteError } from '../wallet/cont
 import { getRecordedTransfer } from '../wallet/recorded-transfer';
 import { withApprovedSigning, isApprovedOperationActive } from '../wallet/approved-operation';
 import { rentalFallbackLimit, type OperationFeeApproval } from '../wallet/operation-fee';
-import { readSimulatedEnergy } from '../wallet/tron-fee';
+import { callerEnergyForContract, readContractEnergySponsor, readSimulatedEnergy } from '../wallet/tron-fee';
 import { firstUsableRoutes, highestIndicativeOutput } from './indicative-quote';
 import { ConfirmationPendingError, pollTransactionReceipt, TransactionFailedError } from '../wallet/confirmation-poll';
 import { getSwapSubmissionErrorKey, isSwapSubmissionActive, SwapSubmissionPendingError } from './submission';
@@ -764,11 +764,11 @@ export async function buildSwapReview(input: {
   }
   const tron = createReadOnlyTronWeb();
   const deadline = Math.floor(Date.now() / 1000) + DEFAULT_DEADLINE_SECONDS;
-  const [routes, balances, pricing, allowance, trxUsd, trxBalance] = await Promise.all([
+  const [routes, balances, pricing, allowance, trxUsd, trxBalance, sponsor] = await Promise.all([
     getSwapQuotes({ amountIn, sourceToken: source, targetToken: target }),
     tron.trx.getAccountResources(owner), getResourceUnitPricing(tron),
     checkAllowance(createReadOnlyTronWeb(), owner, source, amountIn),
-    getTrxUsdPrice(), tron.trx.getBalance(owner),
+    getTrxUsdPrice(), tron.trx.getBalance(owner), readContractEnergySponsor(tron, owner, ROUTER),
   ]);
   const guardedPair = isFourteenTrxPair(source.address, target.address);
   const eligibleRoutes = guardedPair ? await verifyFourteenTrxRoutes(routes, tron, owner, slippage) : routes;
@@ -838,7 +838,8 @@ export async function buildSwapReview(input: {
       // The full authorized measurement already includes Permit2. Without one
       // a permit-bearing preview is still provisional; derive every fee from
       // the same estimate used to size the rental.
-      const estimatedEnergy = measured ?? (energyWithoutPermit + (previewPermit ? 32_000 : 0));
+      const totalEnergy = measured ?? (energyWithoutPermit + (previewPermit ? 32_000 : 0));
+      const estimatedEnergy = callerEnergyForContract(totalEnergy, sponsor);
       const swap = estimateStage(estimatedEnergy, bandwidth, stageOptions);
       const stages = approval ? [approval, swap] : [swap];
       const bare = resourceDeficits(stages, available);

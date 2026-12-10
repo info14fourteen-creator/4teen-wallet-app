@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readSimulatedEnergy, signedTransactionBandwidth, bandwidthCost } from './tron-fee.ts';
+import { readSimulatedEnergy, signedTransactionBandwidth, bandwidthCost, callerEnergyForContract, readContractEnergySponsor } from './tron-fee.ts';
 import { operationFeeBreakdown } from './operation-fee.ts';
 
 test('uses simulated total Energy once, including dynamic penalty', () => {
@@ -17,6 +17,23 @@ test('an accepted RPC request is not a successful simulation', () => {
     { energy_used: 1000, result: { result: true }, transaction: { ret: [{ contractRet: 'REVERT' }] } },
     { energy_used: 0, result: { result: true }, transaction: { ret: [{}] } },
   ]) assert.throws(() => readSimulatedEnergy(result), /simulation/i);
+});
+
+test('sponsored Energy is rounded on the sponsor side and capped per execution', () => {
+  assert.equal(callerEnergyForContract(498_682, { callerPercent: 1, originLimit: 1_000_000, originAvailable: 2_000_000 }), 4_987);
+  assert.equal(callerEnergyForContract(498_682, { callerPercent: 1, originLimit: 400_000, originAvailable: 2_000_000 }), 98_682);
+  assert.equal(callerEnergyForContract(498_682, null), 498_682);
+});
+
+test('no sponsor is assumed for a wrong contract, self-call or unavailable quota', async () => {
+  const row = { contract_address: 'router', origin_address: 'deployer', consume_user_resource_percent: 1, origin_energy_limit: 1_000_000 };
+  const tron = { address: { fromHex: x => x }, trx: {
+    getContract: async () => row,
+    getAccountResources: async () => { throw new Error('Offline'); },
+  } };
+  assert.equal(await readContractEnergySponsor(tron, 'wallet', 'different-router'), null);
+  assert.equal(await readContractEnergySponsor(tron, 'deployer', 'router'), null);
+  assert.equal(await readContractEnergySponsor(tron, 'wallet', 'router'), null);
 });
 
 test('sizes one signature and network result allowance without signing', () => {

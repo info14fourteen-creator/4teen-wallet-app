@@ -21,6 +21,33 @@ export function readSimulatedEnergy(response: Simulation) {
   return total;
 }
 
+type EnergySponsor = { callerPercent: number; originLimit: number; originAvailable: number };
+
+export async function readContractEnergySponsor(tron: TronWeb, owner: string, address: string): Promise<EnergySponsor | null> {
+  try {
+    const contract = await tron.trx.getContract(address);
+    if (!contract || tron.address.fromHex(contract.contract_address) !== address) return null;
+    const origin = tron.address.fromHex(contract.origin_address);
+    const percent = contract.consume_user_resource_percent ?? 0; // TRON omits protobuf zero values.
+    const limit = contract.origin_energy_limit;
+    if (!origin || origin === owner || !Number.isSafeInteger(percent) || percent < 0 || percent >= 100 ||
+        !Number.isSafeInteger(limit) || limit <= 0) return null;
+    const quota = await tron.trx.getAccountResources(origin);
+    const capacity = quota.EnergyLimit ?? 0, used = quota.EnergyUsed ?? 0;
+    if (![capacity, used].every(n => Number.isSafeInteger(n) && n >= 0)) return null;
+    return { callerPercent: percent, originLimit: limit, originAvailable: Math.max(0, capacity - used) };
+  } catch {
+    return null; // No live proof: never assume that somebody else will cover Energy.
+  }
+}
+
+export function callerEnergyForContract(total: number, sponsor: EnergySponsor | null) {
+  if (!sponsor) return total;
+  const theoretical = Number(BigInt(total) * BigInt(100 - sponsor.callerPercent) / 100n);
+  // Keep a positive fee_limit for the call even if the theoretical user share is zero.
+  return Math.max(1, total - Math.min(theoretical, sponsor.originLimit, sponsor.originAvailable));
+}
+
 export async function simulateContractEnergy(input: {
   tronWeb: TronWeb; contractAddress: string; functionSelector: string;
   parameters: { type: string; value: unknown }[];

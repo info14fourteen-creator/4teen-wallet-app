@@ -6,7 +6,7 @@ import { getResourceUnitPricing, estimateSignedTransactionBandwidth } from './re
 import { remainingOperationFee, rentalFallbackLimit, type OperationFeeApproval } from './operation-fee';
 import { clearUnstartedOperationLedger, isExecutingContract, isSupersededOperation, readCompletedOperation, readOperationLedger, renewPaidSwapApproval, renewSwapAfterApproval, setExecutingContract, writeOperationLedger } from './operation-ledger';
 import { MAX_SWAP_BANDWIDTH, resourceDeficits, simulateSwapCall } from '../swap/universal-route';
-import { bandwidthCost, readSimulatedEnergy, simulateContractEnergy } from './tron-fee';
+import { bandwidthCost, callerEnergyForContract, readContractEnergySponsor, readSimulatedEnergy, simulateContractEnergy } from './tron-fee';
 import { ConfirmationPendingError, TransactionFailedError } from './confirmation-poll';
 import { withApprovedSigning } from './approved-operation';
 import { notifyReceiptBroadcastAcknowledged, recordPaidOperationStoppedBeforeBroadcast } from '../../notice/receipt-monitor-events';
@@ -115,12 +115,20 @@ export async function executeContractOperation(input: {
           ? Number(plan.quote.amountSun) + plan.paymentSun : 0);
         if (!Number.isSafeInteger(balance) || balance < required) throw new Error('Insufficient balance for the approved transaction budget.');
         const options = { callValue: input.callValue || 0, feeLimit: maximum };
-        const simulateEnergy = async () => plan.purpose === 'swap'
-          ? readSimulatedEnergy(await simulateSwapCall(input.tronWeb, input.wallet, {
-            contractAddress: input.contractAddress, functionSelector: input.functionSelector,
-            callValue: options.callValue, parameters,
-          }))
-          : simulateContractEnergy({ ...input, ownerAddress: input.wallet, parameters, callValue: options.callValue });
+        const swapExecution = plan.purpose === 'swap' && stage === 'swap';
+        let totalEnergy = 0;
+        const simulateEnergy = async () => {
+          if (plan.purpose !== 'swap') return simulateContractEnergy({ ...input, ownerAddress: input.wallet, parameters, callValue: options.callValue });
+          const [simulated, sponsor] = await Promise.all([
+            simulateSwapCall(input.tronWeb, input.wallet, {
+              contractAddress: input.contractAddress, functionSelector: input.functionSelector,
+              callValue: options.callValue, parameters,
+            }),
+            swapExecution ? readContractEnergySponsor(input.tronWeb, input.wallet, input.contractAddress) : null,
+          ]);
+          totalEnergy = readSimulatedEnergy(simulated);
+          return callerEnergyForContract(totalEnergy, sponsor);
+        };
         let energy = await simulateEnergy();
         // Reserve a full byte budget even if the account currently has free Bandwidth.
         const bandwidthBudget = plan.purpose === 'swap' ? MAX_SWAP_BANDWIDTH : 2000;
@@ -160,10 +168,9 @@ export async function executeContractOperation(input: {
         };
         if (!saved.rentalReservedSun && plan.quote && canStartRental) {
           const rentalCost = Number(plan.quote.amountSun) + plan.paymentSun;
-          const swapExecution = plan.purpose === 'swap' && stage === 'swap';
           if (rentalCost + executionCapacitySun > maximum ||
               (plan.purpose === 'swap' && energy * pricing.energySun > (pricing.maxContractFeeSun ?? Infinity))) {
-            if (swapExecution) throw new SwapEnergyRequoteError(energy);
+            if (swapExecution) throw new SwapEnergyRequoteError(totalEnergy);
             throw new Error('Approved rental exceeds the transaction budget. Refresh before sending.');
           }
           const [live, { bytes }, payment] = await Promise.all([
@@ -177,7 +184,7 @@ export async function executeContractOperation(input: {
             throw new Error('Unable to verify quoted resources.');
           const uncoveredEnergySun = Math.max(0, energy - live.energyAvailable - rentedEnergy) * pricing.energySun;
           if (uncoveredEnergySun > (plan.purpose === 'swap' ? 0 : plan.maxExecutionBurnSun ?? 0)) {
-            if (swapExecution) throw new SwapEnergyRequoteError(energy);
+            if (swapExecution) throw new SwapEnergyRequoteError(totalEnergy);
             throw new Error('Energy quote no longer covers the transaction. No rental payment was sent.');
           }
           // Measure both unsigned drafts. The TRX payment can consume the
@@ -237,11 +244,14 @@ export async function executeContractOperation(input: {
           const feeLimit = contractFeeLimit(saved.rentalReservedSun);
           if (feeLimit < energy * pricing.energySun) {
             if (plan.purpose === 'swap' && stage === 'swap') {
-              throw new SwapEnergyRequoteError(energy, Boolean(saved.rentalReservedSun));
+              throw new SwapEnergyRequoteError(totalEnergy, Boolean(saved.rentalReservedSun));
             }
             throw new Error('Remaining transaction budget is insufficient. Reconciliation required.');
           }
-          const { transaction, bytes: expectedBandwidth } = await buildExecution(feeLimit);
+          // Don't let a disappearing sponsor turn the full VM execution into an
+          // unexpected caller burn. The sponsor is live evidence, not a guarantee.
+          const executionFeeLimit = swapExecution && totalEnergy > energy ? energy * pricing.energySun : feeLimit;
+          const { transaction, bytes: expectedBandwidth } = await buildExecution(executionFeeLimit);
           let expectedBurn = 0;
           for (let attempt = 0; ; attempt++) {
             let quotas: Awaited<ReturnType<typeof readExecutionResources>>;
@@ -287,7 +297,7 @@ export async function executeContractOperation(input: {
           const cash = saved.rentalReservedSun ? Number(await input.tronWeb.trx.getBalance(input.wallet)) : balance;
           if (!Number.isSafeInteger(cash) || cash < (input.callValue || 0) + expectedBurn)
             throw new Error('Insufficient balance for the estimated network cost.');
-          return { transaction, expectedBandwidth, feeLimit };
+          return { transaction, expectedBandwidth, feeLimit: executionFeeLimit };
         };
         const signExecution = async () => {
           for (let previousRevision = preparationRevision; ;) {

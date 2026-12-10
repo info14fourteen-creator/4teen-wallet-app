@@ -490,6 +490,45 @@ test('failed Universal Router simulation cannot rent resources or broadcast', as
   assert.equal(s.state.sends, 0);
 });
 
+test('Swap checks caller Energy, not sponsored Energy, on the final broadcast', async () => {
+  const s = scenario();
+  const address = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4';
+  const origin = 'TMLXiCW2ZAkvjmn79ZXa4vdHX5BE3n9x4A';
+  s.input.tronWeb.address = { toHex: x => x, fromHex: x => x };
+  s.input.tronWeb.trx.getContract = async () => ({ contract_address: address, origin_address: origin,
+    consume_user_resource_percent: 1, origin_energy_limit: 1_000_000 });
+  const resources = s.input.tronWeb.trx.getAccountResources;
+  s.input.tronWeb.trx.getAccountResources = async address => address === origin ? { EnergyLimit: 1_000_000 } : resources(address);
+  s.state.energy = 498_682;
+  s.state.ownEnergy = 5_000;
+  s.state.ownFree = 500;
+  const approval = { ...s.input.approval, purpose: 'swap', quote: null, paymentSun: 0,
+    feeSun: 0, maxExecutionBurnSun: 0, maxFeeSun: 12_000 };
+  await s.executeContractOperation({ ...s.input, approval, stage: 'swap', contractAddress: address });
+  assert.equal(s.state.sends, 1);
+  assert.equal(s.state.buys, 0);
+  assert.equal(s.state.feeLimit, 4_987, 'only the proven caller share is authorized if sponsorship changes in flight');
+});
+
+test('loss of sponsorship after rental never buys again or broadcasts above the approved budget', async () => {
+  const s = scenario();
+  const address = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4', origin = 'TMLXiCW2ZAkvjmn79ZXa4vdHX5BE3n9x4A';
+  s.input.tronWeb.address = { toHex: x => x, fromHex: x => x };
+  s.input.tronWeb.trx.getContract = async () => ({ contract_address: address, origin_address: origin,
+    consume_user_resource_percent: 1, origin_energy_limit: 1_000_000 });
+  const resources = s.input.tronWeb.trx.getAccountResources;
+  s.input.tronWeb.trx.getAccountResources = async address => address === origin
+    ? { EnergyLimit: s.state.pending ? 0 : 1_000_000 } : resources(address);
+  s.state.energy = 498_682;
+  s.state.ownEnergy = 5_000;
+  s.state.ownFree = 268;
+  const quote = { ...s.input.approval.quote, purpose: 'swap', energyQuantity: 0 };
+  const approval = { ...s.input.approval, purpose: 'swap', quote, maxFeeSun: 12_000 };
+  await assert.rejects(s.executeContractOperation({ ...s.input, approval, stage: 'swap', contractAddress: address }),
+    error => error.name === 'SwapEnergyRequoteError' && error.energyUsed === 498_682 && error.keepPaidRental === true);
+  assert.deepEqual([s.state.buys, s.state.signs, s.state.sends], [1, 0, 0]);
+});
+
 test('delegated swap requires TRX for rental and call value, not the Energy ceiling again', async () => {
   const s = scenario();
   s.input.approval.purpose = 'swap';

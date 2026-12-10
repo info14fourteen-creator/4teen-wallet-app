@@ -35,7 +35,7 @@ const missingPermit = { result: { result: true }, transaction: { ret: [{ ret: 'F
 
 // Run the real review and requote path with local node/provider responses.
 // The executor can only return a simulated requote error; it cannot sign or send.
-function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFourteen = false } = {}) {
+function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFourteen = false, sponsor } = {}) {
   let now = Date.parse('2026-12-10T00:00:00Z');
   const state = { permit, energy, tokenAllowance: '50000000', requoteEnergy: null };
   const rentals = [];
@@ -59,7 +59,12 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
     static isAddress = TronWeb.isAddress;
     address = TronWeb.address;
     trx = {
-      getAccountResources: async () => ({ EnergyLimit: 200_000, EnergyUsed: 0, NetLimit: 5000, NetUsed: 0 }),
+      getContract: async () => sponsor ? { contract_address: TronWeb.address.toHex(router),
+        origin_address: TronWeb.address.toHex(fourteen), consume_user_resource_percent: 1,
+        origin_energy_limit: 1_000_000 } : null,
+      getAccountResources: async address => address === fourteen && sponsor
+        ? { EnergyLimit: sponsor.energy, EnergyUsed: 0 }
+        : { EnergyLimit: sponsor?.walletEnergy ?? 200_000, EnergyUsed: 0, NetLimit: sponsor?.walletBandwidth ?? 5000, NetUsed: 0 },
       getBalance: async () => 100_000_000,
       sign: unexpected, _signTypedData: unexpected, sendRawTransaction: unexpected,
     };
@@ -117,10 +122,10 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
     './disclosure': { SUNIO_UNIVERSAL_ROUTER_ADDRESS: router },
     './universal-route': routes,
     './swap-rental-pricing': {
-      priceSwapRental: async () => ({ amountSun: 1_000_000 }),
+      priceSwapRental: async (_owner, energyQuantity) => ({ amountSun: sponsor && energyQuantity === 0 ? 50_000 : 1_000_000 }),
       lockSwapRental: async (owner, energyQuantity, bandwidthQuantity) => {
         const order = { wallet: owner, purpose: 'swap', mode: 'tronix', orderId: 'fixture-order',
-          amountSun: '1000000', energyQuantity, bandwidthQuantity, expiresAt: '2099-01-01T00:00:00Z' };
+          amountSun: sponsor && energyQuantity === 0 ? '50000' : '1000000', energyQuantity, bandwidthQuantity, expiresAt: '2099-01-01T00:00:00Z' };
         rentals.push(order);
         return order;
       },
@@ -178,6 +183,20 @@ test('a full simulated TRX to 4TEEN buy can be reviewed even when SUN.io supplie
   assert.equal(review.approvalRequired, false);
   assert.equal(review.feeApproval.quote, null);
   assert.deepEqual(h.rentals, []);
+});
+
+test('live SUN.io subsidy leaves only Bandwidth to rent when the wallet covers its own Energy', async () => {
+  const h = fixture({ permit: false, energy: 498_682, sponsor: { energy: 1_000_000, walletEnergy: 5_000, walletBandwidth: 0 } });
+  const review = await h.review();
+  assert.equal(review.resources.swap.estimatedEnergy, 4_987);
+  assert.equal(review.feeApproval.quote.energyQuantity, 0);
+  assert.ok(review.feeApproval.quote.bandwidthQuantity > 0);
+});
+
+test('a sponsor can cover no more than its available Energy', async () => {
+  const h = fixture({ permit: false, energy: 498_682, sponsor: { energy: 400_000 } });
+  const review = await h.review();
+  assert.equal(review.resources.swap.estimatedEnergy, 98_682);
 });
 
 test('fresh Permit2 Energy includes the permit in both sizing and the recommended fee limit', async () => {
