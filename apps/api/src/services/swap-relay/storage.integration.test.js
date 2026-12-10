@@ -5,6 +5,8 @@ const { Pool } = require('pg');
 const { randomUUID } = require('node:crypto');
 const { createStore, createCodec } = require('./storage');
 const { advance } = require('./worker');
+const { createRepository } = require('../incoming-push/repository');
+const { TronWeb } = require('tronweb');
 
 test('Postgres restart, idempotent acceptance, exclusive worker claim and cancellation', {
   skip: !process.env.SWAP_RELAY_TEST_DATABASE_URL,
@@ -63,4 +65,49 @@ test('Postgres restart, idempotent acceptance, exclusive worker claim and cancel
     await pool.end();
     await successor.end();
   }
+});
+
+test('a finalized relay swap queues one result for an opted-in device without an app watch', {
+  skip: !process.env.SWAP_RELAY_TEST_DATABASE_URL,
+}, async () => {
+  const connectionString = process.env.SWAP_RELAY_TEST_DATABASE_URL;
+  assert.match(connectionString, /^postgres(?:ql)?:\/\/[^/]*@(?:127\.0\.0\.1|localhost):\d+\/swap_relay_test$/);
+  const pool = new Pool({ connectionString });
+  try {
+    for (const file of ['20261209_incoming_push.sql', '20261210_outgoing_push.sql', '20261210_wallet_swap_relay.sql']) {
+      await pool.query(fs.readFileSync(require.resolve('../../db/migrations/' + file), 'utf8'));
+    }
+    const tron = new TronWeb({ fullHost: 'https://no-chain.invalid' });
+    const { address, privateKey } = await tron.createAccount();
+    const wallet = address.base58;
+    const repo = createRepository(pool);
+    const input = { wallet, token: 'ExpoPushToken[' + wallet + ']', secret: 'ca'.repeat(32), outgoing: true };
+    const challenge = await repo.challenge(input);
+    const proof = await tron.trx.signMessageV2(challenge.message, privateKey);
+    assert.equal(await repo.register({ ...input, proof, challengeId: challenge.id }), true);
+    const store = createStore(pool, createCodec('01'.repeat(32)), { outgoingPush: () => true });
+    const swap = { txID: 'd'.repeat(64), raw_data: { expiration: Date.now() + 120000 } };
+    const job = { id: randomUUID(), wallet, expiresAt: swap.raw_data.expiration, feeBudgetSun: 42, steps: { swap } };
+    const capability = '5a'.repeat(32);
+    await store.accept(job, capability);
+    const due = () => pool.query('UPDATE wallet_swap_relay SET next_run_at=now() WHERE id=$1', [job.id]);
+    await store.withJob(job.id, async (_job, _journal, claim) => {
+      assert.equal(await claim('swap', swap, Date.now()), true);
+      return { state: 'pending', stage: 'swap', included: true };
+    });
+    assert.equal((await store.status(job.id, capability)).swap_included, true);
+    assert.deepEqual(await repo.feed(wallet, input.secret, '0', true), []);
+    const timestamp = Date.now() + 1;
+    await due();
+    const finish = async () => ({ state: 'confirmed', stage: 'swap', timestamp });
+    await store.withJob(job.id, finish);
+    await store.withJob(job.id, finish);
+    const [event, ...duplicates] = await repo.feed(wallet, input.secret, '0', true);
+    assert.deepEqual(duplicates, []);
+    assert.deepEqual({ key: event.key, type: event.type, purpose: event.purpose, timestamp: event.timestamp },
+      { key: swap.txID, type: 'success', purpose: 'swap', timestamp });
+    const [push] = (await repo.claimJobs()).filter(row => row.token === input.token);
+    assert.equal(push.data.key, swap.txID);
+    assert.equal((await repo.claimJobs()).filter(row => row.token === input.token).length, 0);
+  } finally { await pool.end(); }
 });

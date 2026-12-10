@@ -9,6 +9,7 @@ async function advance(job, journal, io) {
     if (status === 'solid-success') return { state: 'confirmed', stage: 'swap' };
     if (status === 'solid-failed') return { state: 'failed', stage: 'swap' };
     if (status === 'absent') return { state: 'expired', stage: 'swap' };
+    if (status === 'included-success') return { state: 'pending', stage: 'swap', included: true };
     return { state: 'pending', stage: 'swap' };
   }
   if (journal.approval) {
@@ -27,7 +28,9 @@ async function advance(job, journal, io) {
       continue;
     }
     if (status === 'solid-failed') return { state: journal.approval ? 'pending' : 'failed', stage };
-    if (status === 'included-failed' || status === 'included-success' && stage === 'swap')
+    if (status === 'included-success' && stage === 'swap')
+      return { state: 'pending', stage: 'swap', included: true };
+    if (status === 'included-failed')
       return { state: 'pending', stage };
     if (status === 'included-success') continue;
     const now = io.now();

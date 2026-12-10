@@ -22,8 +22,8 @@ function createCodec(keyHex) {
 }
 
 const digest = value => createHash('sha256').update(value).digest('hex');
-const publicColumns = "id, state, stage, expires_at, swap_hash, order_id, payment_hash, (journal ? 'payment') AS payment_attempted";
-function createStore(pool, codec) {
+const publicColumns = "id, state, stage, expires_at, swap_hash, order_id, payment_hash, (journal ? 'payment') AS payment_attempted, (journal ? 'swapIncluded') AS swap_included";
+function createStore(pool, codec, { outgoingPush = () => false } = {}) {
   const retainSql = `DELETE FROM wallet_swap_relay WHERE state <> 'pending' AND updated_at < now() - interval '30 days'`;
   async function status(id, secret) {
     const result = await pool.query(`SELECT ${publicColumns} FROM wallet_swap_relay
@@ -83,10 +83,32 @@ function createStore(pool, codec) {
         const envelope = row.payload ? codec.open(id, row.payload) : null;
         const outcome = await run(envelope, row.journal, claim, row);
         if (!outcome) return;
-        await db.query(`UPDATE wallet_swap_relay SET state = $2, stage = $3,
+        const update = `UPDATE wallet_swap_relay SET state = $2, stage = $3,
           payload = CASE WHEN $2 <> 'pending' OR expires_at <= now() THEN NULL ELSE payload END,
-          next_run_at = now() + make_interval(secs => $4), updated_at = now()
-          WHERE id = $1 AND state = 'pending'`, [id, outcome.state, outcome.stage, envelope ? 3 : 30]);
+          next_run_at = now() + make_interval(secs => $4), updated_at = now(),
+          journal = CASE WHEN $5::boolean THEN jsonb_set(journal, '{swapIncluded}', 'true'::jsonb)
+                           ELSE journal - 'swapIncluded' END
+          WHERE id = $1 AND state = 'pending'`;
+        const args = [id, outcome.state, outcome.stage, envelope ? 3 : 30, outcome.included === true];
+        if (!outgoingPush() || outcome.stage !== 'swap' || !['confirmed', 'failed'].includes(outcome.state) ||
+            !Number.isSafeInteger(outcome.timestamp) || outcome.timestamp <= 0) {
+          await db.query(update, args);
+          return;
+        }
+        // Persist the terminal status and make its push durable in one statement.
+        // An app watch or another relay pass can never enqueue a duplicate hash.
+        await db.query(`WITH settlement AS (${update} RETURNING wallet,swap_hash),
+          event AS (
+            INSERT INTO incoming_push_events(wallet,event_key,data)
+            SELECT s.wallet,s.swap_hash,jsonb_build_object('key',s.swap_hash,'type',$6::text,'purpose','swap','timestamp',$7::bigint)
+            FROM settlement s WHERE EXISTS (
+              SELECT 1 FROM incoming_push_devices d WHERE d.wallet=s.wallet AND d.outgoing AND d.expires_at>now()
+              AND d.start_ms<=$7 AND d.outgoing_start_ms<=$7)
+            ON CONFLICT (wallet,event_key) DO NOTHING RETURNING seq,wallet)
+          INSERT INTO incoming_push_jobs(event_seq,device_id)
+          SELECT e.seq,d.id FROM event e JOIN incoming_push_devices d ON d.wallet=e.wallet
+          WHERE d.outgoing AND d.expires_at>now() AND d.start_ms<=$7 AND d.outgoing_start_ms<=$7`,
+        [...args, outcome.state === 'confirmed' ? 'success' : 'error', outcome.timestamp]);
       } finally {
         let broken = false;
         if (locked) {
