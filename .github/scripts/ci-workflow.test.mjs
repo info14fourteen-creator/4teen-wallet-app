@@ -13,6 +13,8 @@ const checks = ci.split(/^\s*- name: /m)
   });
 
 test('a failing check makes the CI step fail', () => {
+  assert.doesNotMatch(ci, /(?:^|\n)[ \t]*continue-on-error\s*:/);
+  assert.match(ci, /(?:^|\n)[ \t]*shell: bash\s*(?:\n|$)/);
   assert.deepEqual([...new Set(checks.map(([kind]) => kind))].sort(), ['Lint', 'Test', 'Typecheck']);
   for (const [kind, command] of checks) {
     const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', `pnpm() { return 73; }; ${command}`]);
