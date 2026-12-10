@@ -42,3 +42,26 @@ test('absence requires complete transaction lists from the signed TAPOS block th
   assert.equal(await run([first,last], first), false);
   assert.equal(await run([first, {...last, transactions: undefined }], last, async () => 1), false);
 });
+
+test('an expired signed hash is reconciled with the real SolidityNode count response shape', async () => {
+  const blockID = '0000000000000015' + 'a'.repeat(48);
+  const block = { blockID, block_header: { raw_data: { number: 21, timestamp: 9000 } },
+    transactions: [{ txID: 'b'.repeat(64) }] };
+  const txID = 'c'.repeat(64);
+  const provider = { request: async (path, body, method) => {
+    if (path === 'walletsolidity/gettransactioninfobyid' || path === 'wallet/gettransactioninfobyid') {
+      assert.deepEqual(body, { value: txID });
+      return {};
+    }
+    if (path === 'walletsolidity/getnowblock') return block;
+    assert.equal(path, 'walletsolidity/gettransactioncountbyblocknum');
+    assert.deepEqual(body, { num: 21 });
+    assert.equal(method, 'post');
+    return { count: 1 };
+  } };
+  const connected = chain.makeChain({ solidityNode: provider, fullNode: provider,
+    trx: { getBlockRange: async () => [block] } }, { now: () => 10000 });
+  const tx = { txID, raw_data: { contract: [{ type: 'TransferContract' }] } };
+  assert.equal(await connected.receipt(tx, { hash: txID, expiration: 8000,
+    refBytes: '0015', refHash: 'a'.repeat(16) }), 'absent');
+});

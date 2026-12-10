@@ -122,7 +122,7 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now }) {
     if (proof && now() > proof.expiration && await verifyAbsence(proof,
       () => tron.solidityNode.request('walletsolidity/getnowblock'), (start, end) => tron.trx.getBlockRange(start, end),
       async height => (await tron.solidityNode.request(
-        'walletsolidity/gettransactioncountbyblocknum', { num: height }, 'post'))?.num)) return 'absent';
+        'walletsolidity/gettransactioncountbyblocknum', { num: height }, 'post'))?.count)) return 'absent';
     if (!contract) return 'unknown'; // expired ciphertext has already been shredded
     const included = await tron.fullNode.request('wallet/gettransactioninfobyid', body, 'post');
     return classify(included, 'included', contract === 'TriggerSmartContract') ?? 'unknown';
