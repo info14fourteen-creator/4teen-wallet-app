@@ -65,3 +65,18 @@ test('an expired signed hash is reconciled with the real SolidityNode count resp
   assert.equal(await connected.receipt(tx, { hash: txID, expiration: 8000,
     refBytes: '0015', refHash: 'a'.repeat(16) }), 'absent');
 });
+
+test('late absence verification scans only through an independently pinned solid expiry block', async () => {
+  const block = (height, time = height * 3000) => ({ blockID: height.toString(16).padStart(16, '0') + 'a'.repeat(48),
+    block_header: { raw_data: { number: height, timestamp: time,
+      parentHash: (height - 1).toString(16).padStart(16, '0') + 'a'.repeat(48) } }, transactions: [] });
+  const proof = { hash: 'b'.repeat(64), expiration: 64_000, refBytes: '0015', refHash: 'a'.repeat(16) };
+  const heights = [];
+  const readBlocks = async (from, to) => Array.from({ length: to - from + 1 }, (_, i) => block(from + i));
+  const verify = pinned => chain.verifyAbsence(proof, async () => block(900), readBlocks,
+    async height => { heights.push(height); return 0; }, pinned);
+  assert.equal(await verify(async height => block(height)), true);
+  assert.deepEqual(heights, [21, 22], 'do not scan up to the current head');
+  assert.equal(await verify(async height => ({ ...block(height), blockID: block(height).blockID.slice(0, -1) + 'c' })), false);
+  assert.equal(await verify(undefined), false, 'historical full-node block is not enough');
+});

@@ -7,9 +7,9 @@ const { TronWeb } = require('tronweb');
 
 const dbUrl = process.env.INCOMING_PUSH_TEST_DATABASE_URL;
 async function migrate(pool) {
-  for (const file of ['20261209_incoming_push.sql', '20261210_outgoing_push.sql']) {
+  for (const file of ['20261209_incoming_push.sql', '20261210_outgoing_push.sql', '20261211_incoming_push_revocation_fence.sql']) {
     const filename = path.join(__dirname, '../../db/migrations', file);
-    if (fs.existsSync(filename)) await pool.query(fs.readFileSync(filename, 'utf8'));
+    await pool.query(fs.readFileSync(filename, 'utf8'));
   }
 }
 
@@ -56,7 +56,7 @@ test('a confirmed event persists once, reaches only subscribed devices, and rema
   const { createRepository } = require('./repository');
   const pool = new Pool({ connectionString: dbUrl });
   try {
-    await pool.query(fs.readFileSync(path.join(__dirname, '../../db/migrations/20261209_incoming_push.sql'), 'utf8'));
+    await migrate(pool);
     const repo = createRepository(pool);
     const tron = new TronWeb({ fullHost: 'https://api.trongrid.io' });
     const { address, privateKey } = await tron.createAccount();
@@ -92,5 +92,33 @@ test('a confirmed event persists once, reaches only subscribed devices, and rema
     if (keptSecret !== secret) assert.equal(await repo.revoke(wallet, keptSecret), true);
     else assert.equal(await repo.revoke(wallet, secret), true);
     assert.equal(await repo.feed(wallet, secret), null);
+  } finally { await pool.end(); }
+});
+
+test('revocation invalidates pending challenges for only that subscription and a fresh opt-in still works', { skip: !dbUrl }, async () => {
+  const { createRepository } = require('./repository');
+  const pool = new Pool({ connectionString: dbUrl });
+  try {
+    await migrate(pool);
+    const repo = createRepository(pool);
+    const tron = new TronWeb({ fullHost: 'http://127.0.0.1:1' });
+    const { address, privateKey } = await tron.createAccount();
+    const input = { wallet: address.base58, token: 'ExpoPushToken[fixture_primary]', secret: 'a'.repeat(64) };
+    const first = await repo.challenge(input);
+    const renewal = await repo.challenge({ ...input, locale: 'ru', outgoing: true });
+    const sibling = await repo.challenge({ ...input, token: 'ExpoPushToken[fixture_sibling]', secret: 'b'.repeat(64) });
+
+    // Revocation must fence a first opt-in even if no device row was committed.
+    assert.equal(await repo.revoke(input.wallet, input.secret), false);
+    const remaining = await pool.query('SELECT id FROM incoming_push_challenges WHERE id = ANY($1::uuid[])',
+      [[first.id, renewal.id, sibling.id]]);
+    assert.deepEqual(remaining.rows.map(row => row.id), [sibling.id]);
+
+    const next = await repo.challenge(input);
+    const proof = await tron.trx.signMessageV2(next.message, privateKey);
+    assert.equal(await repo.register({ ...input, proof, challengeId: next.id }), true);
+    assert.deepEqual(await repo.feed(input.wallet, input.secret), []);
+    assert.equal(await repo.revoke(input.wallet, input.secret), true);
+    assert.equal(await repo.feed(input.wallet, input.secret), null);
   } finally { await pool.end(); }
 });

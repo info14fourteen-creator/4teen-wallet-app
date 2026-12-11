@@ -45,22 +45,10 @@ function startSwapRelayWorker() {
       lastQueueRead = Date.now();
       for (let i = 0; i < ids.length; i += 4) {
         await Promise.allSettled(ids.slice(i, i + 4).map(id => db.withJob(id, async (job, journal, claim, row) => {
-          if (!job) {
-            const step = journal[row.stage];
-            if (!step) return { state: 'expired', stage: row.stage };
-            let timestamp;
-            const observed = await chain.receipt({ txID: step.hash,
-              raw_data: { contract: [{ type: row.stage === 'payment' ? 'TransferContract' : 'TriggerSmartContract' }] } },
-            step, time => { timestamp = time; });
-            if (observed === 'solid-success') return { state: row.stage === 'swap' ? 'confirmed' : 'expired', stage: row.stage, timestamp };
-            if (observed === 'solid-failed') return { state: 'failed', stage: row.stage, timestamp };
-            if (observed === 'absent') return { state: 'expired', stage: row.stage };
-            return { state: 'pending', stage: row.stage, included: row.stage === 'swap' && observed === 'included-success' };
-          }
           let timestamp;
-          const outcome = await advance(job, journal, { now: Date.now,
+          const outcome = await advance(job, journal, { now: Date.now, stage: row.stage,
             receipt: (tx, proof) => chain.receipt(tx, proof, time => {
-              if (tx.txID === job.steps.swap.txID) timestamp = time;
+              if (tx.txID === row.swap_hash) timestamp = time;
             }),
             readiness: (stage, tx) => chain.readiness(job, stage, tx),
             claimDispatch: claim, submit: (_stage, tx) => chain.submit(tx) });

@@ -2,6 +2,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { TronWeb } = require('tronweb');
 const { isOutgoingPurpose } = require('./outgoing');
 const digest = text => createHash('sha256').update(text).digest('hex');
+const subscriptionScope = (wallet, secretHash) => digest(`${wallet}:${secretHash}`);
 const hex = /^[a-f0-9]{64}$/;
 const tokenFormat = /^(?:Expo|Exponent)PushToken\[[A-Za-z0-9_-]{4,160}\]$/;
 const isWallet = address => typeof address === 'string' && /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(address) && TronWeb.isAddress(address);
@@ -19,13 +20,32 @@ function createRepository(pool, { now = Date.now } = {}) {
   const tron = new TronWeb({ fullHost: 'https://api.trongrid.io' });
   const query = (sql, args) => pool.query(sql, args);
   const authenticate = (wallet, secret) => isWallet(wallet) && typeof secret === 'string' && hex.test(secret);
+
+  async function withSubscriptionLock(scope, work) {
+    const client = await pool.connect();
+    try {
+      // Statements after the lock must see the previous holder's commit.
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED');
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended('4teen:incoming-push:' || $1::text, 0))", [scope]);
+      const result = await work(client);
+      await client.query('COMMIT');
+      return result;
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw error;
+    } finally { client.release(); }
+  }
+
   return {
     async challenge(input) {
-      const { wallet, binding, outgoing } = registration(input);
+      const { wallet, secretHash, binding, outgoing } = registration(input);
+      const scope = subscriptionScope(wallet, secretHash);
       const id = randomUUID(), expires = now() + 5 * 60_000;
       const message = [outgoing ? '4TEEN Wallet incoming and outgoing notifications' : '4TEEN Wallet incoming notifications', 'Register this device only. No transaction or payment.',
         wallet, id, binding, new Date(expires).toISOString()].join('\n');
-      await query('INSERT INTO incoming_push_challenges VALUES($1,$2,$3,to_timestamp($4 / 1000.0))', [id, message, binding, expires]);
+      await withSubscriptionLock(scope, client => client.query(
+        `INSERT INTO incoming_push_challenges(id,message,binding,expires_at,subscription_scope)
+         VALUES($1,$2,$3,to_timestamp($4 / 1000.0),$5)`, [id, message, binding, expires, scope]));
       return { id, message };
     },
     async register(input) {
@@ -33,16 +53,20 @@ function createRepository(pool, { now = Date.now } = {}) {
       const { challengeId, proof } = input;
       if (typeof challengeId !== 'string' || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/.test(challengeId) ||
           typeof proof !== 'string' || !/^(?:0x)?[a-f\d]{130}$/i.test(proof)) return false;
-      const check = await query('SELECT message FROM incoming_push_challenges WHERE id=$1 AND binding=$2 AND expires_at > now()', [challengeId, binding]);
+      const scope = subscriptionScope(wallet, secretHash);
+      const check = await query(`SELECT message FROM incoming_push_challenges
+        WHERE id=$1 AND binding=$2 AND subscription_scope=$3 AND expires_at>now()`, [challengeId, binding, scope]);
       if (!check.rowCount) return false;
       let address;
       try { address = await tron.trx.verifyMessageV2(check.rows[0].message, proof); } catch { return false; }
       if (address !== wallet) return false;
-      const client = await pool.connect();
-      try {
-        await client.query('BEGIN');
-        const used = await client.query('DELETE FROM incoming_push_challenges WHERE id=$1 AND binding=$2 AND expires_at>now() RETURNING id', [challengeId, binding]);
-        if (!used.rowCount) { await client.query('ROLLBACK'); return false; }
+      return withSubscriptionLock(scope, async client => {
+        // Verification may have started before revocation. Only a challenge
+        // still present under the lock can authorize a device write.
+        const used = await client.query(`DELETE FROM incoming_push_challenges
+          WHERE id=$1 AND binding=$2 AND subscription_scope=$3 AND expires_at>clock_timestamp() RETURNING id`,
+          [challengeId, binding, scope]);
+        if (!used.rowCount) return false;
         const ms = now();
         await client.query('INSERT INTO incoming_push_wallets(wallet,cursor) VALUES($1,$2) ON CONFLICT DO NOTHING', [wallet, { since: ms, through: ms, seen: {} }]);
         await client.query('SELECT wallet FROM incoming_push_wallets WHERE wallet=$1 FOR UPDATE', [wallet]);
@@ -55,10 +79,8 @@ function createRepository(pool, { now = Date.now } = {}) {
           outgoing_start_ms=CASE WHEN NOT excluded.outgoing THEN NULL
             WHEN NOT incoming_push_devices.outgoing OR incoming_push_devices.expires_at<=now() THEN excluded.outgoing_start_ms
             ELSE incoming_push_devices.outgoing_start_ms END`, [wallet, secretHash, token, locale, ms, outgoing]);
-        await client.query('COMMIT');
         return true;
-      } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; }
-      finally { client.release(); }
+      });
     },
     async touch(wallet, secret) {
       if (!authenticate(wallet, secret)) return false;
@@ -78,7 +100,15 @@ function createRepository(pool, { now = Date.now } = {}) {
     },
     async revoke(wallet, secret) {
       if (!authenticate(wallet, secret)) return false;
-      return (await query('DELETE FROM incoming_push_devices WHERE wallet=$1 AND secret_hash=$2', [wallet, digest(secret)])).rowCount > 0;
+      const secretHash = digest(secret);
+      const scope = subscriptionScope(wallet, secretHash);
+      return withSubscriptionLock(scope, async client => {
+        // A device row need not exist yet. Invalidate all earlier challenges
+        // for this subscription in the same transaction as the device delete.
+        await client.query('DELETE FROM incoming_push_challenges WHERE subscription_scope=$1', [scope]);
+        return (await client.query('DELETE FROM incoming_push_devices WHERE wallet=$1 AND secret_hash=$2',
+          [wallet, secretHash])).rowCount > 0;
+      });
     },
     async watchOutgoing(wallet, secret, hash, purpose) {
       if (!authenticate(wallet, secret) || typeof hash !== 'string' || !hex.test(hash) || !isOutgoingPurpose(purpose)) return false;
