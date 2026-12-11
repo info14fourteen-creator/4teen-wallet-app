@@ -94,3 +94,22 @@ test('preview selects the same auto route without reserving or opening an order'
   assert.equal(result.durationSeconds, 600);
   assert.equal(opens, 0);
 });
+
+test('falls back to fixed terms on an auto-route pool refusal and opens one fully covered order', async () => {
+  const opened = [];
+  const result = await createWalletRentalOrder(request, {
+    autoRoute: true,
+    fallbackOnPoolUnavailable: true,
+    quote: async (input) => {
+      if (input.walletAutoRoute) {
+        throw Object.assign(new Error('rental pool unavailable for requested amount and duration'), { status: 503 });
+      }
+      return input.durationSeconds === 600
+        ? quote(600, '1000000', { bandwidthAmount: 344 })
+        : quote(3600, '3200000');
+    },
+    createOrder: async (quoteId) => { opened.push(quoteId); return { orderId: 'ord_single' }; }
+  });
+  assert.deepEqual(opened, ['q_3600']);
+  assert.equal(result.quote.durationSeconds, 3600);
+});

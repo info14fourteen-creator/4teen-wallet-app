@@ -365,7 +365,8 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
       quote: createTronixEnergyQuote,
       createOrder: createTronixEnergyOrder,
       // Older releases still reconcile against the public quote format.
-      autoRoute: autoRoute && purpose !== 'swap'
+      autoRoute: autoRoute && purpose !== 'swap',
+      fallbackOnPoolUnavailable: purpose === 'liquidity_execute'
     }));
   }
 

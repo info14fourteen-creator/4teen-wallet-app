@@ -10,9 +10,18 @@ function isUsableQuote(quote, request, minimumDuration, now) {
     && Date.parse(quote.expiresAt) > now;
 }
 
-async function selectWalletRentalQuote(request, { quote, autoRoute = false }) {
+async function selectWalletRentalQuote(request, { quote, autoRoute = false, fallbackOnPoolUnavailable = false }) {
   if (autoRoute) {
-    const selected = await quote({ ...request, walletAutoRoute: true });
+    let selected;
+    try {
+      selected = await quote({ ...request, walletAutoRoute: true });
+    } catch (error) {
+      if (!fallbackOnPoolUnavailable || error.status !== 503 ||
+          error.message !== 'rental pool unavailable for requested amount and duration') {
+        throw error;
+      }
+      return selectWalletRentalQuote(request, { quote });
+    }
     if (!isUsableQuote(selected, request, WALLET_RENTAL_TERMS[0], Date.now())) {
       throw Object.assign(new Error('TronixRent has no current quote covering both resource requirements'), { status: 503 });
     }
