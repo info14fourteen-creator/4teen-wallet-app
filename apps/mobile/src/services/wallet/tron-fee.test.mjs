@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readSimulatedEnergy, signedTransactionBandwidth, bandwidthCost, callerEnergyForContract, readContractEnergySponsor } from './tron-fee.ts';
+import { readSimulatedEnergy, simulateContractEnergy, signedTransactionBandwidth, bandwidthCost, callerEnergyForContract, readContractEnergySponsor } from './tron-fee.ts';
 import { operationFeeBreakdown } from './operation-fee.ts';
 
 test('uses simulated total Energy once, including dynamic penalty', () => {
@@ -17,6 +17,21 @@ test('an accepted RPC request is not a successful simulation', () => {
     { energy_used: 1000, result: { result: true }, transaction: { ret: [{ contractRet: 'REVERT' }] } },
     { energy_used: 0, result: { result: true }, transaction: { ret: [{}] } },
   ]) assert.throws(() => readSimulatedEnergy(result), /simulation/i);
+});
+
+test('liquidity already executed is classified before any rental, even if the node marks the RPC accepted', async () => {
+  const revert = '08c379a0' + '20'.padStart(64, '0') + 'b'.padStart(64, '0') + '414c52454144595f52554e'.padEnd(64, '0');
+  const simulate = async response => simulateContractEnergy({
+    tronWeb: { transactionBuilder: { triggerConstantContract: async () => response } },
+    contractAddress: 'bootstrapper', functionSelector: 'bootstrapAndExecute()', parameters: [],
+    ownerAddress: 'wallet', callValue: 0,
+  });
+  const accepted = { result: { result: true }, transaction: { ret: [{ ret: 'SUCCESS' }] }, energy_used: 1312 };
+  await assert.rejects(simulate({ ...accepted, result: { result: true, message: 'REVERT opcode executed' },
+    constant_result: [revert] }), { name: 'LiquidityAlreadyRunError' });
+  await assert.rejects(simulate({ ...accepted, result: { result: true, message: 'REVERT opcode executed' },
+    constant_result: ['invalid'] }), /simulation failed/i);
+  assert.equal(await simulate(accepted), 1312);
 });
 
 test('sponsored Energy is rounded on the sponsor side and capped per execution', () => {

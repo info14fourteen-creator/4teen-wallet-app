@@ -112,6 +112,7 @@ function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname 
     '../services/energy-resale': { getPendingEnergyRentalQuote: async (purpose, wallet) =>
       rental && purpose === quote.purpose && wallet === quote.wallet ? quote : null,
     readRecordedRental: async () => journals.get(rentalJournal) ?? null, RentalDeliveryFailedError,
+    reconcileFinalContractHistory: async () => false, // another purpose can hold the execution lock
     recoverRecordedRentalOnReturn: async () => {
       if (typeof rentalStatus === 'function') return rentalStatus();
       if (rentalStatus) throw new RentalDeliveryFailedError(quote.orderId, rentalStatus);

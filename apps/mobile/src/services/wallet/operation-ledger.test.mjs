@@ -407,8 +407,77 @@ test('history exposes each unfinished Buy, Ambassador registration, withdrawal a
   ]));
 });
 
-test('history stops asking for attention when the exact final hash is confirmed for any operation', async () => {
-  const purposes = ['send_transfer', 'swap', 'direct_buy', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute'];
+test('history keeps an interrupted BUY visible after restart, before a rental or contract hash exists', async () => {
+  const h = harness();
+  const approval = { ...h.ledger.approval, purpose: 'direct_buy', quote: { orderId: 'reserved-order' } };
+  await h.api.writeOperationLedger({ ...h.ledger, approval, identity: JSON.stringify(['buy', 'contract', 19000000]) });
+  const [buy] = (await h.api.readPendingWalletOperations('wallet')).contracts;
+  assert.equal(buy?.purpose, 'direct_buy');
+  assert.equal(buy?.operationId, 'old-id');
+  assert.equal(buy?.orderId, 'reserved-order');
+  assert.equal(buy?.buyAmountSun, 19000000);
+  assert.equal(buy?.txId, undefined);
+});
+
+test('history exposes a legacy BUY with a rental but without an execution ledger', async () => {
+  const h = harness();
+  h.values.set('pending-rental:v1:wallet:direct_buy', JSON.stringify({
+    wallet: 'wallet', purpose: 'direct_buy', mode: 'tronix', orderId: 'legacy-buy-order',
+  }));
+  const [buy] = (await h.api.readPendingWalletOperations('wallet')).contracts;
+  assert.equal(buy?.purpose, 'direct_buy');
+  assert.equal(buy?.orderId, 'legacy-buy-order');
+  assert.equal(buy?.txId, undefined);
+  assert.equal((await h.api.readPendingWalletOperations('other-wallet')).contracts.length, 0);
+});
+
+test('closing an unsigned BUY is scoped to its original operation and invalidates its stale approval', async () => {
+  const h = harness();
+  const approval = { ...h.ledger.approval, purpose: 'direct_buy', quote: { orderId: 'never-paid' } };
+  await h.api.writeOperationLedger({ ...h.ledger, approval });
+  const prepare = async () => assert.fail('an unused quote without a journal needs no broker request');
+  assert.equal(await h.api.archiveUnsentBuy('wallet', { operationId: 'different', orderId: 'never-paid' }, prepare), 'changed');
+  assert.equal(await h.api.archiveUnsentBuy('wallet', { operationId: 'old-id', orderId: 'never-paid' }, prepare), 'canceled');
+  assert.equal(await h.api.isSupersededOperation(approval), true);
+  assert.equal((await h.api.readPendingWalletOperations('wallet')).contracts.length, 0);
+});
+
+test('closing a legacy BUY cannot erase a signed transaction or skip a rental check', async () => {
+  const h = harness();
+  const rental = 'pending-rental:v1:wallet:direct_buy';
+  const txKey = 'recorded-transfer:v1:operation:wallet:direct_buy:execute';
+  h.values.set(rental, JSON.stringify({ wallet: 'wallet', purpose: 'direct_buy', mode: 'tronix', orderId: 'legacy' }));
+  h.values.set(txKey, JSON.stringify({ txId: 'b'.repeat(64) }));
+  assert.equal(await h.api.archiveUnsentBuy('wallet', { orderId: 'legacy' }, async () => assert.fail()), 'submitted');
+  h.values.delete(txKey);
+  assert.equal(await h.api.archiveUnsentBuy('wallet', { orderId: 'legacy' }, async () => {
+    throw new Error('Network status unknown');
+  }), 'pending');
+  assert.ok(h.values.has(rental));
+  assert.equal(await h.api.archiveUnsentBuy('wallet', { orderId: 'legacy' }, async quote => {
+    assert.equal(quote.orderId, 'legacy');
+    return () => h.storage.removeItem(rental);
+  }), 'canceled');
+  assert.equal((await h.api.readPendingWalletOperations('wallet')).contracts.length, 0);
+});
+
+test('a BUY that cannot archive its final receipt remains actionable even after a success notice', async () => {
+  const h = harness();
+  const txId = 'd'.repeat(64);
+  await h.api.writeOperationLedger({ ...h.ledger, approval: { ...h.ledger.approval, purpose: 'direct_buy' },
+    identity: JSON.stringify(['buy', 'contract', 19000000]), stages: { execute: { txId, feeSun: 7 } } });
+  h.values.set(`seen-final-receipt:v1:wallet:${txId}`, 'confirmed');
+  const [buy] = (await h.api.readPendingWalletOperations('wallet')).contracts;
+  assert.equal(buy?.txId, txId);
+  assert.equal(await h.api.reconcileFinalOperationLedger('wallet', 'direct_buy', txId, {
+    id: txId, blockNumber: 101, fee: 7, receipt: { result: 'SUCCESS' },
+  }, async () => {}), true);
+  assert.equal((await h.api.readPendingWalletOperations('wallet')).contracts.length, 0);
+  assert.equal(await h.api.readOperationLedger('wallet', 'direct_buy'), null);
+});
+
+test('history stops asking for attention when the exact final hash is confirmed for other operations', async () => {
+  const purposes = ['send_transfer', 'swap', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute'];
   for (const purpose of purposes) {
     const h = harness();
     const outgoing = 'b'.repeat(64);

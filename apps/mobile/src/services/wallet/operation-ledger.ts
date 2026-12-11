@@ -77,6 +77,44 @@ export function writeOperationLedger(value: OperationLedger) {
 
 const extraHistoryPurposes = ['direct_buy', 'ambassador_registration', 'ambassador_withdraw', 'liquidity_execute'] as const;
 
+async function readBuyRental(wallet: string): Promise<RentalCloseQuote | null> {
+  const raw = await storage.getItem(`pending-rental:v1:${wallet}:direct_buy`);
+  if (raw === null) return null;
+  const quote = JSON.parse(raw) as RentalCloseQuote;
+  if (quote.wallet !== wallet || quote.purpose !== 'direct_buy' || quote.mode !== 'tronix' || !quote.orderId) {
+    throw new Error('Stored rental requires reconciliation');
+  }
+  return quote;
+}
+
+function readBuyIntent(identity: string | undefined): { buyContract: string; buyAmountSun: number } | undefined {
+  if (!identity) return undefined;
+  try {
+    const value = JSON.parse(identity);
+    if (Array.isArray(value) && value.length === 3 && value[0] === 'buy' &&
+        typeof value[1] === 'string' && value[1] && Number.isSafeInteger(value[2]) && value[2] > 0) {
+      return { buyContract: value[1], buyAmountSun: value[2] };
+    }
+  } catch { /* a legacy intent can still be closed by its operation or order ID */ }
+}
+
+export async function readPendingBuy(wallet: string) {
+  const purpose = 'direct_buy' as const;
+  const [ledger, record, rental] = await Promise.all([
+    readOperationLedger(wallet, purpose),
+    getRecordedTransfer(`operation:${wallet}:${purpose}:execute`),
+    readBuyRental(wallet),
+  ]);
+  const txId = ledger?.stages.execute?.txId ?? record?.txId;
+  // A success marker alone doesn't release an active BUY ledger. Keep the
+  // recovery action until that ledger is archived, not just its notice emitted.
+  if (!ledger && await isConfirmedForHistory(wallet, txId)) return null;
+  if (!ledger && !record && !rental) return null;
+  return { purpose, operationId: ledger?.approval.operationId,
+    orderId: ledger?.approval.quote?.orderId ?? rental?.orderId, txId,
+    ...readBuyIntent(ledger?.identity) };
+}
+
 async function isConfirmedForHistory(wallet: string, txId: string | undefined, ledger?: OperationLedger | null) {
   if (!txId || !/^[a-f0-9]{64}$/i.test(txId)) return false;
   // The monitor writes this only after matching a solid receipt to the final
@@ -131,13 +169,14 @@ export async function readPendingWalletOperations(wallet: string) {
     ? { ...unsent, orderId: rentOrder } : null;
   const contracts = (await Promise.all(extraHistoryPurposes.map(async purpose => {
     try {
+      if (purpose === 'direct_buy') return await readPendingBuy(wallet);
       const [pending, record] = await Promise.all([readOperationLedger(wallet, purpose),
         getRecordedTransfer(`operation:${wallet}:${purpose}:execute`)]);
       const txId = pending?.stages.execute?.txId ?? record?.txId;
       if (await isConfirmedForHistory(wallet, txId, pending)) return null;
       const orderId = pending?.approval.quote?.orderId;
       return txId || (pending && pending.rentalReservedSun > 0 && orderId)
-        ? { purpose, operationId: pending?.approval.operationId, orderId, txId } : null;
+        ? { purpose, operationId: pending?.approval.operationId, orderId, txId, buyAmountSun: undefined } : null;
     } catch { return null; }
   }))).filter(item => item !== null);
   return {
@@ -382,6 +421,42 @@ export async function archiveApprovalOnlySwap(wallet: string, operationId: strin
 
 type RentalCloseQuote = NonNullable<OperationFeeApproval['quote']>;
 type PrepareRentalClose = (quote: RentalCloseQuote) => Promise<() => Promise<void>>;
+
+export function archiveUnsentBuy(wallet: string, expected: { operationId?: string; orderId?: string }, prepareClose: PrepareRentalClose) {
+  const purpose = 'direct_buy';
+  const stage = `operation:${wallet}:${purpose}:execute`;
+  return serialize(wallet, purpose, async (): Promise<'canceled' | 'submitted' | 'pending' | 'changed'> => {
+    if (isExecutingContract(wallet) || isRecordedTransferActive(stage)) return 'pending';
+    setExecutingContract(wallet, true, purpose);
+    try {
+      const [ledger, record, rental] = await Promise.all([
+        readOperationLedger(wallet, purpose), getRecordedTransfer(stage), readBuyRental(wallet),
+      ]);
+      const quote = ledger?.approval.quote ?? rental;
+      if (!ledger && !record && !rental || (!expected.operationId && !expected.orderId) ||
+          expected.operationId !== ledger?.approval.operationId || expected.orderId !== quote?.orderId) return 'changed';
+      if (record || ledger?.stages.execute || (ledger && await readCompletedOperation(ledger.approval))) return 'submitted';
+      if (ledger && Object.keys(ledger.stages).length) return 'pending';
+      if (rental && ledger?.approval.quote?.orderId && ledger.approval.quote.orderId !== rental.orderId) return 'pending';
+      if (ledger?.rentalReservedSun && !quote?.orderId) return 'pending';
+      // A reservation precedes payment. Only skip the broker if neither a
+      // local rental slot nor an old signed payment exists for this exact order.
+      const payment = quote?.orderId ? await getRecordedTransfer(`rental:${wallet}:${quote.orderId}`) : null;
+      if (quote?.orderId && isRecordedTransferActive(`rental:${wallet}:${quote.orderId}`)) return 'pending';
+      const detach = quote && (rental || payment) ? await prepareClose(quote) : undefined;
+      if (await getRecordedTransfer(stage)) return 'submitted';
+      if (isRecordedTransferActive(stage)) return 'pending';
+      if (ledger && expected.operationId) {
+        await storage.setItem(`operation-closed:v1:${wallet}:${purpose}:${expected.operationId}`, JSON.stringify(ledger));
+        await storage.setItem(supersededKey(ledger.approval), ledger.intentId ?? expected.operationId);
+      }
+      await detach?.();
+      if (ledger) await storage.removeItem(key(wallet, purpose));
+      return 'canceled';
+    } catch { return 'pending'; }
+    finally { setExecutingContract(wallet, false); }
+  });
+}
 
 export function archiveUnsentTransfer(wallet: string, orderId: string, prepareClose: PrepareRentalClose) {
   return archiveUnsentRentalAfterCheck(wallet, 'send_transfer', orderId, prepareClose);

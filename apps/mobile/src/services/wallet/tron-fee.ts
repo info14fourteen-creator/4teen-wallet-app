@@ -1,14 +1,25 @@
 import type { TronWeb } from 'tronweb';
 
 type Simulation = {
-  result?: { result?: boolean };
+  result?: { result?: boolean; message?: string };
   energy_used?: number;
+  constant_result?: string[];
   transaction?: unknown;
 };
 
+export class LiquidityAlreadyRunError extends Error {
+  constructor() {
+    super('Liquidity has already been triggered today (UTC).');
+    this.name = 'LiquidityAlreadyRunError';
+  }
+}
+
+const revertAlreadyRun = '08c379a0' + '20'.padStart(64, '0') + 'b'.padStart(64, '0') +
+  '414c52454144595f52554e'.padEnd(64, '0');
+
 export function simulationSucceeded(response: Simulation) {
   const ret = (response.transaction as { ret?: { ret?: string; contractRet?: string }[] } | undefined)?.ret;
-  return response.result?.result === true && Array.isArray(ret) && ret.length > 0 &&
+  return response.result?.result === true && !response.result.message && Array.isArray(ret) && ret.length > 0 &&
     ret.every(r => r && (!r.ret || r.ret === 'SUCCESS') && (!r.contractRet || r.contractRet === 'SUCCESS'));
 }
 
@@ -54,11 +65,18 @@ export async function simulateContractEnergy(input: {
   ownerAddress: string; callValue: number;
 }) {
   try {
-    return readSimulatedEnergy(await input.tronWeb.transactionBuilder.triggerConstantContract(
+    const simulated: Simulation = await input.tronWeb.transactionBuilder.triggerConstantContract(
       input.contractAddress, input.functionSelector, { callValue: input.callValue },
       input.parameters as never[], input.ownerAddress,
-    ));
-  } catch {
+    );
+    if (input.functionSelector === 'bootstrapAndExecute()' &&
+        Array.isArray(simulated.constant_result) &&
+        simulated.constant_result.some(result => typeof result === 'string' && result.toLowerCase().replace(/^0x/, '') === revertAlreadyRun)) {
+      throw new LiquidityAlreadyRunError();
+    }
+    return readSimulatedEnergy(simulated);
+  } catch (error) {
+    if (error instanceof LiquidityAlreadyRunError) throw error;
     throw new Error('Unable to verify transaction Energy: TRON simulation failed.');
   }
 }

@@ -6,7 +6,7 @@ import { useI18n } from '../i18n';
 import { buildTrongridHeaders, TRONGRID_BASE_URL } from '../config/tron';
 import { isLocalDeletionInProgress } from '../privacy/deletion-barrier';
 import storage from '../privacy/async-storage';
-import { getPendingEnergyRentalQuote, readRecordedRental, recoverRecordedRentalOnReturn, RentalDeliveryFailedError,
+import { getPendingEnergyRentalQuote, readRecordedRental, reconcileFinalContractHistory, recoverRecordedRentalOnReturn, RentalDeliveryFailedError,
   type EnergyResalePurpose } from '../services/energy-resale';
 import { clearWalletRuntimeCaches } from '../services/tron/api';
 import { listWallets } from '../services/wallet/storage';
@@ -135,6 +135,12 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
         if (!eligible()) {
           if (!isLocalDeletionInProgress()) await storage.removeItem(seen);
           return;
+        }
+        if (target.purpose === 'direct_buy' && !target.stage) {
+          // A background BUY can finish after its screen closes: archive the
+          // exact solid receipt here as well as recording its notification.
+          await reconcileFinalContractHistory(wallet, target.purpose, target.txId, receipt, outcome).catch(() => false);
+          if (!allowed()) return;
         }
         refresh(wallet);
         pendingDebits.settleReceipt(wallet, target.purpose, target.txId, outcome);

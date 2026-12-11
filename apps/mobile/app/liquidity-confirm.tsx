@@ -147,7 +147,7 @@ export default function LiquidityConfirmScreen() {
       console.warn(error);
       setReview(null);
       setErrorText(
-        error instanceof Error ? error.message : t('Failed to build liquidity confirmation.')
+        error instanceof Error ? t(error.message) : t('Failed to build liquidity confirmation.')
       );
     } finally {
       setLoading(false);

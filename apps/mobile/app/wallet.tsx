@@ -570,7 +570,7 @@ function getAvailableResourcePercent(limit?: number, used?: number) {
 export default function HomeScreen() {
   const { t } = useI18n();
   const router = useRouter();
-  const params = useLocalSearchParams<{ walletId?: string | string[]; walletNonce?: string | string[] }>();
+  const params = useLocalSearchParams<{ walletId?: string | string[]; walletNonce?: string | string[]; pendingBuy?: string }>();
   const notice = useNotice();
   const { walletDataRefreshKey, walletChainRevisions, consumePendingWalletSelectionId } = useWalletSession();
   const navInsets = useNavigationInsets({ topExtra: 14 });
@@ -650,6 +650,9 @@ export default function HomeScreen() {
   const [currentPagerIndex, setCurrentPagerIndex] = useState(0);
   const [assetSortMode, setAssetSortMode] = useState<'name' | 'value'>('name');
   const [contentMode, setContentMode] = useState<ContentMode>('assets');
+  useFocusEffect(useCallback(() => {
+    if (params.pendingBuy && params.pendingBuy === activeWallet?.id) setContentMode('history');
+  }, [activeWallet?.id, params.pendingBuy]));
   const [homeVisibleTokenIds, setHomeVisibleTokenIds] = useState<string[]>([
     ...DEFAULT_HOME_VISIBLE_TOKEN_IDS,
   ]);
@@ -2108,7 +2111,7 @@ export default function HomeScreen() {
   const pending = activeWallet && pendingOps?.address === activeWallet.address ? pendingOps.data : null;
   const cancelPendingHistory = (
     cancel: () => Promise<'canceled' | 'submitted' | 'pending' | 'changed'>,
-    context: { purpose: EnergyResalePurpose; orderId?: string; approvalTxId?: string },
+    context: { purpose: EnergyResalePurpose; orderId?: string; operationId?: string; approvalTxId?: string },
   ) => {
     if (!activeWallet || cancelingHistoryRef.current) return;
     const { address, id } = activeWallet;
@@ -2135,7 +2138,8 @@ export default function HomeScreen() {
                 return { address, data: { ...data, paidSend: null } };
               }
               return { address, data: { ...data, contracts: data.contracts.filter(item =>
-                item.purpose !== context.purpose || item.orderId !== context.orderId) } };
+                item.purpose !== context.purpose || item.orderId !== context.orderId ||
+                (context.operationId !== undefined && item.operationId !== context.operationId)) } };
             });
             if (context.orderId) {
               pendingDebits.settleRental(address, context.purpose, context.orderId);
@@ -2180,6 +2184,10 @@ export default function HomeScreen() {
           return;
         }
         rejectSentCancel();
+        return;
+      }
+      if (item.purpose === 'direct_buy' && !item.orderId) {
+        notice.showNeutralNotice(t('The operation was not sent.'));
         return;
       }
       const quote = await getPendingEnergyRentalQuote(item.purpose, wallet.address);
@@ -2972,15 +2980,16 @@ export default function HomeScreen() {
                 })() : null}
                 {activeWallet && pending?.contracts.map(item => (
                   <PendingHistoryRow key={item.purpose} title={t(operationLabels[item.purpose])}
+                    details={item.buyAmountSun ? `${rawToDecimalString(String(item.buyAmountSun), 6)} TRX` : undefined}
                     reference={item.txId ? `${t('Transaction ID')}: ${formatShortHash(item.txId)}`
                       : item.orderId ? `${t('Resource rental')}: ${formatShortHash(item.orderId)}` : undefined}
                     action={t('Check status').toUpperCase()} onPress={() => void checkHistoryContract(item, activeWallet)}
                     cancel={cancelLabel} busy={cancelingHistory} status={item.txId ? sentStatus : undefined}
                     onCancel={item.txId ? rejectSentCancel : () => cancelPendingHistory(
-                      () => item.orderId && item.operationId
+                      () => item.purpose === 'direct_buy' || (item.orderId && item.operationId)
                         ? closeContractRentalFromHistory(activeWallet.address, item.purpose, item.orderId, item.operationId)
                         : Promise.resolve('changed'),
-                      { purpose: item.purpose, orderId: item.orderId },
+                      { purpose: item.purpose, orderId: item.orderId, operationId: item.operationId },
                     )}
                   />
                 ))}

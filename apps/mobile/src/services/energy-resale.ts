@@ -248,17 +248,13 @@ export async function closeSettledSendTransfer(wallet: string, orderId: string) 
   return archiveUnsentTransfer(wallet, orderId, quote => prepareSettledTransferRentalDetach(wallet, orderId, quote));
 }
 
-export async function closeContractRentalFromHistory(wallet: string, purpose: EnergyResalePurpose, orderId: string,
+export async function closeContractRentalFromHistory(wallet: string, purpose: EnergyResalePurpose, orderId?: string,
   operationId?: string) {
   const { isApprovedOperationActive } = await import('./wallet/approved-operation');
-  const { archiveUnsentRentalAfterCheck, readOperationLedger } = await import('./wallet/operation-ledger');
+  const { archiveUnsentBuy, archiveUnsentRentalAfterCheck, readOperationLedger } = await import('./wallet/operation-ledger');
   if (isApprovedOperationActive(wallet, purpose)) return 'pending';
-  const stageKey = `operation:${wallet}:${purpose}:execute`;
-  const ledger = await readOperationLedger(wallet, purpose);
-  if (!ledger || (operationId !== undefined && ledger.approval.operationId !== operationId) ||
-      ledger.approval.quote?.orderId !== orderId) return 'changed';
-  if (ledger.stages.execute || await getRecordedTransfer(stageKey)) return 'submitted';
-  const closed = await archiveUnsentRentalAfterCheck(wallet, purpose, orderId, async quote => {
+  const prepareClose = async (quote: EnergyResaleQuote) => {
+    if (!orderId) throw new Error('Stored rental requires reconciliation');
     try {
       return await prepareSettledTransferRentalDetach(wallet, orderId, quote, 'settled', purpose);
     } catch (error) {
@@ -271,7 +267,15 @@ export async function closeContractRentalFromHistory(wallet: string, purpose: En
       // Check it again before releasing the local execution slot.
       return prepareSettledTransferRentalDetach(wallet, orderId, quote, 'explicit-paused-close', purpose);
     }
-  }, ledger.approval.operationId);
+  };
+  if (purpose === 'direct_buy') return archiveUnsentBuy(wallet, { operationId, orderId }, prepareClose);
+  if (!orderId) return 'changed';
+  const stageKey = `operation:${wallet}:${purpose}:execute`;
+  const ledger = await readOperationLedger(wallet, purpose);
+  if (!ledger || (operationId !== undefined && ledger.approval.operationId !== operationId) ||
+      ledger.approval.quote?.orderId !== orderId) return 'changed';
+  if (ledger.stages.execute || await getRecordedTransfer(stageKey)) return 'submitted';
+  const closed = await archiveUnsentRentalAfterCheck(wallet, purpose, orderId, prepareClose, ledger.approval.operationId);
   return closed ? 'canceled' : await getRecordedTransfer(stageKey) ? 'submitted' : 'pending';
 }
 

@@ -26,6 +26,7 @@ import { usePendingDebitLabel } from '../src/ui/wallet-operation-status';
 import { RentalDeliveryFailedError, RentalDeliveryPendingError } from '../src/services/energy-resale';
 import { operationHashFromJournal, pendingDebits, type PendingDebit } from '../src/services/wallet/pending-debit';
 import { getRecordedTransfer } from '../src/services/wallet/recorded-transfer';
+import { readPendingBuy } from '../src/services/wallet/operation-ledger';
 import { rawToDecimalString } from '../src/services/wallet/send';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
@@ -78,6 +79,12 @@ function formatTokenAmount(value: number, maximumFractionDigits = 6) {
     minimumFractionDigits: 2,
     maximumFractionDigits,
   });
+}
+
+async function hasDifferentPendingBuy(review: DirectBuyReview) {
+  const pending = await readPendingBuy(review.wallet.address);
+  return Boolean(pending && (pending.txId || pending.buyContract !== review.contractAddress ||
+    pending.buyAmountSun !== Math.round(review.amountTrxValue * 1_000_000)));
 }
 
 function formatCompactHeroAmount(value: number) {
@@ -149,6 +156,7 @@ function AndroidBuyConfirmScreen() {
   const [awaitingReceipt, setAwaitingReceipt] = useState(false);
   const buyInFlight = useRef(false);
   const [errorText, setErrorText] = useState('');
+  const [previousBuyWalletId, setPreviousBuyWalletId] = useState<string | null>(null);
   const [passcodeOpen, setPasscodeOpen] = useState(false);
   const [passcodeEntryOpen, setPasscodeEntryOpen] = useState(false);
   const [passcodeDigits, setPasscodeDigits] = useState('');
@@ -203,6 +211,7 @@ function AndroidBuyConfirmScreen() {
     try {
       setLoading(true);
       setErrorText('');
+      setPreviousBuyWalletId(null);
       const routeAmountTrx = resolveParam(params.amountTrx).trim();
       const routeContractAddress = resolveParam(params.contractAddress).trim();
       const storedDraft = await getDirectBuyDraft();
@@ -235,6 +244,7 @@ function AndroidBuyConfirmScreen() {
         trxAmount: draft.amountTrx,
         contractAddress: draft.contractAddress,
       });
+      if (await hasDifferentPendingBuy(nextReview).catch(() => true)) setPreviousBuyWalletId(nextReview.wallet.id);
       setReview(nextReview);
     } catch (error) {
       if (error instanceof ConfirmationPendingError) {
@@ -463,6 +473,11 @@ function AndroidBuyConfirmScreen() {
       }
       const message = error instanceof Error ? error.message : t('Direct buy failed.');
       setErrorText(message);
+      if (message === 'Previous operation requires reconciliation.' || message === 'Previous rental requires reconciliation.') {
+        setPreviousBuyWalletId(review.wallet.id);
+        debit?.notSubmitted();
+        return;
+      }
       if (error instanceof TransactionFailedError) {
         debit?.complete();
         notice.showOperationResult(error.txId, 'error', t('{{operation}} failed on TRON.', { operation: t('Operation: Buy') }),
@@ -566,8 +581,18 @@ function AndroidBuyConfirmScreen() {
   const handleApprove = useCallback(async () => {
     if (review && warnIfActive(review.wallet.address, 'direct_buy')) return;
     if (!operationFee.plan || awaitingReceipt || buyInFlight.current) return;
-    operationFee.approved.current = operationFee.plan;
     if (!review || submitting) return;
+    try {
+      // A different intent may never reuse a previous Buy approval or rental.
+      if (await hasDifferentPendingBuy(review)) {
+        setPreviousBuyWalletId(review.wallet.id);
+        return;
+      }
+    } catch {
+      setPreviousBuyWalletId(review.wallet.id);
+      return;
+    }
+    operationFee.approved.current = operationFee.plan;
     if (missingTrxSun > 0) {
       const message = t(
         'Top up at least {{amount}} TRX to cover buy value and network burn.',
@@ -758,8 +783,12 @@ function AndroidBuyConfirmScreen() {
                     styles.heroPrimaryButton,
                     submitting ? styles.primaryButtonDisabled : null,
                   ]}
-                  disabled={submitting || !operationFee.plan}
-                  onPress={() => void handleApprove()}
+                  disabled={submitting || (!operationFee.plan && !previousBuyWalletId)}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    if (previousBuyWalletId) router.push({ pathname: '/wallet', params: { pendingBuy: previousBuyWalletId } });
+                    else void handleApprove();
+                  }}
                 >
                   {submitting ? (
                     <ActivityIndicator color={colors.white} />
@@ -770,7 +799,7 @@ function AndroidBuyConfirmScreen() {
                       adjustsFontSizeToFit
                       minimumFontScale={0.78}
                     >
-                      {hasTrxForBurn ? t('BUY 4TEEN') : t('TOP UP TRX')}
+                      {previousBuyWalletId ? t('Check status').toUpperCase() : hasTrxForBurn ? t('BUY 4TEEN') : t('TOP UP TRX')}
                     </Text>
                   )}
                 </TouchableOpacity>

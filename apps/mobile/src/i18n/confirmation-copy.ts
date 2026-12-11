@@ -95,6 +95,29 @@ for (const [language, labels] of Object.entries(cancellationCopy)) {
   Object.assign(CONFIRMATION_COPY[language], Object.fromEntries(cancellationKeys.map((key, i) => [key, labels[i]])));
 }
 
+const recoveryKeys = ['The operation was not sent.', 'Liquidity has already been triggered today (UTC).'] as const;
+const recoveryCopy: Record<AppLanguageCode, readonly [string, string]> = {
+  en: recoveryKeys,
+  ru: ['Операция не была отправлена.', 'Ликвидность уже запущена сегодня (по UTC).'],
+  uz: ['Amal yuborilmadi.', 'Likvidlik bugun (UTC bo‘yicha) allaqachon ishga tushirilgan.'],
+  tr: ['İşlem gönderilmedi.', 'Likidite bugün (UTC) zaten tetiklendi.'],
+  de: ['Der Vorgang wurde nicht gesendet.', 'Die Liquidität wurde heute (UTC) bereits ausgelöst.'],
+  fr: ['L’opération n’a pas été envoyée.', 'La liquidité a déjà été déclenchée aujourd’hui (UTC).'],
+  es: ['La operación no se envió.', 'La liquidez ya se activó hoy (UTC).'],
+  it: ['L’operazione non è stata inviata.', 'La liquidità è già stata attivata oggi (UTC).'],
+  pt: ['A operação não foi enviada.', 'A liquidez já foi acionada hoje (UTC).'],
+  nl: ['De bewerking is niet verzonden.', 'De liquiditeit is vandaag (UTC) al geactiveerd.'],
+  pl: ['Operacja nie została wysłana.', 'Płynność została już dziś uruchomiona (UTC).'],
+  ar: ['لم تُرسل العملية.', 'تم تفعيل السيولة اليوم بالفعل (بتوقيت UTC).'],
+  hi: ['कार्रवाई नहीं भेजी गई।', 'लिक्विडिटी आज (UTC) पहले ही सक्रिय की जा चुकी है।'],
+  ja: ['操作は送信されませんでした。', '本日（UTC）の流動性処理はすでに実行されています。'],
+  'zh-CN': ['操作未发送。', '今天（UTC）已触发流动性操作。'],
+  ko: ['작업이 전송되지 않았습니다.', '오늘(UTC)은 이미 유동성 처리가 실행되었습니다.'],
+};
+for (const [language, labels] of Object.entries(recoveryCopy)) {
+  Object.assign(CONFIRMATION_COPY[language], Object.fromEntries(recoveryKeys.map((key, i) => [key, labels[i]])));
+}
+
 const swapCancellationKeys = [
   'Swap cancelled. The original rental remains for reconciliation.',
   'Swap cancelled.',
