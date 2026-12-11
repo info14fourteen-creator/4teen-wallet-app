@@ -329,7 +329,7 @@ async function previewWalletRental({ wallet, requiredEnergy, requiredBandwidth }
     throw Object.assign(new Error('Valid wallet and resource requirements are required'), { status: 400 });
   }
   const quote = await selectWalletRentalQuote({
-    receiverAddress: wallet, ...normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth)
+    receiverAddress: wallet, walletSwap: true, ...normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth)
   }, { quote: createTronixEnergyQuote, autoRoute: true });
   const now = Date.now();
   for (const [id, preview] of managedSwapPreviews) if (Date.parse(preview.expiresAt) <= now) managedSwapPreviews.delete(id);
@@ -360,7 +360,8 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
   } else {
     ({ quote, order } = await createWalletRentalOrder({
       receiverAddress: wallet,
-      ...quoteRequirements
+      ...quoteRequirements,
+      walletSwap: purpose === 'swap'
     }, {
       quote: createTronixEnergyQuote,
       createOrder: createTronixEnergyOrder,
