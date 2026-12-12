@@ -1,3 +1,7 @@
+import { formatOperationSun } from '../src/services/wallet/operation-fee';
+import { OperationFeeDetails } from '../src/ui/operation-fee-details';
+import { useOperationFee } from '../src/services/wallet/use-operation-fee';
+import { contractRentalDeficit } from '../src/services/wallet/transfer-fee';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -15,10 +19,13 @@ import { Image } from 'expo-image';
 
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
+import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
+import { useOperationNotice } from '../src/ui/use-operation-notice';
+import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
+import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
-import EnergyResaleCard from '../src/ui/energy-resale-card';
-import ConfirmNetworkLoadCard from '../src/ui/confirm-network-load-card';
 import { useI18n } from '../src/i18n';
 import { useNavigationInsets } from '../src/ui/navigation';
 import { useBottomInset } from '../src/ui/use-bottom-inset';
@@ -26,21 +33,19 @@ import useChromeLoading from '../src/ui/use-chrome-loading';
 import { goBackOrReplace } from '../src/ui/safe-back';
 import { colors, layout, radius } from '../src/theme/tokens';
 import { useNotice } from '../src/notice/notice-provider';
-import { clearWalletRuntimeCaches, FOURTEEN_LOGO } from '../src/services/tron/api';
+import { FOURTEEN_LOGO } from '../src/services/tron/api';
 import {
   executeLiquidityController,
   estimateLiquidityControllerExecution,
-  shortLiquidityTx,
   type LiquidityExecutionReview,
 } from '../src/services/liquidity-controller';
 import {
   getEnergyResaleQuote,
-  rentEnergyForPurpose,
+  completeEnergyRental,
   type EnergyResaleQuote,
 } from '../src/services/energy-resale';
 import {
   formatTrxFromSunAmount,
-  getAvailableResource,
 } from '../src/services/wallet/resources';
 import {
   getBiometricsEnabled,
@@ -57,6 +62,7 @@ function shortAddress(address: string) {
 export default function LiquidityConfirmScreen() {
   const router = useRouter();
   const notice = useNotice();
+  const confirmedNotice = useOperationNotice();
   const { t } = useI18n();
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const contentBottomInset = useBottomInset();
@@ -76,31 +82,35 @@ export default function LiquidityConfirmScreen() {
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
-  const [energyRenting, setEnergyRenting] = useState(false);
+  const operationFee = useOperationFee({ wallet: review?.wallet.address, purpose: 'liquidity_execute',
+    burnSun: review?.resources.estimatedBurnSun, resources: review?.resources, quote: energyQuote, loading: energyQuoteLoading });
+  const feeText = operationFee.plan
+    ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
+    : t('Calculating...');
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
-  const [pendingApprovalMode, setPendingApprovalMode] = useState<'execute' | 'rent'>('execute');
   const preserveNoticeOnExitRef = useRef(false);
+  const { runApproved, continueApproved, warnIfActive } = useApprovedOperationReview('/liquidity-controller', preserveNoticeOnExitRef);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const burnWarningShownRef = useRef(false);
 
   useChromeLoading(loading || refreshing);
 
-  const energyAvailable = review ? getAvailableResource(review.resources.available, 'energy') : 0;
-  const bandwidthAvailable = review
-    ? getAvailableResource(review.resources.available, 'bandwidth')
-    : 0;
   const hasResourceShortfall = Boolean(
     review &&
       (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
   const canRentResources = Boolean(
     review &&
-      (review.resources.estimatedEnergy > 0 || review.resources.estimatedBandwidth > 0)
+      (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
-  const hasTrxForBurn = Boolean(review?.trxCoverage.canCoverBurn);
-  const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
-  const isApproveDisabled = submitting || !review || !hasTrxForBurn;
+  const missingTrxSun = review && operationFee.plan ? Math.max(0,
+    operationFee.plan.feeSun -
+    review.trxCoverage.trxBalanceSun) : 0;
+  const hasTrxForBurn = Boolean(operationFee.plan && !missingTrxSun);
+  const approvalProcessing = !passcodeOpen && submitting;
+  const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
+  const isApproveDisabled = !operationFee.plan || submitting || !review || !hasTrxForBurn;
 
   useEffect(() => {
     let cancelled = false;
@@ -115,9 +125,7 @@ export default function LiquidityConfirmScreen() {
     getEnergyResaleQuote({
       purpose: 'liquidity_execute',
       wallet: review.wallet.address,
-      requiredEnergy: review.resources.energyShortfall || review.resources.estimatedEnergy,
-      requiredBandwidth:
-        review.resources.bandwidthShortfall || review.resources.estimatedBandwidth,
+      ...contractRentalDeficit(review.resources),
     }).then((quote) => {
       if (!cancelled) setEnergyQuote(quote);
     }).finally(() => {
@@ -139,7 +147,7 @@ export default function LiquidityConfirmScreen() {
       console.warn(error);
       setReview(null);
       setErrorText(
-        error instanceof Error ? error.message : t('Failed to build liquidity confirmation.')
+        error instanceof Error ? t(error.message) : t('Failed to build liquidity confirmation.')
       );
     } finally {
       setLoading(false);
@@ -189,14 +197,14 @@ export default function LiquidityConfirmScreen() {
   }, [passcodeOpen, setChromeHidden]);
 
   useEffect(() => {
-    if (!review) return;
+    if (!review || !operationFee.plan) return;
 
-    if (!review.trxCoverage.canCoverBurn) {
+    if (missingTrxSun > 0) {
       if (burnWarningShownRef.current) return;
       burnWarningShownRef.current = true;
       notice.showErrorNotice(
         t('Not enough TRX for network burn. Top up at least {{amount}} TRX first.', {
-          amount: formatTrxFromSunAmount(review.trxCoverage.missingTrxSun),
+          amount: formatTrxFromSunAmount(missingTrxSun),
         }),
         3200
       );
@@ -205,7 +213,7 @@ export default function LiquidityConfirmScreen() {
 
     burnWarningShownRef.current = false;
     notice.hideNotice();
-  }, [notice, review, t]);
+  }, [missingTrxSun, notice, operationFee.plan, review, t]);
 
   useEffect(() => {
     return () => {
@@ -223,51 +231,9 @@ export default function LiquidityConfirmScreen() {
     await load();
   }, [load]);
 
-  const performRentEnergy = useCallback(async () => {
-    if (!review || !energyQuote || energyRenting) return false;
-
-    try {
-      setErrorText('');
-      setEnergyRenting(true);
-      setApprovalStatusTitle(t('Preparing liquidity'));
-      setApprovalStatusMessage(t('Sending Energy rental payment...'));
-      await rentEnergyForPurpose({
-        purpose: 'liquidity_execute',
-        wallet: review.wallet.address,
-        quote: energyQuote,
-        onProgress: (progress) => {
-          setApprovalStatusTitle(
-            progress.step === 'energy-ready' ? t('Energy is ready') : t('Preparing liquidity')
-          );
-          setApprovalStatusMessage(progress.message);
-        },
-      });
-      clearWalletRuntimeCaches(review.wallet.address);
-      preserveNoticeOnExitRef.current = true;
-      setApprovalStatusTitle(t('Triggering liquidity'));
-      setApprovalStatusMessage(t('Energy is live. Triggering liquidity...'));
-      await load();
-      return true;
-    } catch (error) {
-      console.warn(error);
-      setErrorText(error instanceof Error ? error.message : t('Energy rental failed.'));
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Energy rental failed.'),
-        4200
-      );
-      return false;
-    } finally {
-      setEnergyRenting(false);
-      setApprovalStatusTitle('');
-      setApprovalStatusMessage('');
-      setPasscodeOpen(false);
-      setPasscodeEntryOpen(false);
-      setPasscodeDigits('');
-      setPasscodeError('');
-    }
-  }, [energyQuote, energyRenting, load, notice, review, t]);
-
-  const performLiquidityExecution = useCallback(async () => {
+  const executeLiquidityExecution = useCallback(async ({ isBackground, sendToBackground }: {
+    isBackground: () => boolean; sendToBackground: () => boolean;
+  }) => {
     if (!review || submitting) return;
 
     try {
@@ -275,34 +241,49 @@ export default function LiquidityConfirmScreen() {
       setApprovalStatusTitle(t('Triggering liquidity'));
       setApprovalStatusMessage(t('Submitting liquidity execution to the network...'));
       const receipt = await executeLiquidityController({
-        feeLimitSun: review.resources.recommendedFeeLimitSun,
+        feeApproval: operationFee.approved.current ?? undefined,
+        expectedWalletId: review.wallet.id,
+        onRentalProgress: progress => {
+          if (isBackground()) return;
+          setApprovalStatusTitle(t('Preparing liquidity'));
+          setApprovalStatusMessage(progress.message);
+        },
       });
-
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
       setPasscodeDigits('');
-      triggerWalletDataRefresh();
+      triggerWalletDataRefresh(review.wallet.address);
       preserveNoticeOnExitRef.current = true;
-      notice.showSuccessNotice(
-        t('Liquidity trigger sent: {{tx}}', { tx: shortLiquidityTx(receipt.txId) }),
-        3000
-      );
-      router.replace('/liquidity-controller');
+      confirmedNotice(receipt.txId, review.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Liquidity') }), '/liquidity-controller', isBackground());
+      await completeEnergyRental('liquidity_execute', review.wallet.address, receipt.txId).catch(console.warn);
     } catch (error) {
       console.warn(error);
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Liquidity execution failed.'),
-        3200
-      );
+      if (error instanceof ConfirmationPendingError) {
+        sendToBackground();
+        return;
+      }
+      if (error instanceof RentalDeliveryPendingError) {
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return;
+      }
+      if (error instanceof TransactionFailedError) notice.showOperationResult(error.txId, 'error',
+        t('{{operation}} failed on TRON.', { operation: t('Operation: Liquidity') }), review.wallet.address);
+      else notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Liquidity execution failed.'),
+        t('Liquidity execution failed.'));
     } finally {
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
-  }, [notice, review, router, submitting, triggerWalletDataRefresh, t]);
+  }, [operationFee.approved, confirmedNotice, notice, review, submitting, triggerWalletDataRefresh, t]);
+
+  const performLiquidityExecution = useCallback(async () => {
+    if (!review || submitting) return;
+    await runApproved(review.wallet.address, 'liquidity_execute', executeLiquidityExecution);
+  }, [executeLiquidityExecution, review, runApproved, submitting]);
 
   const handlePasscodeSubmit = useCallback(async () => {
-    if (submitting || energyRenting || passcodeDigits.length !== 6) return;
+    if (submitting || passcodeDigits.length !== 6) return;
 
     try {
       const ok = await verifyPasscode(passcodeDigits);
@@ -318,14 +299,6 @@ export default function LiquidityConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (pendingApprovalMode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performLiquidityExecution();
-        }
-        return;
-      }
-
       await performLiquidityExecution();
     } catch (error) {
       console.warn(error);
@@ -333,11 +306,8 @@ export default function LiquidityConfirmScreen() {
       setPasscodeDigits('');
     }
   }, [
-    energyRenting,
     passcodeDigits,
-    pendingApprovalMode,
     performLiquidityExecution,
-    performRentEnergy,
     submitting,
     t,
   ]);
@@ -385,7 +355,7 @@ export default function LiquidityConfirmScreen() {
     closeApprovalAuth();
   }, [closeApprovalAuth]);
 
-  const handleBiometricApproval = useCallback(async (mode: 'execute' | 'rent' = pendingApprovalMode) => {
+  const handleBiometricApproval = useCallback(async () => {
     if (!canUseBiometrics) {
       openPasscodeEntry();
       return;
@@ -393,7 +363,7 @@ export default function LiquidityConfirmScreen() {
 
     try {
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: mode === 'rent' ? t('Confirm Energy Rental') : t('Confirm Liquidity'),
+        promptMessage: t('Confirm Liquidity'),
         fallbackLabel: t('Use Passcode'),
         cancelLabel: t('Cancel'),
       });
@@ -410,44 +380,33 @@ export default function LiquidityConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (mode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performLiquidityExecution();
-        }
-        return;
-      }
-
       await performLiquidityExecution();
     } catch (error) {
       console.warn(error);
     }
-  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performLiquidityExecution, performRentEnergy, t]);
+  }, [canUseBiometrics, openPasscodeEntry, performLiquidityExecution, t]);
 
-  const openApprovalAuth = useCallback((mode: 'execute' | 'rent', preferPasscode = false) => {
-    setPendingApprovalMode(mode);
+  const openApprovalAuth = useCallback(() => {
     setPasscodeError('');
     setPasscodeDigits('');
 
-    if (preferPasscode || !canUseBiometrics) {
+    if (!canUseBiometrics) {
       setPasscodeEntryOpen(true);
       setPasscodeOpen(true);
       return;
     }
 
-    void handleBiometricApproval(mode);
+    void handleBiometricApproval();
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
-    if (!review || submitting || !review.trxCoverage.canCoverBurn) return;
-    openApprovalAuth('execute');
-  }, [openApprovalAuth, review, submitting]);
+    if (review && warnIfActive(review.wallet.address, 'liquidity_execute')) return;
+    if (!operationFee.plan) return;
+    operationFee.approved.current = operationFee.plan;
+    if (!review || submitting || missingTrxSun > 0) return;
+    openApprovalAuth();
+  }, [missingTrxSun, operationFee.plan, operationFee.approved, openApprovalAuth, review, submitting, warnIfActive]);
 
-  const handleRentEnergy = useCallback(async () => {
-    if (!review || !energyQuote || submitting || energyRenting) return;
-
-    openApprovalAuth('rent');
-  }, [energyQuote, energyRenting, openApprovalAuth, review, submitting]);
 
   if (loading && !review) {
     return <ScreenLoadingState label={t('Building liquidity confirmation')} />;
@@ -457,7 +416,7 @@ export default function LiquidityConfirmScreen() {
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
       <View style={styles.screen}>
         <ScreenLoadingOverlay
-          visible={refreshing || approvalProcessing}
+          visible={refreshing || briefApprovalOverlay}
           title={
             refreshing
               ? t('Refreshing confirmation')
@@ -527,14 +486,14 @@ export default function LiquidityConfirmScreen() {
                 </View>
 
                 <View style={styles.heroMetaRow}>
-                  <Text style={styles.heroMetaLabel}>{t('Estimated burn')}</Text>
+                  <Text style={styles.heroMetaLabel}>{t('Estimated total fee')}</Text>
                   <Text
                     style={[
                       styles.heroMetaValue,
                       hasResourceShortfall ? styles.heroMetaValueRisk : null,
                     ]}
                   >
-                    {formatTrxFromSunAmount(review.resources.estimatedBurnSun)} TRX
+                    {feeText}
                   </Text>
                 </View>
               </View>
@@ -559,17 +518,6 @@ export default function LiquidityConfirmScreen() {
                 )}
               </TouchableOpacity>
 
-              <EnergyResaleCard
-                quote={energyQuote}
-                loading={energyQuoteLoading}
-                processing={energyRenting}
-                disabled={submitting}
-                showUnavailable={canRentResources}
-                actionLabel={t('EXECUTE')}
-                estimatedBurnSun={review.resources.estimatedBurnSun}
-                onRent={() => void handleRentEnergy()}
-              />
-
               <View style={styles.sectionBlock}>
                 <Text style={styles.sectionEyebrow}>{t('EXECUTION REVIEW')}</Text>
                 <View style={styles.detailCard}>
@@ -589,18 +537,13 @@ export default function LiquidityConfirmScreen() {
                   </View>
 
                   <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('Estimated Burn')}</Text>
+                    <Text style={styles.detailLabel}>{t('Estimated total fee')}</Text>
                     <Text style={styles.detailValueAccent}>
-                      {formatTrxFromSunAmount(review.resources.estimatedBurnSun)} TRX
+                      {feeText}
                     </Text>
                   </View>
-
-                  <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('Fee Cap')}</Text>
-                    <Text style={styles.detailValue}>
-                      {formatTrxFromSunAmount(review.resources.recommendedFeeLimitSun)} TRX
-                    </Text>
-                  </View>
+                  <OperationFeeDetails plan={operationFee.plan} rowStyle={styles.detailRow}
+                    labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />
 
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>{t('TRX Available')}</Text>
@@ -608,23 +551,6 @@ export default function LiquidityConfirmScreen() {
                   </View>
                 </View>
               </View>
-
-              <ConfirmNetworkLoadCard
-                estimatedEnergy={review.resources.estimatedEnergy}
-                estimatedBandwidth={review.resources.estimatedBandwidth}
-                availableEnergy={energyAvailable}
-                availableBandwidth={bandwidthAvailable}
-                energyShortfall={review.resources.energyShortfall}
-                bandwidthShortfall={review.resources.bandwidthShortfall}
-                message={
-                  !review.trxCoverage.canCoverBurn
-                    ? t('Not enough TRX to cover the estimated burn.')
-                    : hasResourceShortfall
-                      ? t('You are short on resources. The burn estimate above already includes this gap.')
-                      : t('You have enough resources for this action. Extra burn is unlikely.')
-                }
-                messageRisk={!review.trxCoverage.canCoverBurn || hasResourceShortfall}
-              />
 
               <View style={styles.noticeCard}>
                 <Text style={styles.noticeCardText}>
@@ -635,8 +561,14 @@ export default function LiquidityConfirmScreen() {
               <TouchableOpacity
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
-                onPress={handleReject}
-                disabled={submitting}
+                onPress={() => {
+                  if (submitting) {
+                    if (continueApproved()) return;
+                    preserveNoticeOnExitRef.current = true;
+                    router.replace('/liquidity-controller');
+                  }
+                  else void handleReject();
+                }}
               >
                 <Text
                   style={styles.secondaryButtonText}
@@ -644,7 +576,7 @@ export default function LiquidityConfirmScreen() {
                   adjustsFontSizeToFit
                   minimumFontScale={0.8}
                 >
-                  {t('REJECT')}
+                  {submitting ? t('Continue in background').toUpperCase() : t('REJECT')}
                 </Text>
               </TouchableOpacity>
             </>
@@ -654,17 +586,13 @@ export default function LiquidityConfirmScreen() {
         <ApprovalAuthModal
           visible={passcodeOpen}
           eyebrow={t('LIQUIDITY')}
-          actionLabel={
-            pendingApprovalMode === 'rent'
-              ? t('Energy rental and liquidity execution')
-              : t('liquidity execution')
-          }
+          actionLabel={t('liquidity execution')}
           passcodeError={passcodeError}
           digitsLength={passcodeDigits.length}
           canUseBiometrics={canUseBiometrics}
           biometricLabel={biometricLabel}
           passcodeEntryOpen={passcodeEntryOpen}
-          submitting={submitting || energyRenting}
+          submitting={submitting}
           onRequestClose={closeApprovalAuth}
           onOpenPasscode={openPasscodeEntry}
           onClosePasscode={closePasscodeEntry}
@@ -827,6 +755,8 @@ const styles = StyleSheet.create({
   },
 
   heroMetaValue: {
+    flexShrink: 1,
+    textAlign: 'right',
     color: colors.white,
     fontSize: 12,
     lineHeight: 16,
@@ -942,6 +872,7 @@ const styles = StyleSheet.create({
   },
 
   secondaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 13,
     lineHeight: 18,
@@ -965,6 +896,7 @@ const styles = StyleSheet.create({
   },
 
   primaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 13,
     lineHeight: 17,
@@ -1084,6 +1016,7 @@ const styles = StyleSheet.create({
   },
 
   authCancelButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 15,
     lineHeight: 18,

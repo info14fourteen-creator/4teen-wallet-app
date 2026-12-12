@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import ExpandChevron from './expand-chevron';
 import { useLocaleLayout } from '../i18n';
@@ -13,6 +13,12 @@ type SettingsRowProps = {
   onPress: () => void;
   icon?: ReactNode;
   expanded?: boolean;
+  onPressIn?: () => void;
+  onPressOut?: () => void;
+  disabled?: boolean;
+  accessory?: ReactNode;
+  underlay?: ReactNode;
+  wrapHint?: boolean;
 };
 
 export default function SettingsRow({
@@ -22,16 +28,26 @@ export default function SettingsRow({
   onPress,
   icon,
   expanded = false,
+  onPressIn,
+  onPressOut,
+  disabled,
+  accessory,
+  underlay,
+  wrapHint = false,
 }: SettingsRowProps) {
   const locale = useLocaleLayout();
   const hasMeta = Boolean(value || hint);
 
   return (
-    <TouchableOpacity
-      activeOpacity={0.9}
-      style={[styles.row, locale.rowBetween, hasMeta ? styles.rowExpanded : null]}
+    <Pressable
+      accessibilityRole="button"
+      style={({ pressed }) => [styles.row, locale.rowBetween, hasMeta && styles.rowExpanded, pressed && styles.pressed]}
       onPress={onPress}
+      onPressIn={onPressIn}
+      onPressOut={onPressOut}
+      disabled={disabled}
     >
+      {underlay}
       <View style={[styles.itemLeft, locale.row]}>
         {icon ? <View style={styles.iconWrap}>{icon}</View> : null}
 
@@ -57,8 +73,8 @@ export default function SettingsRow({
           {hint ? (
             <Text
               style={[styles.hint, locale.textStart]}
-              numberOfLines={2}
-              adjustsFontSizeToFit
+              numberOfLines={wrapHint ? undefined : 2}
+              adjustsFontSizeToFit={!wrapHint}
               minimumFontScale={0.76}
             >
               {hint}
@@ -67,8 +83,8 @@ export default function SettingsRow({
         </View>
       </View>
 
-      <ExpandChevron open={expanded} rtl={locale.isRTL} />
-    </TouchableOpacity>
+      {accessory ?? <ExpandChevron open={expanded} rtl={locale.isRTL} />}
+    </Pressable>
   );
 }
 
@@ -84,7 +100,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
+    overflow: 'hidden',
   },
+
+  pressed: { opacity: 0.9 },
 
   rowExpanded: {
     minHeight: 86,

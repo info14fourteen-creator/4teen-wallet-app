@@ -2,51 +2,82 @@ name: Ops Remote Runner
 
 on:
   push:
+    branches: [main]
     paths:
       - '.github/workflows/ops-remote-runner.yml'
       - '.github/scripts/ops-remote-runner.mjs'
   schedule:
     - cron: '*/5 * * * *'
   workflow_dispatch:
+    inputs:
+      action:
+        description: Operation to run
+        type: choice
+        options: [publish, deploy, restart]
+        default: publish
+      request_id:
+        description: Confirmed Ops execution request ID (required for deploy and restart)
+        type: string
   repository_dispatch:
     types:
       - ops-execution-request
 
-permissions:
-  contents: write
-  id-token: write
-  pull-requests: write
-
-concurrency:
-  group: ops-remote-runner-wallet-app
-  cancel-in-progress: false
+permissions: {}
 
 jobs:
-  run:
-    if: github.event_name != 'repository_dispatch' || github.event.client_payload.repoKey == 'wallet-app'
-    runs-on: ubuntu-latest
+  publish:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'repository_dispatch' || github.event.client_payload.repoKey == 'wallet-app') &&
+      (github.event_name != 'workflow_dispatch' || inputs.action == 'publish')
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    concurrency:
+      group: ops-remote-runner-wallet-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: Setup pnpm
-        run: corepack enable
-
-      - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Process one confirmed request
+      - name: Process one confirmed draft PR request
         env:
-          OPS_EXPORT_BASE_URL: ${{ vars.OPS_EXPORT_BASE_URL || github.event.client_payload.opsBaseUrl || 'https://fourteen-wallet-api-7af291023d36.herokuapp.com' }}
+          OPS_RUNNER_ACTION: publish
           OPS_GITHUB_OIDC_AUDIENCE: ${{ vars.OPS_GITHUB_OIDC_AUDIENCE || '4teen-ops-runner' }}
-          OPS_EXECUTOR_RUNNER_ID: github-actions-wallet-app
           GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/ops-remote-runner.mjs
+
+  production:
+    if: >-
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      (inputs.action == 'deploy' || inputs.action == 'restart')
+    environment: wallet-recovery-production
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: ops-remote-runner-wallet-production
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Process the selected confirmed production request
+        env:
+          OPS_RUNNER_ACTION: ${{ inputs.action }}
+          OPS_EXECUTION_REQUEST_ID: ${{ inputs.request_id }}
+          OPS_GITHUB_OIDC_AUDIENCE: ${{ vars.OPS_GITHUB_OIDC_AUDIENCE || '4teen-ops-runner' }}
+          WALLET_RECOVERY_HEROKU_API_KEY: ${{ secrets.WALLET_RECOVERY_HEROKU_API_KEY }}
         run: node .github/scripts/ops-remote-runner.mjs

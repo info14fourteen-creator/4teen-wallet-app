@@ -5,6 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "test": "node --test",
     "lint": "node -c server.js && find src scripts -name '*.js' -print0 | xargs -0 -n1 node -c",
     "export:product-notes": "node scripts/export-product-notes.js",
     "export:codex-work-orders": "node scripts/export-codex-work-orders.js",

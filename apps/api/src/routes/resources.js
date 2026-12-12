@@ -4,6 +4,7 @@ const {
   confirmEnergyResalePayment,
   getEnergyResaleStatus,
   getEnergyResalePackage,
+  previewWalletRental,
   isValidTronAddress,
   normalizePurpose,
   normalizeWallet
@@ -97,6 +98,19 @@ function readSlug(req) {
   );
 }
 
+router.post('/rental/preview', async (req, res) => {
+  try {
+    const result = await previewWalletRental({
+      wallet: normalizeWallet(req.body?.wallet),
+      requiredEnergy: req.body?.requiredEnergy,
+      requiredBandwidth: req.body?.requiredBandwidth,
+    });
+    return res.json({ ok: true, result });
+  } catch (error) {
+    return res.status(error.status || 500).json({ ok: false, error: error.message });
+  }
+});
+
 router.post('/rental/quote', async (req, res) => {
   try {
     const purpose = normalizePurpose(req.body?.purpose);
@@ -117,8 +131,11 @@ router.post('/rental/quote', async (req, res) => {
     });
 
     const packageConfig = await getEnergyResalePackage(purpose, {
-      requiredEnergy: req.body?.requiredEnergy || req.body?.energyShortfall,
-      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall
+      wallet,
+      requiredEnergy: req.body?.requiredEnergy ?? req.body?.energyShortfall,
+      requiredBandwidth: req.body?.requiredBandwidth ?? req.body?.bandwidthShortfall,
+      previewQuoteId: purpose === 'swap' && /^q_[\da-f-]{36}$/i.test(req.body?.previewQuoteId || '')
+        ? req.body.previewQuoteId : undefined
     });
 
     return res.json({
@@ -160,8 +177,14 @@ router.post('/rental/confirm', async (req, res) => {
       purpose,
       wallet,
       paymentTxid: req.body?.paymentTxId || req.body?.paymentTxHash || req.body?.txid,
-      requiredEnergy: req.body?.requiredEnergy || req.body?.energyShortfall,
-      requiredBandwidth: req.body?.requiredBandwidth || req.body?.bandwidthShortfall
+      walletAdvanceRecoveryVersion: req.body?.walletAdvanceRecoveryVersion === 1 ? 1 : undefined,
+      rentalOrderId:
+        req.body?.rentalOrderId ||
+        req.body?.orderId ||
+        req.body?.tronixOrderId ||
+        req.body?.metadata?.rentalOrderId,
+      requiredEnergy: req.body?.requiredEnergy ?? req.body?.energyShortfall,
+      requiredBandwidth: req.body?.requiredBandwidth ?? req.body?.bandwidthShortfall
     });
 
     if (result?.pending) {
@@ -197,6 +220,7 @@ router.get('/rental/status', async (req, res) => {
     const result = await getEnergyResaleStatus({
       purpose: req.query?.purpose,
       wallet: req.query?.wallet,
+      rentalOrderId: req.query?.rentalOrderId || req.query?.orderId || req.query?.tronixOrderId,
       requiredEnergy: req.query?.requiredEnergy || req.query?.energyShortfall,
       requiredBandwidth: req.query?.requiredBandwidth || req.query?.bandwidthShortfall
     });

@@ -1,0 +1,191 @@
+const { createHash } = require('node:crypto');
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { TronWeb, utils } = require('tronweb');
+
+const now = 1_800_000_000_000;
+const router = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4';
+const permit2 = 'TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9';
+const usdt = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+const owner = utils.accounts.generateAccount();
+const other = utils.accounts.generateAccount();
+const address = value => TronWeb.address.toHex(value).toLowerCase();
+const selector = method => TronWeb.sha3(method).slice(2, 10);
+const encode = (method, types, args) => selector(method) + utils.abi.encodeParams(types, args).slice(2);
+const deadline = (now + 120_000) / 1000;
+const execute = (commands, inputs, until = deadline) =>
+  encode('execute(bytes,bytes[],uint256)', ['bytes', 'bytes[]', 'uint256'], [commands, inputs, until]);
+const approve = (spender, amount) => encode('approve(address,uint256)', ['address', 'uint256'], [spender, amount]);
+const swapArgs = utils.abi.encodeParams(['address', 'uint256', 'uint256', 'bytes', 'bool'],
+  [owner.address.base58, 50_000_000, 10_000_000, '0x' + address(usdt).slice(2) + '0001f4' + address(router).slice(2), true]);
+function permitArgs(amount = 50_000_000, token = usdt, target = router, signer = owner) {
+  const erc = value => '0x' + address(value).slice(2);
+  const domain = { name: 'Permit2', chainId: 728126428, verifyingContract: erc(permit2) };
+  const types = {
+    PermitDetails: [{ name: 'token', type: 'address' }, { name: 'amount', type: 'uint160' },
+      { name: 'expiration', type: 'uint48' }, { name: 'nonce', type: 'uint48' }],
+    PermitSingle: [{ name: 'details', type: 'PermitDetails' }, { name: 'spender', type: 'address' },
+      { name: 'sigDeadline', type: 'uint256' }],
+  };
+  const details = { token: erc(token), amount, expiration: deadline, nonce: 0 };
+  const spender = erc(target);
+  const message = { details, spender, sigDeadline: deadline };
+  const signature = utils.typedData.signTypedData(domain, types, message, signer.privateKey);
+  return utils.abi.encodeParams(['tuple(tuple(address,uint160,uint48,uint48),address,uint256)', 'bytes'],
+    [[[details.token, amount, deadline, 0], spender, deadline], signature]);
+}
+
+function sign(type, value, { signer = owner, header = {}, changePb } = {}) {
+  const raw_data = {
+    ref_block_bytes: '1234',
+    ref_block_hash: '0123456789abcdef',
+    expiration: now + 90_000,
+    timestamp: now - 1_000,
+    ...(type === 'TriggerSmartContract' ? { fee_limit: 10_000_000 } : {}),
+    ...header,
+    contract: [{ type, parameter: { type_url: 'type.googleapis.com/protocol.' + type,
+      value: { owner_address: owner.address.hex.toLowerCase(), ...value } } }],
+  };
+  const pb = utils.transaction.txJsonToPb({ raw_data, visible: false });
+  changePb?.(pb.getRawData());
+  const raw_data_hex = utils.transaction.txPbToRawDataHex(pb).toLowerCase();
+  const txID = createHash('sha256').update(Buffer.from(raw_data_hex, 'hex')).digest('hex');
+  return utils.crypto.signTransaction(signer.privateKey, { raw_data, raw_data_hex, txID, visible: false });
+}
+
+function payment({ to = other.address.base58, amount = 2_765_157, ...options } = {}) {
+  return sign('TransferContract', { to_address: address(to), amount }, options);
+}
+
+function trigger({ target = router, data = execute('0x00', [swapArgs]), callValue = 0, flags = {}, ...options } = {}) {
+  return sign('TriggerSmartContract', { contract_address: address(target), call_value: callValue, data, ...flags }, options);
+}
+
+function envelope({ order = null, steps = { swap: trigger() }, ...rest } = {}) {
+  return { id: 'relay-1234', wallet: owner.address.base58, expiresAt: now + 120_000,
+    feeBudgetSun: 30_000_000, order, steps, ...rest };
+}
+const rental = { id: 'ord_fixture', paymentAddress: other.address.base58, amountSun: '2765157',
+  expiresAt: new Date(now + 100_000).toISOString(), energy: 130_000, bandwidth: 350 };
+const validate = input => require('./validate').validateEnvelope(input, now);
+const rejects = input => assert.throws(() => validate(input), { name: 'SwapRelayValidationError' });
+
+test('normalizes a swap-only envelope and preserves broadcast bytes without aliasing input', () => {
+  const input = envelope({ wallet: owner.address.hex, expiresAt: new Date(now + 120_000).toISOString() });
+  const result = validate(input);
+  assert.equal(result.wallet, owner.address.base58);
+  assert.equal(result.expiresAt, now + 120_000);
+  assert.equal(result.createdAt, now - 1_000);
+  assert.equal(result.order, null);
+  assert.equal(result.steps.swap.txID, input.steps.swap.txID);
+  assert.equal(result.steps.swap.raw_data_hex, input.steps.swap.raw_data_hex);
+  assert.equal(result.steps.swap.raw_data.contract[0].parameter.value.contract_address, address(router));
+  assert.notEqual(result.steps.swap.raw_data.contract[0].parameter.value, input.steps.swap.raw_data.contract[0].parameter.value);
+  assert.ok(utils.transaction.txCheck(result.steps.swap));
+});
+
+test('normalizes an exact locked rental and an exact approval bound to its swap Permit2 command', () => {
+  const approval = trigger({ target: usdt, data: approve(permit2, 50_000_000) });
+  const swap = trigger({ data: execute('0x0a00', [permitArgs(), swapArgs]) });
+  const good = validate(envelope({ order: rental, steps: { payment: payment(), approval, swap } }));
+  assert.equal(good.order.amountSun, 2_765_157);
+  assert.equal(good.order.expiresAt, now + 100_000);
+  assert.equal(good.steps.approval.txID, approval.txID);
+  assert.ok(utils.transaction.txCheck(good.steps.payment));
+});
+
+test('normalizes visible addresses and hex case back into an equivalent broadcastable transaction', () => {
+  const tx = trigger();
+  tx.visible = true;
+  tx.txID = tx.txID.toUpperCase();
+  tx.raw_data_hex = tx.raw_data_hex.toUpperCase();
+  tx.raw_data.contract[0].parameter.value.owner_address = owner.address.base58;
+  tx.raw_data.contract[0].parameter.value.contract_address = router;
+  const result = validate(envelope({ steps: { swap: tx } })).steps.swap;
+  assert.equal(result.visible, false);
+  assert.equal(result.txID, tx.txID.toLowerCase());
+  assert.ok(utils.transaction.txCheck(result));
+});
+
+test('rejects split orders and payments and independently signed recipient or amount mismatches', () => {
+  const swap = trigger();
+  rejects(envelope({ order: rental, steps: { swap } }));
+  rejects(envelope({ steps: { payment: payment(), swap } }));
+  rejects(envelope({ order: rental, steps: { payment: payment({ amount: 2_765_158 }), swap } }));
+  rejects(envelope({ order: rental, steps: { payment: payment({ to: owner.address.base58 }), swap } }));
+});
+
+test('rejects a forged TXID, JSON divergence and wrong signer or owner', () => {
+  const swap = trigger();
+  rejects(envelope({ steps: { swap: { ...swap, txID: 'a'.repeat(64) } } }));
+  const divergent = structuredClone(swap);
+  divergent.raw_data.fee_limit++;
+  rejects(envelope({ steps: { swap: divergent } }));
+  rejects(envelope({ steps: { swap: trigger({ signer: other }) } }));
+  rejects(envelope({ wallet: other.address.base58, steps: { swap } }));
+  rejects(envelope({ steps: { swap: { ...swap, signature: [...swap.signature, ...swap.signature] } } }));
+});
+
+test('rejects correctly signed protobuf with hidden memo or a second contract', () => {
+  rejects(envelope({ steps: { swap: trigger({ changePb: raw => raw.setData(Uint8Array.of(1)) }) } }));
+  rejects(envelope({ steps: { swap: trigger({ changePb: raw => raw.addContract(raw.getContractList()[0]) }) } }));
+});
+
+test('rejects extra properties, non-owner permission and non-TRX call values', () => {
+  for (const field of ['ret', 'metadata']) {
+    rejects(envelope({ steps: { swap: { ...trigger(), [field]: [] } } }));
+  }
+  const tx = trigger();
+  tx.raw_data.contract[0].Permission_id = 2;
+  rejects(envelope({ steps: { swap: tx } }));
+  rejects(envelope({ steps: { swap: trigger({ flags: { token_id: 1000001, call_token_value: 1 } }) } }));
+  rejects(envelope({ metadata: {} }));
+  rejects(envelope({ steps: { swap: trigger(), refund: payment() } }));
+});
+
+test('rejects a different target, selector, non-swap program, and malformed or noncanonical ABI', () => {
+  rejects(envelope({ steps: { swap: trigger({ target: other.address.base58 }) } }));
+  rejects(envelope({ steps: { swap: trigger({ data: approve(permit2, 50) }) } }));
+  rejects(envelope({ steps: { swap: trigger({ data: execute('0x04', [swapArgs]) }) } }));
+  rejects(envelope({ steps: { swap: trigger({ data: execute('0x0008', [swapArgs]) }) } }));
+  rejects(envelope({ steps: { swap: trigger({ data: execute('0x00', [swapArgs]) + '00'.repeat(32) }) } }));
+});
+
+test('rejects expired or unbounded authorization and expiry beyond payment, envelope or router deadline', () => {
+  rejects(envelope({ expiresAt: now }));
+  rejects(envelope({ expiresAt: now + 3_600_000 }));
+  rejects(envelope({ expiresAt: now + 80_000 }));
+  rejects(envelope({ steps: { swap: trigger({ header: { expiration: now } }) } }));
+  rejects(envelope({ steps: { swap: trigger({ data: execute('0x00', [swapArgs], (now + 80_000) / 1000) }) } }));
+  rejects(envelope({ order: { ...rental, expiresAt: now + 80_000 }, steps: { payment: payment(), swap: trigger() } }));
+});
+
+test('rejects unbounded, different or unbound approval and the wrong Permit2 spender', () => {
+  const swap = trigger({ data: execute('0x0a00', [permitArgs(), swapArgs]) });
+  for (const data of [approve(permit2, 0), approve(permit2, 49_999_999), approve(router, 50_000_000),
+    approve(permit2, (1n << 256n) - 1n)]) {
+    rejects(envelope({ steps: { approval: trigger({ target: usdt, data }), swap } }));
+  }
+  const approval = trigger({ target: usdt, data: approve(permit2, 50_000_000) });
+  rejects(envelope({ steps: { approval, swap: trigger() } }));
+  rejects(envelope({ steps: { approval, swap: trigger({ data: execute('0x0a00', [permitArgs(50_000_000, router), swapArgs]) }) } }));
+  rejects(envelope({ steps: { approval, swap: trigger({ data: execute('0x0a00', [permitArgs(50_000_000, usdt, permit2), swapArgs]) }) } }));
+  rejects(envelope({ steps: { approval: trigger({ target: usdt, data: approve(permit2, 50_000_000), callValue: 1 }), swap } }));
+});
+
+test('rejects a well-formed Permit2 approval for a different signer even with a valid outer swap signature', () => {
+  const approval = trigger({ target: usdt, data: approve(permit2, 50_000_000) });
+  const swap = trigger({ data: execute('0x0a00', [permitArgs(50_000_000, usdt, router, other), swapArgs]) });
+  rejects(envelope({ steps: { approval, swap } }));
+});
+
+test('requires safe signed integers and enough fee budget for rental plus contract ceilings', () => {
+  rejects(envelope({ feeBudgetSun: 0.5 }));
+  rejects(envelope({ feeBudgetSun: 9_999_999 }));
+  rejects(envelope({ order: rental, feeBudgetSun: 12_765_156, steps: { payment: payment(), swap: trigger() } }));
+  rejects(envelope({ steps: { swap: trigger({ header: { fee_limit: -1 } }) } }));
+  rejects(envelope({ steps: { swap: trigger({ callValue: -1 }) } }));
+  const fractional = trigger();
+  fractional.raw_data.contract[0].parameter.value.call_value = 0.5;
+  rejects(envelope({ steps: { swap: fractional } }));
+});

@@ -3,6 +3,7 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
+import { setApprovedSigningWalletLocked } from '../src/services/wallet/approved-operation';
 
 import { translateNow, useI18n } from '../src/i18n';
 import { colors, layout, radius, spacing } from '../src/theme/tokens';
@@ -123,6 +124,7 @@ export default function UnlockScreen() {
         return;
       }
 
+      setApprovedSigningWalletLocked(false);
       triggerNavigationIntro();
       router.replace('/wallet');
     } catch (error) {
@@ -161,6 +163,7 @@ export default function UnlockScreen() {
       });
 
       if (result.success) {
+        setApprovedSigningWalletLocked(false);
         triggerNavigationIntro();
         router.replace('/wallet');
         return;
@@ -453,6 +456,7 @@ const styles = StyleSheet.create({
   },
 
   unlockButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -476,6 +480,7 @@ const styles = StyleSheet.create({
   },
 
   passcodeButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -496,6 +501,7 @@ const styles = StyleSheet.create({
   },
 
   authCancelButtonText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 14,
     lineHeight: 18,

@@ -1,4 +1,4 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../../privacy/async-storage';
 import { TronWeb } from 'tronweb';
 import {
   assertTronConfig,
@@ -49,9 +49,9 @@ const WALLET_SNAPSHOT_CACHE_TTL_MS = 2 * 60 * 1000;
 const ACCOUNT_RESOURCES_CACHE_TTL_MS = 2 * 60 * 1000;
 const ACCOUNT_INFO_CACHE_STORAGE_KEY_PREFIX = 'fourteen_account_info_cache_v1';
 const ACCOUNT_INFO_CACHE_STORAGE_KEY_PREFIX_ROOT = 'fourteen_account_info_cache_';
-const ACCOUNT_TRC20_ASSETS_CACHE_STORAGE_KEY_PREFIX = 'fourteen_account_trc20_assets_cache_v1';
+const ACCOUNT_TRC20_ASSETS_CACHE_STORAGE_KEY_PREFIX = 'fourteen_account_trc20_assets_cache_v2';
 const ACCOUNT_TRC20_ASSETS_CACHE_STORAGE_KEY_PREFIX_ROOT = 'fourteen_account_trc20_assets_cache_';
-const WALLET_SNAPSHOT_CACHE_STORAGE_KEY_PREFIX = 'fourteen_wallet_snapshot_cache_v1';
+const WALLET_SNAPSHOT_CACHE_STORAGE_KEY_PREFIX = 'fourteen_wallet_snapshot_cache_v2';
 const WALLET_SNAPSHOT_CACHE_STORAGE_KEY_PREFIX_ROOT = 'fourteen_wallet_snapshot_cache_';
 const TRONGRID_ACCOUNT_CACHE_STORAGE_KEY_PREFIX = 'fourteen_trongrid_account_cache_v1';
 const TRONGRID_ACCOUNT_CACHE_STORAGE_KEY_PREFIX_ROOT = 'fourteen_trongrid_account_cache_';
@@ -270,6 +270,8 @@ export type WalletAccountResources = {
   energyLimit: number;
   bandwidthUsed: number;
   bandwidthLimit: number;
+  bandwidthFreeAvailable?: number;
+  bandwidthStakedAvailable?: number;
 };
 
 export type Trc20Asset = {
@@ -3505,7 +3507,8 @@ export async function getTokenHistoryPage(
   walletAddress: string,
   tokenId: string,
   decimals: number,
-  fingerprint?: string
+  fingerprint?: string,
+  requireFresh = false
 ): Promise<TokenHistoryPage> {
   const limit = 10;
 
@@ -3524,6 +3527,8 @@ export async function getTokenHistoryPage(
         const walletPage = await getWalletHistoryPage(walletAddress, {
           limit: Math.max(limit * 2, DEFAULT_WALLET_HISTORY_LIMIT),
           fingerprint: nextWalletFingerprint,
+          force: requireFresh,
+          requireFresh,
         });
 
         const trxItems = walletPage.items
@@ -3585,6 +3590,7 @@ export async function getTokenHistoryPage(
       };
     }
 
+    if (requireFresh) throw error;
     console.error('Failed to load token history page:', tokenId, error);
 
     return {
@@ -3626,6 +3632,7 @@ export async function getWalletHistoryPage(
   walletAddress: string,
   options?: {
     force?: boolean;
+    requireFresh?: boolean;
     limit?: number;
     fingerprint?: string;
   }
@@ -3636,7 +3643,7 @@ export async function getWalletHistoryPage(
 
   const hasBufferedItems = Array.isArray(cursor.bufferedItems) && cursor.bufferedItems.length > 0;
 
-  if (!options?.force && !cursor.txFingerprint && !hasBufferedItems) {
+  if (!options?.force && !options?.requireFresh && !cursor.txFingerprint && !hasBufferedItems) {
     const cached = await readWalletHistoryCache(cacheKey, limit);
     if (cached) {
       return cached;
@@ -3839,12 +3846,17 @@ export async function getWalletHistoryPage(
       hasMore,
     };
 
+    if (options?.requireFresh && encounteredBaseFetchFailure) {
+      throw new Error('Wallet history data is incomplete.');
+    }
+
     if (!cursor.txFingerprint && !hasBufferedItems && !encounteredBaseFetchFailure) {
       await writeWalletHistoryCache(cacheKey, page, limit);
     }
 
     return page;
   } catch (error) {
+    if (options?.requireFresh) throw error;
     console.error('Failed to load wallet history:', walletAddress, error);
     const fallback = await readWalletHistoryCache(cacheKey, limit, { allowStale: true });
     if (fallback) {
@@ -3988,6 +4000,8 @@ export async function getAccountResources(
         energyLimit: parsePositiveCount(payload?.EnergyLimit) ?? 0,
         bandwidthUsed: freeNetUsed + netUsed,
         bandwidthLimit: freeNetLimit + netLimit,
+        bandwidthFreeAvailable: Math.max(0, freeNetLimit - freeNetUsed),
+        bandwidthStakedAvailable: Math.max(0, netLimit - netUsed),
       };
 
       writeRuntimeCache(accountResourcesMemoryCache, cacheKey, result);
@@ -4016,6 +4030,41 @@ export async function getAccountResources(
     return await request;
   } finally {
     accountResourcesInflight.delete(cacheKey);
+  }
+}
+
+async function readCoreTokenBalance(address: string, tokenId: string): Promise<RawTrc20Balance> {
+  assertTronConfig();
+  if (!TronWeb.isAddress(address)) throw new Error('Invalid balance address');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15000);
+  try {
+    // TRC20 funds can exist before the recipient's TRON account is activated.
+    // Account/token-list indexers may return [] in that case; query the ledger.
+    // This is a read-only simulation: no private key, signing or broadcast.
+    const response = await fetch(`${TRONGRID_BASE_URL}/wallet/triggerconstantcontract`, {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        owner_address: tokenId, // An existing account; recipient may not exist yet.
+        contract_address: tokenId,
+        function_selector: 'balanceOf(address)',
+        parameter: TronWeb.address.toHex(address).slice(2).padStart(64, '0'),
+        visible: true,
+      }),
+    });
+    if (!response.ok) throw new ProviderRequestError(response.status, await response.text());
+    const payload = await response.json() as {
+      result?: { result?: boolean }; constant_result?: string[];
+    };
+    const value = payload.constant_result?.[0];
+    if (payload.result?.result !== true || !value || !/^[0-9a-f]{64}$/i.test(value)) {
+      throw new Error('TRC20 contract balance unavailable');
+    }
+    return { tokenId, balance: BigInt(`0x${value}`).toString() };
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -4063,7 +4112,8 @@ export async function getAccountTrc20Assets(
     let accountLookupFailed = false;
     let tronscanLookupFailed = false;
 
-    const [accountItem, tronscanData] = await Promise.all([
+    const coreTokens = [USDT_CONTRACT, FOURTEEN_CONTRACT];
+    const [accountItem, tronscanData, coreBalances] = await Promise.all([
       getCachedTrongridAccount(address, options).catch((error): TrongridAccountItem | null => {
         accountLookupFailed = true;
 
@@ -4085,14 +4135,28 @@ export async function getAccountTrc20Assets(
         console.warn('Failed to load Tronscan token balances:', address, error);
         return {};
       }),
+      Promise.allSettled(coreTokens.map(tokenId => readCoreTokenBalance(address, tokenId))),
     ]);
 
     const tronscanTokens = extractTokenList(tronscanData);
     const tronscanIndex = indexTronscanTokens(tronscanTokens);
-    const rawBalances = dedupeBalances([
+    const indexedBalances = dedupeBalances([
       ...extractTrc20BalancesFromTronscan(tronscanTokens),
       ...extractTrc20BalancesFromTrongrid(accountItem),
     ]);
+
+    const balancesByToken = new Map(indexedBalances.map(item => [item.tokenId, item]));
+    for (const [index, result] of coreBalances.entries()) {
+      const tokenId = coreTokens[index];
+      if (result.status === 'fulfilled') {
+        // An authoritative zero must also replace a stale positive index value.
+        balancesByToken.set(tokenId, result.value);
+      } else if (!balancesByToken.has(tokenId)) {
+        // Absence in an index cannot confirm zero for an unactivated account.
+        throw new Error(`TRC20 balance unavailable: ${getKnownTokenMeta(tokenId)?.tokenAbbr || tokenId}`);
+      }
+    }
+    const rawBalances = dedupeBalances([...balancesByToken.values()]);
 
     if (!rawBalances.length && accountLookupFailed && tronscanLookupFailed) {
       throw new Error(translateNow('All TRC20 balance providers failed.'));
@@ -4198,6 +4262,10 @@ export async function getTrxPrice(): Promise<TrxPriceInfo> {
   };
 }
 
+export async function getTrxUsdPrice(): Promise<number> {
+  return (await getTrxMarketMeta('USD', 1)).priceInUsd ?? 0;
+}
+
 export async function getWalletSnapshot(
   address: string,
   options?: { force?: boolean }
@@ -4248,11 +4316,12 @@ export async function getWalletSnapshot(
     if (accountResult.status === 'rejected') {
       if (!isProviderRateLimitError(accountResult.reason as ProviderRequestError)) {
         console.warn(
-          'Failed to load TRX account balance, using 0 TRX fallback:',
+          'Failed to load TRX account balance; retaining the previous portfolio if available:',
           address,
           accountResult.reason
         );
       }
+      throw accountResult.reason;
     }
 
     if (trc20AssetsResult.status === 'rejected') {
@@ -4266,25 +4335,20 @@ export async function getWalletSnapshot(
 
       if (!isRateLimit) {
         console.warn(
-          'Failed to load TRC20 balances, using empty token fallback:',
+          'Failed to load TRC20 balances; retaining the previous portfolio if available:',
           address,
           trc20AssetsResult.reason
         );
       }
+      // Never cache a failed token lookup as a successful zero balance.
+      throw trc20AssetsResult.reason;
     }
 
     if (trxPriceResult.status === 'rejected') {
       console.warn('Failed to load TRX market price, using 0 USD fallback:', address, trxPriceResult.reason);
     }
 
-    const account =
-      accountResult.status === 'fulfilled'
-        ? accountResult.value
-        : {
-            address,
-            balanceSun: 0,
-            balanceTrx: 0,
-          };
+    const account = accountResult.value;
     const trc20Assets = trc20AssetsResult.status === 'fulfilled' ? trc20AssetsResult.value : [];
     const trxPrice =
       trxPriceResult.status === 'fulfilled'

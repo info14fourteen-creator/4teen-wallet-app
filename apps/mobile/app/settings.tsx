@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
 import { useFocusEffect, useRouter } from 'expo-router';
 
-import ExpandChevron from '../src/ui/expand-chevron';
 import { getLanguageLabel, useI18n } from '../src/i18n';
-import { colors, layout, radius, spacing } from '../src/theme/tokens';
-import { ui } from '../src/theme/ui';
+import { colors, radius } from '../src/theme/tokens';
 import { useNotice } from '../src/notice/notice-provider';
 import { clearAllAppCaches } from '../src/services/app-cache';
 import { ProductScreen } from '../src/ui/product-shell';
@@ -24,6 +21,8 @@ import {
 } from '../src/security/local-auth';
 import { getCachedDisplayCurrency, getDisplayCurrency } from '../src/settings/display-currency';
 import SettingsRow from '../src/ui/settings-row';
+import { isDirectBuyEnabled } from '../src/features/native-swap-access';
+import { incomingPushClientEnabled } from '../src/notice/incoming-push-subscription';
 
 const CLEAR_HOLD_MS = 3500;
 const CLEAR_DISPLAY_MAX = 114;
@@ -176,11 +175,15 @@ export default function SettingsScreen() {
               value={authValue}
               onPress={() => router.push('/authentication-method')}
             />
+            {incomingPushClientEnabled
+              ? <SettingsRow label={t('Wallet alerts')} onPress={() => router.push('/incoming-alerts')} />
+              : null}
             <SettingsRow
               label={t('Appearance')}
               value={t('Dark Side Only')}
               onPress={() => router.push('/appearance')}
             />
+            <SettingsRow label={t('App icon')} onPress={() => router.push('/app-icon')} />
 
             <ClearCacheHoldRow
               active={clearActive}
@@ -190,6 +193,11 @@ export default function SettingsScreen() {
               onPress={handleClearPress}
               onPressIn={handleClearPressIn}
               onPressOut={handleClearPressOut}
+            />
+            <SettingsRow
+              label={t('Delete wallet and data')}
+              hint={t('Delete a local wallet or all saved wallets and wallet data.')}
+              onPress={() => router.push('/delete-wallet')}
             />
           </View>
     </ProductScreen>
@@ -214,94 +222,33 @@ function ClearCacheHoldRow({
   onPressOut: () => void;
 }) {
   const { t } = useI18n();
+  const protocolSurfacesEnabled = isDirectBuyEnabled();
 
   return (
-    <Pressable
-      style={styles.clearCacheRow}
+    <SettingsRow
+      label={t('Clear cache')}
+      hint={t(
+        protocolSurfacesEnabled
+          ? 'Clears market, portfolio, history, ambassador, unlock, liquidity, asset wallet, direct-buy, and resource-pricing cache. Wallets, passcode, address book, drafts, referrals, and token settings stay untouched.'
+          : 'Clears market, portfolio, history, asset-wallet, and resource-pricing cache. Wallets, passcode, address book, drafts, and token settings stay untouched.'
+      )}
+      wrapHint
       onPress={onPress}
       onPressIn={onPressIn}
       onPressOut={onPressOut}
       disabled={clearing}
-    >
-      <>
-        {active && !clearing ? (
-          <View style={[styles.clearHoldFill, { width: fillWidth as any }]} />
-        ) : null}
-
-        <View style={styles.clearCacheRowTop}>
-          <View style={styles.clearCacheText}>
-            <Text style={ui.actionLabel}>{t('Clear cache')}</Text>
-            <Text style={styles.helperText}>
-              {t(
-                'Clears market, portfolio, history, ambassador, unlock, liquidity, asset wallet, direct-buy, and resource-pricing cache. Wallets, passcode, address book, drafts, referrals, and token settings stay untouched.'
-              )}
-            </Text>
-          </View>
-
-          {clearing ? (
-            <ActivityIndicator color={colors.white} size="small" />
-          ) : active ? (
-            <Text style={styles.clearProgressText}>{progress}%</Text>
-          ) : (
-            <ExpandChevron open={false} />
-          )}
-        </View>
-      </>
-    </Pressable>
+      underlay={active && !clearing ? (
+        <View pointerEvents="none" style={[styles.clearHoldFill, { width: fillWidth as `${number}%` }]} />
+      ) : undefined}
+      accessory={clearing ? <ActivityIndicator color={colors.white} size="small" /> :
+        active ? <Text style={styles.clearProgressText}>{progress}%</Text> : undefined}
+    />
   );
 }
 
 const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: colors.bg,
-  },
-
-  screen: {
-    flex: 1,
-    backgroundColor: colors.bg,
-    paddingHorizontal: layout.screenPaddingX,
-  },
-
-  scroll: {
-    flex: 1,
-  },
-
-  content: {
-    paddingBottom: spacing[7],
-  },
-
   list: {
     gap: 12,
-  },
-
-  clearCacheRow: {
-    minHeight: 86,
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 14,
-    position: 'relative',
-    overflow: 'hidden',
-  },
-
-  clearCacheRowTop: {
-    minHeight: 56,
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    justifyContent: 'space-between',
-    gap: 12,
-  },
-
-  clearCacheText: {
-    flex: 1,
-  },
-
-  helperText: {
-    marginTop: 6,
-    color: colors.textDim,
-    fontSize: 12,
-    lineHeight: 18,
-    fontFamily: 'Sora_600SemiBold',
   },
 
   clearHoldFill: {

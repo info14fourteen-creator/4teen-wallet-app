@@ -1,0 +1,24 @@
+name: Wallet rental quote checks
+
+on:
+  pull_request:
+    branches: [codex/ios-account-deletion]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node --test apps/api/src/services/tronixRent/quoteRequirements.test.js apps/api/src/services/tronixRent/walletRentalQuote.test.js apps/mobile/src/services/wallet/operation-fee.test.mjs apps/mobile/src/services/swap/swap-rental-pricing.test.mjs apps/mobile/src/services/swap/universal-route.test.mjs apps/mobile/src/services/energy-resale.test.mjs apps/mobile/src/services/wallet/contract-operation.test.mjs
+      - run: pnpm exec tsc --noEmit -p apps/mobile/tsconfig.json

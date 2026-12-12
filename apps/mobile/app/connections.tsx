@@ -12,11 +12,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { getCachedLanguage, getLanguageLocaleTag, translateNow, useI18n } from '../src/i18n';
 import { useNotice } from '../src/notice/notice-provider';
-import {
-  clearWalletHistoryCache,
-  getWalletHistory,
-  type WalletHistoryItem,
-} from '../src/services/tron/api';
+import type { WalletHistoryItem } from '../src/services/tron/api';
 import { getAllWalletPortfolios } from '../src/services/wallet/portfolio';
 import {
   getActiveWallet,
@@ -40,9 +36,10 @@ import useChromeLoading from '../src/ui/use-chrome-loading';
 import LottieIcon from '../src/ui/lottie-icon';
 import { openInAppBrowser } from '../src/utils/open-in-app-browser';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { loadSharedWalletHistory, useWalletHistorySnapshot } from '../src/wallet/wallet-view';
 import { formatAdaptiveDisplayCurrency } from '../src/ui/currency-format';
+import { isNativeSwapEnabled } from '../src/features/native-swap-access';
 
-const APPROVAL_HISTORY_LIMIT = 100;
 const CONNECTIONS_INFO_ARROW_SOURCE = require('../assets/icons/ui/connections_info_arrow_down.json');
 const CONNECTIONS_INFO_CROSS_SOURCE = require('../assets/icons/ui/connections_info_cross.json');
 const CONNECTIONS_INFO_ARROW_FRAMES: [number, number] = [0, 59];
@@ -146,7 +143,9 @@ function mapApprovalItem(item: WalletHistoryItem): ApprovalItem | null {
     return null;
   }
 
-  const known = KNOWN_SPENDER_INDEX[spenderAddress.toLowerCase()];
+  const known = isNativeSwapEnabled()
+    ? KNOWN_SPENDER_INDEX[spenderAddress.toLowerCase()]
+    : undefined;
 
   return {
     txHash: item.txHash,
@@ -287,7 +286,7 @@ export default function ConnectionsScreen() {
   const { t } = useI18n();
   const notice = useNotice();
   const navInsets = useNavigationInsets({ topExtra: 14 });
-  const { setPendingWalletSelectionId } = useWalletSession();
+  const { setPendingWalletSelectionId, walletChainRevisions } = useWalletSession();
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -295,7 +294,10 @@ export default function ConnectionsScreen() {
   const [walletChoices, setWalletChoices] = useState<WalletSwitcherItem[]>([]);
   const [walletOptionsOpen, setWalletOptionsOpen] = useState(false);
   const [switchingWalletId, setSwitchingWalletId] = useState<string | null>(null);
-  const [approvalItems, setApprovalItems] = useState<ApprovalItem[]>([]);
+  const history = useWalletHistorySnapshot(wallet?.address);
+  const revision = wallet ? walletChainRevisions[wallet.address] ?? 0 : 0;
+  const approvalItems = useMemo(() => (history?.items ?? []).map(mapApprovalItem)
+    .filter((item): item is ApprovalItem => Boolean(item)), [history?.items]);
   const [infoExpanded, setInfoExpanded] = useState(false);
 
   useChromeLoading((loading && !wallet) || refreshing || Boolean(switchingWalletId));
@@ -327,22 +329,13 @@ export default function ConnectionsScreen() {
       setWalletOptionsOpen(false);
 
       if (!activeWallet) {
-        setApprovalItems([]);
         return;
       }
-
-      if (force) {
-        await clearWalletHistoryCache(activeWallet.address, APPROVAL_HISTORY_LIMIT);
+      let page = await loadSharedWalletHistory(activeWallet.address, { force });
+      // Equivalent to the previous provider maximum (50), sharing cursor and rows.
+      for (let i = 0; i < 2 && page?.hasMore && page.items.length < 50; i++) {
+        page = await loadSharedWalletHistory(activeWallet.address, { more: true });
       }
-
-      const history = await getWalletHistory(activeWallet.address, {
-        force,
-        limit: APPROVAL_HISTORY_LIMIT,
-      });
-
-      setApprovalItems(
-        history.map(mapApprovalItem).filter((item): item is ApprovalItem => Boolean(item))
-      );
     } catch (error) {
       console.warn(error);
       notice.showErrorNotice(t('Connections failed to load.'), 2600);
@@ -357,6 +350,9 @@ export default function ConnectionsScreen() {
       void load();
     }, [load])
   );
+  useFocusEffect(useCallback(() => {
+    if (wallet?.address && revision) void loadSharedWalletHistory(wallet.address).catch(() => {});
+  }, [wallet?.address, revision]));
 
   const handleRefresh = useCallback(() => {
     setRefreshing(true);

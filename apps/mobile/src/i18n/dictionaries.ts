@@ -1,4 +1,11 @@
 import type { AppLanguageCode } from './index';
+import { CONFIRMATION_COPY, SWAP_CANCELLATION_COPY } from './confirmation-copy';
+import { SWAP_DISCLOSURE_SLICES } from './swap-disclosure-slices';
+import { PROTOCOL_READONLY_SLICES } from './protocol-readonly-slices';
+import { IOS_EXCHANGE_INFO_SLICES } from './ios-exchange-info-slices';
+import { WALLET_DELETION_SLICES } from './wallet-deletion-slices';
+import { TRANSACTION_NOTES_SLICES } from './transaction-notes-slices';
+import { OPERATION_NOTICE_COPY } from './operation-notice-copy';
 import {
   PROTOCOL_SLICE_AR,
   PROTOCOL_SLICE_DE,
@@ -810,6 +817,7 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Fallback funding wallet that can top up the operator if rental needs extra TRX.':
       'Резервный кошелек пополнения, который может добавить TRX кошельку оператора, если для аренды нужен дополнительный TRX.',
     'Gas Station deposit': 'Депозит Gas Station',
+    'Resource rental pool': 'Пул аренды ресурсов',
     'provider {{account}} · automatic rental pool': 'провайдер {{account}} · автоматический пул аренды',
     'Automatic rental pool': 'Автоматический пул аренды',
     'Loading live allocation readiness for the ambassador engine...':
@@ -1338,8 +1346,8 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
       '4TEEN Wallet — это некастодиальное приложение с доступом к ончейн-инструментам, токенам и функциям экосистемы.',
     'By using the application, you agree to these Terms of Service.':
       'Используя приложение, вы соглашаетесь с этими Условиями использования.',
-    'Contact: info@4teen.me • +1 646-217-8070 • https://4teen.me':
-      'Контакты: info@4teen.me • +1 646-217-8070 • https://4teen.me',
+    'Contact:  support@4teen.me • +998 95 792 02 87 • https://4teen.me':
+      'Контакты:  support@4teen.me • +998 95 792 02 87 • https://4teen.me',
     '2. Nature of the Application': '2. Суть приложения',
     'Interface, not control layer': 'Интерфейс, а не слой контроля',
     'Wallet creation and import': 'Создание и импорт кошелька',
@@ -1790,6 +1798,60 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Delete': 'Удалить',
     'Direct buy failed.': 'Не удалось выполнить прямую покупку.',
     'Direct buy transaction sent.': 'Транзакция прямой покупки отправлена.',
+    'BUY confirmed.': 'Покупка подтверждена.',
+    '{{operation}} failed on TRON.': 'Операция «{{operation}}» не прошла в сети TRON.',
+    '{{operation}} confirmed on TRON.': 'Операция «{{operation}}» подтверждена в сети TRON.',
+    'Ambassador registration': 'Регистрация амбассадора',
+    'Ambassador withdrawal': 'Вывод наград амбассадора',
+    'Continue in background': 'Продолжить в фоне',
+    'Unfinished swap': 'Незавершённый обмен',
+    'Unfinished transfer': 'Незавершённый перевод',
+    'Rental payment sent. Waiting for Energy and Bandwidth…': 'Аренда оплачена. Ждём Energy и Bandwidth…',
+    'The paid rental has expired. Do not pay again.': 'Оплаченная аренда истекла. Не оплачивайте её повторно.',
+    'Swap resources changed. Review the updated fee. No rental payment was sent.': 'Расход ресурсов изменился. Проверьте обновлённую комиссию. Оплата аренды не отправлена.',
+    'Resources do not cover both swap steps. Approval was not sent.': 'Не хватает ресурсов на оба шага обмена. Разрешение не отправлено.',
+    'Rental quote no longer covers both swap steps. No payment was sent.': 'Котировка больше не покрывает оба шага обмена. Оплата не отправлена.',
+    'Bandwidth fee for the rental payment changed. No payment was sent.': 'Комиссия Bandwidth за платёж аренды изменилась. Оплата не отправлена.',
+    'The paid rental expired before the swap was sent. You can close this swap without paying again.':
+      'Аренда истекла до отправки обмена. Этот обмен можно закрыть без новой оплаты.',
+    'Maximum extra network fee after rental': 'Максимальная доплата сети после аренды',
+    'Maximum total fee': 'Максимальная общая комиссия',
+    'Rental delivered. Reopen the original operation to continue.': 'Ресурсы доставлены. Откройте исходную операцию, чтобы продолжить.',
+    'BUY sent. Waiting for network confirmation.': 'Покупка отправлена. Ждём подтверждения сети.',
+    'Confirmation is pending. Do not send another payment.': 'Ждём подтверждения. Не отправляйте повторный платёж.',
+    'The previous rental no longer covers this swap. No new payment was sent.': 'Оставшихся ресурсов аренды не хватает для обмена. Новый платёж не отправлен.',
+    'Rental already paid. No second rental payment.': 'Аренда уже оплачена. Повторного списания не будет.',
+    'Use the original swap pair, amount, and price tolerance to resume the paid rental.': 'Чтобы продолжить с оплаченной арендой, укажите исходную пару, сумму и допуск цены.',
+    'The previous swap has a paid rental. Resume it without paying again, or close it if it was not sent.': 'Аренда для предыдущего обмена оплачена. Продолжите без повторной оплаты или закройте обмен, если он не был отправлен.',
+    'The saved rental no longer covers this swap. No new payment was sent.': 'Ресурсов оплаченной аренды больше не хватает. Новый платёж не отправлен.',
+    'Resume previous swap': 'Продолжить предыдущий обмен',
+    'Close previous swap': 'Закрыть предыдущий обмен',
+    'Close previous swap?': 'Закрыть предыдущий обмен?',
+    'Unable to restore the original swap.': 'Не удалось восстановить предыдущий обмен.',
+    'This closes the unfinished swap locally. The rental payment and its history will remain; no refund is sent.': 'Незавершённый обмен будет закрыт на этом устройстве. Платёж за аренду и его история сохранятся; возврата не будет.',
+    'The previous swap cannot be closed yet. Check its status first.': 'Предыдущий обмен пока нельзя закрыть. Сначала проверьте его статус.',
+    'The original wallet is no longer available.': 'Исходный кошелёк больше недоступен.',
+    'The paid rental could not be used. Check the original order.': 'Не удалось использовать оплаченную аренду. Проверьте исходный заказ.',
+    'Check status': 'Проверить статус',
+    'Resume paid transfer': 'Продолжить перевод',
+    'Checking the paid rental before sending…': 'Проверяем оплаченную аренду перед отправкой…',
+    'Rental paid. Authenticate to resume the original transfer without paying for another rental.':
+      'Аренда оплачена. Подтвердите личность, чтобы продолжить исходный перевод без повторной оплаты аренды.',
+    'The paid rental was delivered, but the required resources are no longer available. The transfer was not sent.':
+      'Ресурсы по оплаченной аренде были предоставлены, но сейчас их не хватает для перевода. Перевод не отправлен.',
+    'A paid rental is saved. Use the original wallet, token, recipient, and amount to resume.':
+      'Оплата аренды сохранена. Чтобы продолжить, используйте исходный кошелёк и укажите те же токен, получателя и сумму.',
+    'The original paid transfer could not be verified. Check its status before trying again.':
+      'Не удалось проверить исходный перевод с оплаченной арендой. Проверьте его статус перед повторной попыткой.',
+    'Close previous transfer': 'Закрыть предыдущий перевод',
+    'Closing keeps the rental in history. No transfer, new payment, or refund is sent.':
+      'Аренда останется в истории. Перевод, новый платёж и возврат не отправляются.',
+    'The previous transfer could not be closed. Check its status before trying again.':
+      'Не удалось закрыть предыдущий перевод. Проверьте его статус перед повторной попыткой.',
+    'A previous transfer needs confirmation. No new payment was sent.': 'Статус предыдущего перевода ещё проверяется. Новый платёж не отправлен.',
+    'Resource delivery is paused. The transfer was not sent. Do not pay again.': 'Выдача ресурсов остановлена. Перевод не отправлен. Не оплачивайте аренду повторно.',
+    'Rental refund is in progress. The transfer was not sent.': 'Возврат оплаты за аренду в обработке. Перевод не отправлен.',
+    'Rental payment was refunded. The transfer was not sent.': 'Оплата за аренду возвращена. Перевод не отправлен.',
     'Disable {{label}}': 'Отключить {{label}}',
     'EXECUTE': 'ИСПОЛНИТЬ',
     'EXECUTION REVIEW': 'ОБЗОР ИСПОЛНЕНИЯ',
@@ -1797,6 +1859,13 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Energy is live. Sending ambassador registration...': 'Энергия пришла. Регистрируем амбассадора...',
     'Energy is live. Sending buy transaction...': 'Энергия пришла. Отправляем покупку...',
     'Energy is live. Sending transfer...': 'Энергия пришла. Отправляем перевод...',
+    'Transaction fee': 'Комиссия за транзакцию',
+    'no more than {{amount}} TRX': 'но не более {{amount}} TRX',
+    'Calculating...': 'Расчёт...',
+    'Preparing transfer...': 'Подготовка перевода...',
+    'Sending transfer...': 'Отправка перевода...',
+    'Unable to calculate transaction fee. Please try again.': 'Не удалось рассчитать комиссию. Попробуйте ещё раз.',
+    'Not enough TRX. Top up at least {{amount}} TRX first.': 'Недостаточно TRX. Пополните кошелёк минимум на {{amount}} TRX.',
     'Energy is live. Sending withdrawal...': 'Энергия пришла. Отправляем вывод...',
     'Energy is live. Starting swap...': 'Энергия пришла. Запускаем обмен...',
     'Energy is live. Triggering liquidity...': 'Энергия пришла. Запускаем ликвидность...',
@@ -2040,6 +2109,7 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'No wallet available.': 'Нет доступного кошелька.',
     'Fingerprint': 'Отпечаток пальца',
     'TRX Available': 'TRX доступно',
+    'TRX required (estimated)': 'Нужно TRX (оценка)',
     'You have enough resources for this action. Extra burn is unlikely.':
       'У вас достаточно ресурсов для этого действия. Дополнительное сжигание маловероятно.',
     'No pending allocation rows.': 'Нет строк с ожидающим распределением.',
@@ -2236,6 +2306,8 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
       'Средства из прямых покупок приходят в это хранилище как распределенный TRX, а не только как видимые переводы 4TEEN.',
     '—': '—',
     '{{token}} sent. It will appear in history shortly.': '{{token}} отправлен. Скоро он появится в истории.',
+    'Transfer submitted. Confirmation is pending; check history before sending again.':
+      'Перевод отправлен. Подтверждение ожидается; проверьте историю перед повторной отправкой.',
     'transfer': 'перевод',
     'swap': 'обмен',
     '24h': '24ч',
@@ -4996,3 +5068,74 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     ...REMAINING_SLICE_KO,
   },
 };
+
+for (const [language, disclosure] of Object.entries(SWAP_DISCLOSURE_SLICES)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, disclosure);
+}
+
+for (const [language, copy] of Object.entries(PROTOCOL_READONLY_SLICES)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+for (const [language, copy] of Object.entries(IOS_EXCHANGE_INFO_SLICES)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+for (const [language, copy] of Object.entries(WALLET_DELETION_SLICES)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+for (const [language, copy] of Object.entries(TRANSACTION_NOTES_SLICES)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+const feeCeilings: Record<AppLanguageCode, string> = {
+  en: 'no more than {{amount}} TRX',
+  ru: 'но не более {{amount}} TRX',
+  uz: '{{amount}} TRX dan oshmaydi',
+  tr: 'en fazla {{amount}} TRX',
+  de: 'höchstens {{amount}} TRX',
+  fr: 'au maximum {{amount}} TRX',
+  es: 'como máximo {{amount}} TRX',
+  it: 'non oltre {{amount}} TRX',
+  pt: 'no máximo {{amount}} TRX',
+  nl: 'maximaal {{amount}} TRX',
+  pl: 'nie więcej niż {{amount}} TRX',
+  ar: 'بحد أقصى \u2066{{amount}} TRX\u2069',
+  hi: 'अधिकतम {{amount}} TRX',
+  ja: '最大 {{amount}} TRX',
+  'zh-CN': '不超过 {{amount}} TRX',
+  ko: '최대 {{amount}} TRX',
+};
+
+for (const [language, ceiling] of Object.entries(feeCeilings)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, {
+    'no more than {{amount}} TRX': ceiling,
+  });
+}
+
+for (const [language, copy] of Object.entries(CONFIRMATION_COPY)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ?? {}, copy);
+}
+
+for (const [language, copy] of Object.entries(SWAP_CANCELLATION_COPY)) {
+  Object.assign(dictionaries[language as AppLanguageCode] ??= {}, copy);
+}
+
+for (const [language, copy] of Object.entries(OPERATION_NOTICE_COPY)) {
+  const code = language as AppLanguageCode;
+  dictionaries[code] ??= {};
+  for (const [key, value] of Object.entries(copy)) {
+    dictionaries[code]![key] = code === 'en' ? value.replace(/^Operation: /, '') : value;
+  }
+}
+
+const withoutRental: Record<AppLanguageCode, string> = {
+  en: 'Without rental', ru: 'Без аренды', uz: 'Ijarasiz', tr: 'Kiralama olmadan',
+  de: 'Ohne Miete', fr: 'Sans location', es: 'Sin alquiler', it: 'Senza noleggio',
+  pt: 'Sem aluguel', nl: 'Zonder huur', pl: 'Bez wynajmu', ar: 'بدون استئجار',
+  hi: 'किराये के बिना', ja: 'レンタルなし', 'zh-CN': '不租用资源', ko: '임대 없이',
+};
+for (const [language, copy] of Object.entries(withoutRental)) {
+  (dictionaries[language as AppLanguageCode] ??= {})['Without rental'] = copy;
+}

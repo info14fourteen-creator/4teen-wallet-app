@@ -23,6 +23,12 @@ import { ensureSigningWalletActive } from '../services/wallet/storage';
 import { shouldHideFooterByRoute } from './navigation-routes';
 import FourteenWalletLoader from './fourteen-wallet-loader';
 import LottieIcon from './lottie-icon';
+import {
+  getCoreWalletUtilityAction,
+  getWalletGrowthAction,
+  getWalletGrowthPrimaryAction,
+  getWalletOverviewAction,
+} from '../features/native-swap-access';
 
 const footerHomeCoreSource = require('../../assets/icons/footer/footer_home_orange.json');
 const footerHomeGridSource = require('../../assets/icons/footer/footer_home_red.json');
@@ -138,6 +144,13 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
   const notice = useNotice();
   const { hasWallet, activeWalletKind, footerTickerItems, chromeLoaderVisible } = useWalletSession();
   const { t } = useI18n();
+  const coreUtilityAction = getCoreWalletUtilityAction();
+  const walletGrowthAction = getWalletGrowthAction();
+  const growthPrimaryAction = getWalletGrowthPrimaryAction();
+  const walletOverviewAction = getWalletOverviewAction();
+  const showGrowthMenu = walletGrowthAction.kind !== 'assets';
+  const showSwapIcon = coreUtilityAction.route === '/swap';
+  const showBuyAction = growthPrimaryAction.route === '/buy';
 
   const [barWidth, setBarWidth] = useState(0);
   const [tickerIndex, setTickerIndex] = useState(0);
@@ -210,12 +223,17 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
     pathname === '/backup-private-key' ||
     pathname === '/multisig-transactions' ||
     pathname === '/connections';
-  const isSwapActive = pathname === '/swap' || pathname === '/swap-confirm';
+  const isCoreUtilityActive =
+    coreUtilityAction.kind === 'swap'
+      ? pathname === '/swap' || pathname === '/swap-confirm'
+      : pathname === coreUtilityAction.route;
   const isEarnRoute =
     pathname === '/buy' ||
     pathname === '/buy-confirm' ||
     pathname === '/airdrop' ||
-    pathname === '/ambassador-program';
+    pathname === '/ambassador-program' ||
+    pathname === '/ambassador-confirm' ||
+    pathname === '/ambassador-withdraw-confirm';
   const footerModeFromPath: FooterMode = isEarnRoute ? 'earn' : isHomeRoute ? 'home' : 'core';
   const footerMode: FooterMode = footerModeFromPath;
   const footerModeMeta = useMemo(() => {
@@ -389,8 +407,13 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
     return null;
   }
 
-  const goHome = () => router.replace('/unlock-timeline' as any);
+  const goHome = () => router.replace(walletOverviewAction.route as any);
   const goHomeFromFooter = () => {
+    if (walletOverviewAction.kind === 'wallets') {
+      goHome();
+      return;
+    }
+
     playFirstAnimationThen(
       {
         source: footerHomeCoreSource,
@@ -458,13 +481,20 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
 
     router.push('/swap' as any);
   };
-  const goBuy = () => router.push('/buy' as any);
+  const goCoreUtility = () => router.push(coreUtilityAction.route as any);
+  const goWalletGrowth = () => router.push(walletGrowthAction.route as any);
+  const goGrowthPrimary = () => router.push(growthPrimaryAction.route as any);
   const goAirdrop = () => router.push('/airdrop' as any);
   const goAmbassador = () => router.push('/ambassador-program' as any);
   const goUnlock = () => router.push('/unlock-timeline' as any);
   const goLiquidity = () => router.push('/liquidity-controller' as any);
   const goInfo = () => router.push('/earn' as any);
   const goEarnFromFooter = () => {
+    if (walletGrowthAction.kind === 'assets') {
+      goWalletGrowth();
+      return;
+    }
+
     playLastAnimationThen(
       {
         source: footerEarnOrangeSource,
@@ -479,7 +509,7 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
         });
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
-            goBuy();
+            goWalletGrowth();
           });
         });
       }
@@ -555,16 +585,31 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
       : footerMode === 'earn'
         ? [
             {
-              label: t('BUY'),
-              active: pathname === '/buy' || pathname === '/buy-confirm',
-              icon: 'cart-outline',
-              activeIcon: 'cart',
-              animatedSource: pathname === '/buy' || pathname === '/buy-confirm' ? footerBuySource : footerBuyIdleSource,
-              animatedFrame: pathname === '/buy' || pathname === '/buy-confirm' ? 89 : 149,
-              pressAnimatedSource: footerBuySource,
-              pressAnimationFrames: [0, 89],
-              pressAnimationSpeed: 2,
-              onPress: goBuy,
+              label: t(growthPrimaryAction.labelKey),
+              active:
+                showBuyAction
+                  ? pathname === '/buy' || pathname === '/buy-confirm'
+                  : pathname === '/manage-crypto',
+              icon: showBuyAction ? 'cart-outline' : 'view-grid-outline',
+              activeIcon: showBuyAction ? 'cart' : 'view-grid',
+              animatedSource:
+                showBuyAction
+                  ? pathname === '/buy' || pathname === '/buy-confirm'
+                    ? footerBuySource
+                    : footerBuyIdleSource
+                  : undefined,
+              animatedFrame:
+                showBuyAction
+                  ? pathname === '/buy' || pathname === '/buy-confirm'
+                    ? 89
+                    : 149
+                  : undefined,
+              pressAnimatedSource:
+                showBuyAction ? footerBuySource : undefined,
+              pressAnimationFrames:
+                showBuyAction ? [0, 89] : undefined,
+              pressAnimationSpeed: showBuyAction ? 2 : undefined,
+              onPress: goGrowthPrimary,
             },
             {
               label: t('AIRDROP'),
@@ -602,12 +647,18 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
           ]
         : [
             {
-            label: t('HOME'),
-            active: false,
-            icon: 'home-variant-outline',
-            activeIcon: 'home-variant',
-            animatedSource: footerHomeCoreSource,
-            animatedProgress: 0,
+            label: t(walletOverviewAction.labelKey),
+            active:
+              walletOverviewAction.kind === 'wallets' && pathname === '/wallet-manager',
+            icon:
+              walletOverviewAction.kind === 'protocol'
+                ? 'home-variant-outline'
+                : 'wallet-outline',
+            activeIcon:
+              walletOverviewAction.kind === 'protocol' ? 'home-variant' : 'wallet',
+            animatedSource:
+              walletOverviewAction.kind === 'protocol' ? footerHomeCoreSource : undefined,
+            animatedProgress: walletOverviewAction.kind === 'protocol' ? 0 : undefined,
             onPress: goHomeFromFooter,
           },
             {
@@ -623,24 +674,30 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
               onPress: goSend,
             },
             {
-              label: t('SWAP'),
-              active: isSwapActive,
-              icon: 'swap-horizontal',
-              activeIcon: 'swap-horizontal-bold',
-              animatedSource: footerSwapSource,
-              animatedFrame: 119,
-              pressAnimatedSource: footerSwapSource,
-              pressAnimationFrames: [0, 119],
-              pressAnimationSpeed: 2,
-              onPress: guardedGoSwap,
+              label: t(coreUtilityAction.labelKey),
+              active: isCoreUtilityActive,
+              icon: showSwapIcon ? 'swap-horizontal' : coreUtilityAction.kind === 'assets' ? 'view-grid-outline' : 'web',
+              activeIcon: showSwapIcon ? 'swap-horizontal-bold' : coreUtilityAction.kind === 'assets' ? 'view-grid' : 'web',
+              animatedSource:
+                showSwapIcon ? footerSwapSource : undefined,
+              animatedFrame: showSwapIcon ? 119 : undefined,
+              pressAnimatedSource:
+                showSwapIcon ? footerSwapSource : undefined,
+              pressAnimationFrames:
+                showSwapIcon ? [0, 119] : undefined,
+              pressAnimationSpeed: showSwapIcon ? 2 : undefined,
+              onPress: coreUtilityAction.kind === 'swap' ? guardedGoSwap : goCoreUtility,
             },
             {
-              label: t('EARN'),
-              active: false,
-              icon: 'chart-line',
-              activeIcon: 'chart-line-variant',
-              animatedSource: footerEarnOrangeSource,
-              animatedFrame: 0,
+              label: t(walletGrowthAction.labelKey),
+              active:
+                walletGrowthAction.kind === 'assets' && pathname === '/manage-crypto',
+              icon: showGrowthMenu ? 'chart-line' : 'wallet-outline',
+              activeIcon:
+                showGrowthMenu ? 'chart-line-variant' : 'wallet',
+              animatedSource:
+                showGrowthMenu ? footerEarnOrangeSource : undefined,
+              animatedFrame: showGrowthMenu ? 0 : undefined,
               onPress: goEarnFromFooter,
             },
           ];
@@ -852,7 +909,8 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
                     style={styles.navIcon}
                   />
                 )}
-                <Text style={[styles.label, footerItems[0].active && { color: footerActiveColor, opacity: 1 }]}>
+                <Text numberOfLines={1} ellipsizeMode="tail" adjustsFontSizeToFit minimumFontScale={0.72}
+                  style={[styles.label, footerItems[0].active && { color: footerActiveColor, opacity: 1 }]}>
                   {footerItems[0].label}
                 </Text>
               </TouchableOpacity>
@@ -911,6 +969,10 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
               </Animated.View>
 
               <Text
+                numberOfLines={1}
+                ellipsizeMode="tail"
+                adjustsFontSizeToFit
+                minimumFontScale={0.72}
                 style={[
                   styles.centerLabel,
                   isWalletActive && { color: footerActiveColor },
@@ -1044,7 +1106,8 @@ export default function FooterNav({ forceVisible = false, style }: FooterNavProp
                     style={styles.navIcon}
                   />
                 )}
-                <Text style={[styles.label, footerItems[3].active && { color: footerActiveColor, opacity: 1 }]}>
+                <Text numberOfLines={1} ellipsizeMode="tail" adjustsFontSizeToFit minimumFontScale={0.72}
+                  style={[styles.label, footerItems[3].active && { color: footerActiveColor, opacity: 1 }]}>
                   {footerItems[3].label}
                 </Text>
               </TouchableOpacity>
@@ -1102,7 +1165,8 @@ function FooterItem({
           style={styles.navIcon}
         />
       )}
-      <Text style={[styles.label, active && { color: activeColor, opacity: 1 }]}>{label}</Text>
+      <Text numberOfLines={1} ellipsizeMode="tail" adjustsFontSizeToFit minimumFontScale={0.72}
+        style={[styles.label, active && { color: activeColor, opacity: 1 }]}>{label}</Text>
     </TouchableOpacity>
   );
 }
@@ -1224,6 +1288,8 @@ const styles = StyleSheet.create({
   },
 
   label: {
+    textTransform: 'uppercase',
+    alignSelf: 'stretch',
     fontSize: 9,
     lineHeight: 11,
     fontFamily: 'Sora_600SemiBold',
@@ -1281,6 +1347,8 @@ const styles = StyleSheet.create({
   },
 
   centerLabel: {
+    textTransform: 'uppercase',
+    alignSelf: 'stretch',
     marginTop: 7,
     fontSize: 11,
     lineHeight: 13,

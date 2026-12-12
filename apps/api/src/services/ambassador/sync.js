@@ -16,11 +16,11 @@ function toText(value, fallback = '0') {
   return text || fallback;
 }
 
-async function syncAmbassador(ambassadorWallet) {
-  const onChain = await readAmbassadorDashboardOnChain(ambassadorWallet);
+async function syncAmbassador(ambassadorWallet, options) {
+  const onChain = await readAmbassadorDashboardOnChain(ambassadorWallet, options);
   const summary = onChain?.summary || null;
 
-  if (!summary) {
+  if (!summary || (options?.confirmed && !summary.exists_on_chain)) {
     return null;
   }
 

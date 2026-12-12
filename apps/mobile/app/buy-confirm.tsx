@@ -1,3 +1,7 @@
+import { formatOperationSun } from '../src/services/wallet/operation-fee';
+import { OperationFeeDetails } from '../src/ui/operation-fee-details';
+import { useOperationFee } from '../src/services/wallet/use-operation-fee';
+import { contractRentalDeficit } from '../src/services/wallet/transfer-fee';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -15,16 +19,22 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
+import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
+import { useOperationNotice } from '../src/ui/use-operation-notice';
+import { usePendingDebitLabel } from '../src/ui/wallet-operation-status';
+import { RentalDeliveryFailedError, RentalDeliveryPendingError } from '../src/services/energy-resale';
+import { operationHashFromJournal, pendingDebits, type PendingDebit } from '../src/services/wallet/pending-debit';
+import { getRecordedTransfer } from '../src/services/wallet/recorded-transfer';
+import { readPendingBuy } from '../src/services/wallet/operation-ledger';
+import { rawToDecimalString } from '../src/services/wallet/send';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
-import EnergyResaleCard from '../src/ui/energy-resale-card';
-import ConfirmNetworkLoadCard from '../src/ui/confirm-network-load-card';
 import { useNavigationInsets } from '../src/ui/navigation';
 import { useBottomInset } from '../src/ui/use-bottom-inset';
 import useChromeLoading from '../src/ui/use-chrome-loading';
 import { goBackOrReplace } from '../src/ui/safe-back';
 import { colors, layout, radius } from '../src/theme/tokens';
-import { ui } from '../src/theme/ui';
 import { useNotice } from '../src/notice/notice-provider';
 import { getCachedLanguage, getLanguageLocaleTag, translateNow, useI18n } from '../src/i18n';
 import {
@@ -33,26 +43,25 @@ import {
   formatDirectBuyDate,
   formatDirectBuyPrice,
   parseDirectBuyAmount,
-  type DirectBuyReceipt,
+  confirmRecordedDirectBuy,
   type DirectBuyReview,
 } from '../src/services/direct-buy';
-import {
-  clearDirectBuyDraft,
-  getDirectBuyDraft,
-} from '../src/services/direct-buy-draft';
+import { getDirectBuyDraft } from '../src/services/direct-buy-draft';
 import { getBiometricsEnabled, verifyPasscode } from '../src/security/local-auth';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { getActiveWallet } from '../src/services/wallet/storage';
+import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
 import { clearWalletRuntimeCaches, FOURTEEN_LOGO, TRX_LOGO } from '../src/services/tron/api';
 import { submitReferralAttribution } from '../src/services/referral';
 import { waitForBuyerAmbassadorBinding } from '../src/services/ambassador';
 import {
   getEnergyResaleQuote,
   rentEnergyForPurpose,
+  completeEnergyRental,
   type EnergyResaleQuote,
 } from '../src/services/energy-resale';
 import {
   formatTrxFromSunAmount,
-  getAvailableResource,
 } from '../src/services/wallet/resources';
 
 function resolveParam(value: string | string[] | undefined) {
@@ -70,6 +79,12 @@ function formatTokenAmount(value: number, maximumFractionDigits = 6) {
     minimumFractionDigits: 2,
     maximumFractionDigits,
   });
+}
+
+async function hasDifferentPendingBuy(review: DirectBuyReview) {
+  const pending = await readPendingBuy(review.wallet.address);
+  return Boolean(pending && (pending.txId || pending.buyContract !== review.contractAddress ||
+    pending.buyAmountSun !== Math.round(review.amountTrxValue * 1_000_000)));
 }
 
 function formatCompactHeroAmount(value: number) {
@@ -121,13 +136,14 @@ function formatLockReleaseParts(unixSeconds: number) {
   };
 }
 
-export default function BuyConfirmScreen() {
+function AndroidBuyConfirmScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{
     amountTrx?: string | string[];
     contractAddress?: string | string[];
   }>();
   const notice = useNotice();
+  const confirmedNotice = useOperationNotice();
   const { t } = useI18n();
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const contentBottomInset = useBottomInset();
@@ -137,18 +153,10 @@ export default function BuyConfirmScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [review, setReview] = useState<DirectBuyReview | null>(null);
-  const [receipt, setReceipt] = useState<DirectBuyReceipt | null>(null);
-  const [attributionStatus, setAttributionStatus] = useState<{
-    state: 'submitted' | 'skipped-no-referral' | 'pending-error';
-    slug?: string | null;
-    message?: string;
-  } | null>(null);
-  const [controllerBindingStatus, setControllerBindingStatus] = useState<{
-    state: 'bound' | 'not-bound-yet' | 'pending-error';
-    ambassadorWallet?: string | null;
-    message?: string;
-  } | null>(null);
+  const [awaitingReceipt, setAwaitingReceipt] = useState(false);
+  const buyInFlight = useRef(false);
   const [errorText, setErrorText] = useState('');
+  const [previousBuyWalletId, setPreviousBuyWalletId] = useState<string | null>(null);
   const [passcodeOpen, setPasscodeOpen] = useState(false);
   const [passcodeEntryOpen, setPasscodeEntryOpen] = useState(false);
   const [passcodeDigits, setPasscodeDigits] = useState('');
@@ -158,36 +166,52 @@ export default function BuyConfirmScreen() {
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
+  const operationFee = useOperationFee({ wallet: review?.wallet.address, purpose: 'direct_buy',
+    burnSun: review?.resources.estimatedBurnSun, resources: review?.resources, quote: energyQuote, loading: energyQuoteLoading });
+  const feeText = operationFee.plan
+    ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
+    : t('Calculating...');
   const [energyRenting, setEnergyRenting] = useState(false);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
   const [pendingApprovalMode, setPendingApprovalMode] = useState<'buy' | 'rent'>('buy');
   const preserveNoticeOnExitRef = useRef(false);
+  const { runApproved, continueApproved, warnIfActive } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
   const burnWarningShownRef = useRef(false);
   useChromeLoading(loading || refreshing);
 
-  const energyAvailable = review ? getAvailableResource(review.resources.available, 'energy') : 0;
-  const bandwidthAvailable = review
-    ? getAvailableResource(review.resources.available, 'bandwidth')
-    : 0;
   const lockReleaseParts = review ? formatLockReleaseParts(review.lockReleaseAt) : null;
-  const hasTrxForBurn = Boolean(review?.trxCoverage.canCoverBurn);
+  const missingTrxSun = review && operationFee.plan ? Math.max(0,
+    Math.round(review.amountTrxValue * 1_000_000) + operationFee.plan.feeSun -
+    review.trxCoverage.trxBalanceSun) : 0;
+  const hasTrxForBurn = Boolean(operationFee.plan && !missingTrxSun);
   const canRentResources = Boolean(
-    review &&
-      (review.resources.estimatedEnergy > 0 || review.resources.estimatedBandwidth > 0)
-  );
-  const hasResourceShortfall = Boolean(
     review &&
       (review.resources.energyShortfall > 0 || review.resources.bandwidthShortfall > 0)
   );
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
+  const pendingDebitLabel = usePendingDebitLabel(review?.wallet.address, 'direct_buy');
+  const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
+
+  const finishBuy = useCallback(async (txId: string, wallet: string, isBackground: () => boolean = () => false) => {
+    pendingDebits.settleReceipt(wallet, 'direct_buy', txId, 'confirmed');
+    clearWalletRuntimeCaches(wallet);
+    triggerWalletDataRefresh(wallet);
+    preserveNoticeOnExitRef.current = true;
+    confirmedNotice(txId, wallet, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Buy') }), '/wallet', isBackground());
+    // Journal cleanup must not delay or replace the confirmed result.
+    await completeEnergyRental('direct_buy', wallet, txId).catch(error => console.warn('[4TEEN] BUY cleanup pending', error));
+    void submitReferralAttribution({ txHash: txId, buyerWallet: wallet }).catch(() => {});
+    void waitForBuyerAmbassadorBinding({ buyerWallet: wallet }).catch(() => {});
+  }, [confirmedNotice, t, triggerWalletDataRefresh]);
 
   const load = useCallback(async () => {
+    let walletAddress: string | undefined;
     try {
       setLoading(true);
       setErrorText('');
-
+      setPreviousBuyWalletId(null);
       const routeAmountTrx = resolveParam(params.amountTrx).trim();
       const routeContractAddress = resolveParam(params.contractAddress).trim();
       const storedDraft = await getDirectBuyDraft();
@@ -207,18 +231,40 @@ export default function BuyConfirmScreen() {
         throw new Error(t('Buy request is missing. Go back and build it again.'));
       }
 
+      const wallet = await getActiveWallet();
+      walletAddress = wallet?.address;
+      const txId = wallet && await confirmRecordedDirectBuy(wallet.address, draft);
+      if (wallet && txId) {
+        await finishBuy(txId, wallet.address);
+        return;
+      }
+      setAwaitingReceipt(false);
+
       const nextReview = await buildDirectBuyReview({
         trxAmount: draft.amountTrx,
         contractAddress: draft.contractAddress,
       });
+      if (await hasDifferentPendingBuy(nextReview).catch(() => true)) setPreviousBuyWalletId(nextReview.wallet.id);
       setReview(nextReview);
     } catch (error) {
+      if (error instanceof ConfirmationPendingError) {
+        setAwaitingReceipt(true);
+        notice.showNeutralNotice(t('BUY sent. Waiting for network confirmation.'), 4000);
+        return;
+      }
+      if (error instanceof TransactionFailedError && walletAddress) {
+        pendingDebits.settleReceipt(walletAddress, 'direct_buy', error.txId, 'failed');
+        const message = t('{{operation}} failed on TRON.', { operation: t('Operation: Buy') });
+        preserveNoticeOnExitRef.current = true;
+        notice.showOperationResult(error.txId, 'error', message, walletAddress);
+      }
+      setAwaitingReceipt(false);
       setReview(null);
       setErrorText(error instanceof Error ? error.message : t('Failed to build buy confirmation.'));
     } finally {
       setLoading(false);
     }
-  }, [params.amountTrx, params.contractAddress, t]);
+  }, [finishBuy, notice, params.amountTrx, params.contractAddress, t]);
 
   const loadBiometricsState = useCallback(async () => {
     try {
@@ -272,15 +318,21 @@ export default function BuyConfirmScreen() {
   }, [notice, setChromeHidden]);
 
   useEffect(() => {
-    if (!review) return;
+    if (!awaitingReceipt || submitting || loading) return;
+    const timer = setTimeout(() => { void load(); }, 2500);
+    return () => clearTimeout(timer);
+  }, [awaitingReceipt, load, loading, submitting]);
 
-    if (!review.trxCoverage.canCoverBurn) {
+  useEffect(() => {
+    if (!review || !operationFee.plan) return;
+
+    if (missingTrxSun > 0) {
       if (burnWarningShownRef.current) return;
 
       burnWarningShownRef.current = true;
       notice.showErrorNotice(
         t('Not enough TRX for buy value and network burn. Top up at least {{amount}} TRX first.', {
-          amount: formatTrxFromSunAmount(review.trxCoverage.missingTrxSun),
+          amount: formatTrxFromSunAmount(missingTrxSun),
         }),
         3400
       );
@@ -289,7 +341,7 @@ export default function BuyConfirmScreen() {
 
     burnWarningShownRef.current = false;
     notice.hideNotice();
-  }, [notice, review, t]);
+  }, [missingTrxSun, notice, operationFee.plan, review, t]);
 
   const handleRefresh = useCallback(async () => {
     try {
@@ -313,9 +365,7 @@ export default function BuyConfirmScreen() {
     getEnergyResaleQuote({
       purpose: 'direct_buy',
       wallet: review.wallet.address,
-      requiredEnergy: review.resources.energyShortfall || review.resources.estimatedEnergy,
-      requiredBandwidth:
-        review.resources.bandwidthShortfall || review.resources.estimatedBandwidth,
+      ...contractRentalDeficit(review.resources),
     }).then((quote) => {
       if (!cancelled) setEnergyQuote(quote);
     }).finally(() => {
@@ -327,8 +377,11 @@ export default function BuyConfirmScreen() {
     };
   }, [canRentResources, review]);
 
-  const performRentEnergy = useCallback(async () => {
-    if (!review || !energyQuote || energyRenting) return false;
+  const performRentEnergy = useCallback(async (debit: PendingDebit) => {
+    if (!review || !energyQuote || energyRenting) {
+      debit?.notSubmitted();
+      return false;
+    }
 
     try {
       setEnergyRenting(true);
@@ -353,11 +406,22 @@ export default function BuyConfirmScreen() {
       return true;
     } catch (error) {
       console.warn(error);
+      if (error instanceof RentalDeliveryPendingError) {
+        debit?.waitForRental(error.orderId);
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return false;
+      }
       setErrorText(error instanceof Error ? error.message : t('Energy rental failed.'));
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Energy rental failed.'),
-        4200
-      );
+      if (error instanceof RentalDeliveryFailedError) {
+        if (error.status === 'paused') debit?.waitForRental(error.orderId);
+        else debit?.complete();
+        notice.showOperationResult(`rental:${error.orderId}`, 'error',
+          t('{{operation}} was not sent. Check the original rental order.', { operation: t('Operation: Buy') }), review.wallet.address);
+      } else {
+        debit?.notSubmitted(); // This branch only rents resources; it never submits the Buy.
+        notice.showOperationError(review.wallet.address, error instanceof Error ? t(error.message) : t('Energy rental failed.'),
+          t('Energy rental failed.'));
+      }
       return false;
     } finally {
       setEnergyRenting(false);
@@ -369,8 +433,14 @@ export default function BuyConfirmScreen() {
     }
   }, [energyQuote, energyRenting, load, notice, review, t]);
 
-  const performBuy = useCallback(async () => {
-    if (!review || submitting) return;
+  const executeBuy = useCallback(async ({ isBackground, sendToBackground }: {
+    isBackground: () => boolean; sendToBackground: () => boolean;
+  }, debit: PendingDebit) => {
+    if (!review || submitting || awaitingReceipt || buyInFlight.current) {
+      debit?.notSubmitted();
+      return;
+    }
+    buyInFlight.current = true;
 
     try {
       setSubmitting(true);
@@ -378,71 +448,72 @@ export default function BuyConfirmScreen() {
       setApprovalStatusMessage(t('Submitting your direct buy to the network...'));
 
       const nextReceipt = await executeDirectBuy({
+        feeApproval: operationFee.approved.current ?? undefined,
         trxAmount: review.amountTrx,
         contractAddress: review.contractAddress,
         feeLimitSun: review.resources.recommendedFeeLimitSun,
       });
 
-      try {
-        const attribution = await submitReferralAttribution({
-          txHash: nextReceipt.txId,
-          buyerWallet: nextReceipt.wallet.address,
-        });
-        setAttributionStatus({
-          state: attribution.status,
-          slug: attribution.referralSlug,
-        });
-      } catch (error) {
-        setAttributionStatus({
-          state: 'pending-error',
-          message: error instanceof Error ? error.message : t('Referral sync is pending.'),
-        });
-        notice.showNeutralNotice(
-          error instanceof Error
-            ? t('Buy sent, but referral sync is pending: {{message}}', {
-                message: error.message,
-              })
-            : t('Buy sent, but referral sync is pending.'),
-          3200
-        );
-      }
-
-      try {
-        const binding = await waitForBuyerAmbassadorBinding({
-          buyerWallet: nextReceipt.wallet.address,
-        });
-        setControllerBindingStatus({
-          state: binding.status,
-          ambassadorWallet: binding.ambassadorWallet,
-        });
-      } catch (error) {
-        setControllerBindingStatus({
-          state: 'pending-error',
-          message:
-            error instanceof Error
-              ? error.message
-              : t('Controller confirmation is still pending.'),
-        });
-      }
-
-      await clearDirectBuyDraft();
-      await clearWalletRuntimeCaches(review.wallet.address);
-      triggerWalletDataRefresh();
-      preserveNoticeOnExitRef.current = true;
-      notice.showSuccessNotice(t('Direct buy transaction sent.'), 3200);
-      setReceipt(nextReceipt);
       setPasscodeOpen(false);
       setPasscodeEntryOpen(false);
+      debit?.complete();
+      await finishBuy(nextReceipt.txId, nextReceipt.wallet.address, isBackground);
     } catch (error) {
+      if (error instanceof RentalDeliveryPendingError) {
+        debit?.waitForRental(error.orderId);
+        notice.showNeutralNotice(t('Confirmation is pending. Do not send another payment.'), 5000);
+        return;
+      }
+      if (error instanceof ConfirmationPendingError) {
+        debit?.waitForReceipt(error.txId);
+        setAwaitingReceipt(true);
+        setErrorText('');
+        sendToBackground();
+        return;
+      }
       const message = error instanceof Error ? error.message : t('Direct buy failed.');
       setErrorText(message);
-      notice.showErrorNotice(message, 3400);
+      if (message === 'Previous operation requires reconciliation.' || message === 'Previous rental requires reconciliation.') {
+        setPreviousBuyWalletId(review.wallet.id);
+        debit?.notSubmitted();
+        return;
+      }
+      if (error instanceof TransactionFailedError) {
+        debit?.complete();
+        notice.showOperationResult(error.txId, 'error', t('{{operation}} failed on TRON.', { operation: t('Operation: Buy') }),
+          review.wallet.address);
+      } else if (error instanceof RentalDeliveryFailedError) {
+        if (error.status === 'paused') debit?.waitForRental(error.orderId);
+        else debit?.complete();
+        notice.showOperationResult(`rental:${error.orderId}`, 'error',
+          t('{{operation}} was not sent. Check the original rental order.', { operation: t('Operation: Buy') }), review.wallet.address);
+      } else {
+        notice.showOperationError(review.wallet.address, t(message), t('Direct buy failed.'));
+        await debit?.reconcileFailure(async () => operationHashFromJournal(
+          await getRecordedTransfer(`operation:${review.wallet.address}:direct_buy:execute`),
+          operationFee.approved.current?.operationId,
+        ));
+      }
     } finally {
+      buyInFlight.current = false;
       setSubmitting(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
-  }, [notice, review, submitting, t, triggerWalletDataRefresh]);
+  }, [operationFee.approved, awaitingReceipt, finishBuy, notice, review, submitting, t]);
+
+  const performBuy = useCallback(async (mode: 'buy' | 'rent' = 'buy') => {
+    if (!review || submitting || awaitingReceipt || buyInFlight.current) return;
+    const sun = Math.floor(parseDirectBuyAmount(review.amountTrx) * 1_000_000);
+    const amount = Number.isSafeInteger(sun) ? rawToDecimalString(String(sun), 6) : '';
+    await runApproved(review.wallet.address, 'direct_buy', async (context, debit) => {
+      if (mode === 'rent' && !await performRentEnergy(debit)) return;
+      await executeBuy(context, debit);
+    }, {
+      tokenId: 'trx', symbol: 'TRX', amount,
+      intent: JSON.stringify([review.contractAddress, amount]),
+    });
+  }, [awaitingReceipt, executeBuy, performRentEnergy, review, runApproved, submitting]);
 
   const closeApprovalAuth = useCallback(() => {
     setPasscodeOpen(false);
@@ -488,17 +559,10 @@ export default function BuyConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (mode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performBuy();
-        }
-      } else {
-        await performBuy();
-      }
+      await performBuy(mode);
     } catch {
     }
-  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performBuy, performRentEnergy, t]);
+  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performBuy, t]);
 
   const openApprovalAuth = useCallback((mode: 'buy' | 'rent', preferPasscode = false) => {
     setPendingApprovalMode(mode);
@@ -515,12 +579,25 @@ export default function BuyConfirmScreen() {
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
+    if (review && warnIfActive(review.wallet.address, 'direct_buy')) return;
+    if (!operationFee.plan || awaitingReceipt || buyInFlight.current) return;
     if (!review || submitting) return;
-    if (!review.trxCoverage.canCoverBurn) {
+    try {
+      // A different intent may never reuse a previous Buy approval or rental.
+      if (await hasDifferentPendingBuy(review)) {
+        setPreviousBuyWalletId(review.wallet.id);
+        return;
+      }
+    } catch {
+      setPreviousBuyWalletId(review.wallet.id);
+      return;
+    }
+    operationFee.approved.current = operationFee.plan;
+    if (missingTrxSun > 0) {
       const message = t(
         'Top up at least {{amount}} TRX to cover buy value and network burn.',
         {
-          amount: formatTrxFromSunAmount(review.trxCoverage.missingTrxSun),
+          amount: formatTrxFromSunAmount(missingTrxSun),
         }
       );
       setErrorText(message);
@@ -529,13 +606,8 @@ export default function BuyConfirmScreen() {
     }
 
     openApprovalAuth('buy');
-  }, [notice, openApprovalAuth, review, submitting, t]);
+  }, [awaitingReceipt, missingTrxSun, operationFee.plan, operationFee.approved, notice, openApprovalAuth, review, submitting, t, warnIfActive]);
 
-  const handleRentEnergy = useCallback(async () => {
-    if (!review || !energyQuote || submitting || energyRenting) return;
-
-    openApprovalAuth('rent');
-  }, [energyQuote, energyRenting, openApprovalAuth, review, submitting]);
 
   const handlePasscodeDigit = useCallback((digit: string) => {
     setPasscodeDigits((current) => {
@@ -571,15 +643,7 @@ export default function BuyConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (pendingApprovalMode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performBuy();
-        }
-        return;
-      }
-
-      await performBuy();
+      await performBuy(pendingApprovalMode);
     };
 
     void run();
@@ -587,9 +651,9 @@ export default function BuyConfirmScreen() {
     return () => {
       cancelled = true;
     };
-  }, [energyRenting, passcodeDigits, pendingApprovalMode, performBuy, performRentEnergy, submitting, t]);
+  }, [energyRenting, passcodeDigits, pendingApprovalMode, performBuy, submitting, t]);
 
-  if (loading) {
+  if (loading && !awaitingReceipt) {
     return <ScreenLoadingState label={t('Loading buy confirmation...')} />;
   }
 
@@ -597,7 +661,7 @@ export default function BuyConfirmScreen() {
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
         <View style={styles.screen}>
         <ScreenLoadingOverlay
-          visible={refreshing || approvalProcessing}
+          visible={refreshing || briefApprovalOverlay}
           title={
             refreshing
               ? t('Refreshing confirmation')
@@ -606,7 +670,7 @@ export default function BuyConfirmScreen() {
           message={
             refreshing
               ? t('Updating buy review...')
-              : approvalStatusMessage
+              : [pendingDebitLabel, approvalStatusMessage].filter(Boolean).join('\n')
           }
         />
         <ScrollView
@@ -628,54 +692,15 @@ export default function BuyConfirmScreen() {
         >
           <ScreenBrow label={t('BUY')} variant="back" />
 
-          {receipt ? (
-            <View style={styles.successBlock}>
-              <Text style={ui.sectionEyebrow}>{t('BUY SENT')}</Text>
-              <Text style={styles.successTitle}>
-                {t('{{amount}} 4TEEN started a new lock.', {
-                  amount: formatTokenAmount(receipt.estimatedTokens),
-                })}
-              </Text>
-              <Text style={styles.successBody}>
-                {t('Unlock target:')} {formatDirectBuyDate(receipt.lockReleaseAt)}.
-              </Text>
-              {attributionStatus ? (
-                <Text style={styles.successMeta}>
-                  {attributionStatus.state === 'submitted'
-                    ? t('Referral synced{{suffix}}', {
-                        suffix: attributionStatus.slug ? `: ${attributionStatus.slug}` : '.',
-                      })
-                    : attributionStatus.state === 'skipped-no-referral'
-                      ? t('No referral attached to this buy.')
-                      : attributionStatus.message || t('Referral sync is pending.')}
-                </Text>
-              ) : null}
-              {controllerBindingStatus ? (
-                <Text style={styles.successMeta}>
-                  {controllerBindingStatus.state === 'bound'
-                    ? t('Controller linked this buyer to ambassador {{wallet}}.', {
-                        wallet: controllerBindingStatus.ambassadorWallet || '—',
-                      })
-                    : controllerBindingStatus.state === 'not-bound-yet'
-                      ? t('Controller has not linked this buyer to an ambassador yet.')
-                      : controllerBindingStatus.message || t('Controller confirmation is pending.')}
-                </Text>
-              ) : null}
-
-              <TouchableOpacity
-                activeOpacity={0.9}
-                style={styles.primaryButton}
-                onPress={() => router.replace('/unlock-timeline')}
-              >
-                <Text style={styles.primaryButtonText}>{t('OPEN UNLOCK TIMELINE')}</Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                activeOpacity={0.9}
-                style={styles.secondaryButton}
-                onPress={() => router.replace('/wallet')}
-              >
-                <Text style={styles.secondaryButtonText}>{t('Go back to wallet home')}</Text>
+          {awaitingReceipt ? (
+            <View style={styles.sectionBlock}>
+              <Text style={styles.sectionEyebrow}>{t('BUY sent. Waiting for network confirmation.')}</Text>
+              <ActivityIndicator color={colors.accent} />
+              <TouchableOpacity activeOpacity={0.9} style={styles.rejectButton} onPress={() => {
+                preserveNoticeOnExitRef.current = true;
+                router.replace('/wallet');
+              }}>
+                <Text style={styles.rejectButtonText}>{t('Continue in background').toUpperCase()}</Text>
               </TouchableOpacity>
             </View>
           ) : review ? (
@@ -735,11 +760,10 @@ export default function BuyConfirmScreen() {
                     </View>
 
                     <View style={styles.heroMetricCard}>
-                      <Text style={styles.heroMetricLabel}>{t('BURN EST.')}</Text>
-                      <Text style={styles.heroMetricValue}>
-                        {formatCompactHeroAmount(review.resources.estimatedBurnSun / 1_000_000)}
+                      <Text style={styles.heroMetricLabel}>{t('Estimated total fee')}</Text>
+                      <Text style={[styles.heroMetricValue, { fontSize: 12, lineHeight: 18, flexShrink: 1 }]}>
+                        {feeText}
                       </Text>
-                      <Text style={styles.heroMetricToken}>TRX</Text>
                     </View>
 
                     <View style={styles.heroMetricCard}>
@@ -759,8 +783,12 @@ export default function BuyConfirmScreen() {
                     styles.heroPrimaryButton,
                     submitting ? styles.primaryButtonDisabled : null,
                   ]}
-                  disabled={submitting}
-                  onPress={() => void handleApprove()}
+                  disabled={submitting || (!operationFee.plan && !previousBuyWalletId)}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    if (previousBuyWalletId) router.push({ pathname: '/wallet', params: { pendingBuy: previousBuyWalletId } });
+                    else void handleApprove();
+                  }}
                 >
                   {submitting ? (
                     <ActivityIndicator color={colors.white} />
@@ -771,21 +799,10 @@ export default function BuyConfirmScreen() {
                       adjustsFontSizeToFit
                       minimumFontScale={0.78}
                     >
-                      {hasTrxForBurn ? t('BUY 4TEEN') : t('TOP UP TRX')}
+                      {previousBuyWalletId ? t('Check status').toUpperCase() : hasTrxForBurn ? t('BUY 4TEEN') : t('TOP UP TRX')}
                     </Text>
                   )}
                 </TouchableOpacity>
-
-                <EnergyResaleCard
-                  quote={energyQuote}
-                  loading={energyQuoteLoading}
-                  processing={energyRenting}
-                  disabled={submitting}
-                  showUnavailable={canRentResources}
-                  actionLabel={t('BUY')}
-                  estimatedBurnSun={review.resources.estimatedBurnSun}
-                  onRent={() => void handleRentEnergy()}
-                />
               </View>
 
               <View style={styles.sectionBlock}>
@@ -814,40 +831,19 @@ export default function BuyConfirmScreen() {
                     </Text>
                   </View>
                   <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('Estimated Burn')}</Text>
+                    <Text style={styles.detailLabel}>{t('Estimated total fee')}</Text>
                     <Text style={styles.detailValueAccent}>
-                      {formatTrxFromSunAmount(review.resources.estimatedBurnSun)} TRX
+                      {feeText}
                     </Text>
                   </View>
-                  <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('Fee Limit')}</Text>
-                    <Text style={styles.detailValue}>
-                      {formatTrxFromSunAmount(review.resources.recommendedFeeLimitSun)} TRX
-                    </Text>
-                  </View>
+                  <OperationFeeDetails plan={operationFee.plan} rowStyle={styles.detailRow}
+                    labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>{t('TRX Available')}</Text>
                     <Text style={styles.detailValue}>{review.trxBalance.toFixed(6)} TRX</Text>
                   </View>
                 </View>
               </View>
-
-              <ConfirmNetworkLoadCard
-                estimatedEnergy={review.resources.estimatedEnergy}
-                estimatedBandwidth={review.resources.estimatedBandwidth}
-                availableEnergy={energyAvailable}
-                availableBandwidth={bandwidthAvailable}
-                energyShortfall={review.resources.energyShortfall}
-                bandwidthShortfall={review.resources.bandwidthShortfall}
-                message={
-                  !review.trxCoverage.canCoverBurn
-                    ? t('Not enough TRX to cover the buy and the estimated burn.')
-                    : hasResourceShortfall
-                      ? t('You are short on resources. The burn estimate above already includes this gap.')
-                      : t('You have enough resources for this action. Extra burn is unlikely.')
-                  }
-                messageRisk={!review.trxCoverage.canCoverBurn || hasResourceShortfall}
-              />
 
               {errorText ? (
                 <View style={styles.errorCard}>
@@ -858,8 +854,13 @@ export default function BuyConfirmScreen() {
               <TouchableOpacity
                 activeOpacity={0.9}
                 style={styles.rejectButton}
-                disabled={submitting}
-                onPress={() => goBackOrReplace(router, { fallback: '/buy' })}
+                onPress={() => {
+                  if (submitting || energyRenting || awaitingReceipt) {
+                    if (continueApproved()) return;
+                    preserveNoticeOnExitRef.current = true;
+                    router.replace('/wallet');
+                  } else goBackOrReplace(router, { fallback: '/buy' });
+                }}
               >
                 <Text
                   style={styles.rejectButtonText}
@@ -867,7 +868,7 @@ export default function BuyConfirmScreen() {
                   adjustsFontSizeToFit
                   minimumFontScale={0.8}
                 >
-                  {t('REJECT')}
+                  {submitting || energyRenting || awaitingReceipt ? t('Continue in background').toUpperCase() : t('REJECT')}
                 </Text>
               </TouchableOpacity>
             </>
@@ -900,6 +901,10 @@ export default function BuyConfirmScreen() {
       </View>
     </SafeAreaView>
   );
+}
+
+export default function BuyConfirmScreen() {
+  return <AndroidBuyConfirmScreen />;
 }
 
 const styles = StyleSheet.create({
@@ -1280,6 +1285,7 @@ const styles = StyleSheet.create({
   },
 
   primaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 13,
     lineHeight: 17,
@@ -1303,6 +1309,7 @@ const styles = StyleSheet.create({
   },
 
   rejectButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -1312,50 +1319,6 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
 
-  secondaryButton: {
-    minHeight: 54,
-    borderRadius: radius.sm,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.1)',
-    backgroundColor: 'rgba(255,255,255,0.04)',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 14,
-  },
-
-  secondaryButtonText: {
-    color: colors.white,
-    fontSize: 13,
-    lineHeight: 18,
-    fontFamily: 'Sora_700Bold',
-    textAlign: 'center',
-    alignSelf: 'stretch',
-    flexShrink: 1,
-  },
-
-  successBlock: {
-    gap: 10,
-    paddingBottom: 12,
-  },
-
-  successTitle: {
-    color: colors.white,
-    fontSize: 24,
-    lineHeight: 30,
-    fontFamily: 'Sora_700Bold',
-  },
-
-  successBody: {
-    color: colors.textSoft,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  successMeta: {
-    color: colors.textDim,
-    fontSize: 12,
-    lineHeight: 17,
-    fontFamily: 'Sora_600SemiBold',
-  },
 
   errorCard: {
     borderRadius: radius.md,
@@ -1475,6 +1438,7 @@ const styles = StyleSheet.create({
   },
 
   authCancelButtonText: {
+    textTransform: 'uppercase',
     color: colors.textSoft,
     fontSize: 13,
     lineHeight: 18,

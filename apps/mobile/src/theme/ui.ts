@@ -94,6 +94,7 @@ export const ui = StyleSheet.create({
   },
 
   actionLabel: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 15,
     lineHeight: 18,
@@ -102,6 +103,7 @@ export const ui = StyleSheet.create({
   },
 
   buttonLabel: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 15,
     lineHeight: 18,

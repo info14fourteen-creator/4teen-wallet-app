@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../src/privacy/async-storage';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   NativeScrollEvent,
   NativeSyntheticEvent,
-  Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -16,6 +16,7 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import { useIsFocused } from '@react-navigation/native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Image } from 'expo-image';
@@ -32,13 +33,14 @@ import LottieIcon from '../src/ui/lottie-icon';
 import { colors, layout, radius, spacing } from '../src/theme/tokens';
 import { ui } from '../src/theme/ui';
 import { useNotice } from '../src/notice/notice-provider';
+import { operationCenter } from '../src/notice/operation-center';
+import { useWalletNotificationPanel, WalletNotificationBell, WalletNotificationPanel, WalletOperationStatus } from '../src/ui/wallet-operation-status';
 import {
   buildWalletHomeVisibleTokensStorageKey,
   canWalletExposeMnemonic,
   canWalletExposePrivateKey,
   ensureSigningWalletActive,
   getActiveWalletId,
-  removeWallet,
   renameWallet,
   setActiveWalletId,
   type WalletMeta,
@@ -51,19 +53,17 @@ import {
   type WalletPortfolioAggregate,
   type WalletPortfolioSnapshot,
 } from '../src/services/wallet/portfolio';
+import { loadSharedWalletHistory, useWalletHistorySnapshot, useWalletPortfolioIndex } from '../src/wallet/wallet-view';
 import {
   clampResourcePercent,
   formatResourceAmount,
   normalizeResourceAmount,
 } from '../src/services/wallet/resources';
 import {
-  clearWalletHistoryCache,
   FOURTEEN_CONTRACT,
   getAccountResources,
-  getCachedWalletHistoryPage,
   getCustomTokenCatalog,
   getTokenDetails,
-  getWalletHistoryPage,
   TRX_TOKEN_ID,
   USDT_CONTRACT,
   type CustomTokenCatalogItem,
@@ -72,6 +72,16 @@ import {
 } from '../src/services/tron/api';
 import { openInAppBrowser } from '../src/utils/open-in-app-browser';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { readPendingWalletOperations } from '../src/services/wallet/operation-ledger';
+import { closeContractRentalFromHistory, getPendingEnergyRentalQuote, reconcileFinalContractHistory, verifyDeliveredRental, type EnergyResalePurpose } from '../src/services/energy-resale';
+import { pendingDebits } from '../src/services/wallet/pending-debit';
+import { operationLabels } from '../src/services/wallet/operation-receipts';
+import { cancelHistorySwap } from '../src/services/swap/sunio';
+import { rawToDecimalString, readSolidTransferReceipt } from '../src/services/wallet/send';
+import { receiptOutcome } from '../src/services/wallet/confirmation-poll';
+import { getNoteTarget, HistoryNote } from '../src/features/transaction-notes/history-note';
+import { TransactionCard } from '../src/features/transaction-notes/transaction-card';
+import { useTransactionCard } from '../src/features/transaction-notes/use-transaction-card';
 import {
   formatAdaptiveDisplayCurrency,
   formatAdaptiveSignedDisplayCurrency,
@@ -86,7 +96,6 @@ import {
   OpenRightIcon,
   ReceiveIcon,
   SendIcon,
-  ShareIcon,
   WatchOnlyIcon,
 } from '../src/ui/ui-icons';
 import AzSortButtonSvg from '../assets/icons/ui/az_sort_btn.svg';
@@ -111,8 +120,6 @@ const WALLET_ACTION_ASSET_CROSS_SOURCE = require('../assets/icons/ui/wallet_acti
 const ASSET_SKELETON_ROWS = 4;
 const HISTORY_SKELETON_ROWS = 4;
 const MAX_WALLET_NAME_LENGTH = 18;
-const REMOVE_HOLD_MS = 7000;
-const REMOVE_DISPLAY_MAX = 114;
 
 const DEFAULT_HOME_VISIBLE_TOKEN_IDS = [
   TRX_TOKEN_ID,
@@ -164,6 +171,33 @@ function formatShortContract(value?: string) {
   if (!safe) return translateNow('Unknown token');
   if (safe.length <= 14) return safe;
   return `${safe.slice(0, 6)}...${safe.slice(-6)}`;
+}
+
+function getBuiltInHistoryToken(tokenId: string) {
+  if (tokenId === TRX_TOKEN_ID) return 'TRX';
+  if (tokenId === USDT_CONTRACT) return 'USDT';
+  if (tokenId === FOURTEEN_CONTRACT) return '4TEEN';
+  return null;
+}
+
+function PendingHistoryRow({ title, details, reference, action, onPress, cancel, onCancel, busy, status }: {
+  title: string; details?: string; reference?: string; action: string; onPress: () => void;
+  cancel?: string; onCancel?: () => void; busy?: boolean; status?: string;
+}) {
+  return (
+    <View style={[styles.historyRow, styles.historyRowPending]}>
+      <Text style={styles.pendingHistoryTitle}>{title}</Text>
+      {details ? <Text style={styles.historyCounterparty}>{details}</Text> : null}
+      {reference ? <Text style={styles.historyCounterparty}>{reference}</Text> : null}
+      {status ? <Text style={styles.historyCounterparty}>{status}</Text> : null}
+      <TouchableOpacity accessibilityRole="button" onPress={onPress} disabled={busy} style={styles.pendingHistoryAction}>
+        <Text style={[styles.historyType, styles.historyTypeSwap]}>{action}</Text>
+      </TouchableOpacity>
+      {cancel && onCancel ? <TouchableOpacity accessibilityRole="button" onPress={onCancel} disabled={busy} style={styles.pendingHistoryAction}>
+        <Text style={[styles.historyType, { color: colors.red }]}>{cancel}</Text>
+      </TouchableOpacity> : null}
+    </View>
+  );
 }
 
 function getHistoryTokenLabel(item: WalletHistoryItem) {
@@ -536,9 +570,9 @@ function getAvailableResourcePercent(limit?: number, used?: number) {
 export default function HomeScreen() {
   const { t } = useI18n();
   const router = useRouter();
-  const params = useLocalSearchParams<{ walletId?: string | string[]; walletNonce?: string | string[] }>();
+  const params = useLocalSearchParams<{ walletId?: string | string[]; walletNonce?: string | string[]; pendingBuy?: string }>();
   const notice = useNotice();
-  const { walletDataRefreshKey, consumePendingWalletSelectionId } = useWalletSession();
+  const { walletDataRefreshKey, walletChainRevisions, consumePendingWalletSelectionId } = useWalletSession();
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const { width } = useWindowDimensions();
 
@@ -552,6 +586,9 @@ export default function HomeScreen() {
   const programmaticWalletSelectionRef = useRef<string | null>(null);
   const ignoreWalletCardSnapUntilRef = useRef(0);
   const walletCardDragActiveRef = useRef(false);
+  const walletCardSnapFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const walletPagerOffsetXRef = useRef(0);
+  const walletSelectionInFlightRef = useRef<string | null>(null);
   const suppressNextWalletRefreshForIdRef = useRef<string | null>(null);
   const walletViewRequestIdRef = useRef(0);
   const resourceLoadingWalletIdRef = useRef<string | null>(null);
@@ -563,13 +600,17 @@ export default function HomeScreen() {
 
   const [aggregate, setAggregate] = useState<WalletPortfolioAggregate | null>(null);
   const [activeWallet, setActiveWallet] = useState<WalletMeta | null>(null);
+  const activeChainRevision = activeWallet ? walletChainRevisions[activeWallet.address] ?? 0 : 0;
+  const [pendingOps, setPendingOps] = useState<{ address: string; data: Awaited<ReturnType<typeof readPendingWalletOperations>> } | null>(null);
+  const [cancelingHistory, setCancelingHistory] = useState(false);
+  const cancelingHistoryRef = useRef(false);
+  const pendingHistoryRevision = useRef(0);
+  const transactionCard = useTransactionCard(activeWallet?.address);
   const [portfolio, setPortfolio] = useState<WalletPortfolioSnapshot | null>(null);
   const [portfolioCache, setPortfolioCache] = useState<Record<string, WalletPortfolioSnapshot>>({});
   const [portfolioLoadingWalletId, setPortfolioLoadingWalletId] = useState<string | null>(null);
 
-  const [historyCache, setHistoryCache] = useState<Record<string, WalletHistoryItem[]>>({});
-  const [historyNextCursorCache, setHistoryNextCursorCache] = useState<Record<string, string | undefined>>({});
-  const [historyHasMoreCache, setHistoryHasMoreCache] = useState<Record<string, boolean>>({});
+  const sharedHistory = useWalletHistorySnapshot(activeWallet?.address);
   const [historyLoadingWalletId, setHistoryLoadingWalletId] = useState<string | null>(null);
   const [historyLoadingMoreWalletId, setHistoryLoadingMoreWalletId] = useState<string | null>(null);
   const [resourceExpandedWalletId, setResourceExpandedWalletId] = useState<string | null>(null);
@@ -599,12 +640,7 @@ export default function HomeScreen() {
 
   const [editingWalletId, setEditingWalletId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
-  const [removalWalletId, setRemovalWalletId] = useState<string | null>(null);
-  const [removalProgress, setRemovalProgress] = useState(0);
 
-  const removalStartedAtRef = useRef<number | null>(null);
-  const removalTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const removalCompletedRef = useRef(false);
 
   const [loading, setLoading] = useState(true);
   const [entryLoading, setEntryLoading] = useState(true);
@@ -614,6 +650,9 @@ export default function HomeScreen() {
   const [currentPagerIndex, setCurrentPagerIndex] = useState(0);
   const [assetSortMode, setAssetSortMode] = useState<'name' | 'value'>('name');
   const [contentMode, setContentMode] = useState<ContentMode>('assets');
+  useFocusEffect(useCallback(() => {
+    if (params.pendingBuy && params.pendingBuy === activeWallet?.id) setContentMode('history');
+  }, [activeWallet?.id, params.pendingBuy]));
   const [homeVisibleTokenIds, setHomeVisibleTokenIds] = useState<string[]>([
     ...DEFAULT_HOME_VISIBLE_TOKEN_IDS,
   ]);
@@ -648,6 +687,10 @@ export default function HomeScreen() {
   }, [requestedWalletId, requestedWalletNonce]);
 
   const walletCards = useMemo(() => aggregate?.items ?? [], [aggregate]);
+  const walletViewMatchesCard =
+    walletCards.length === 0 || walletCards[currentCardIndex]?.wallet.id === activeWallet?.id;
+  const walletScreenFocused = useIsFocused();
+  const notificationPanel = useWalletNotificationPanel(activeWallet?.address, walletScreenFocused && walletViewMatchesCard);
   useEffect(() => {
     resourceLoadingWalletIdRef.current = resourceLoadingWalletId;
   }, [resourceLoadingWalletId]);
@@ -703,6 +746,15 @@ export default function HomeScreen() {
     ignoreWalletCardSnapUntilRef.current = 0;
   }, []);
 
+  const clearWalletCardSnapFallback = useCallback(() => {
+    if (walletCardSnapFallbackRef.current) {
+      clearTimeout(walletCardSnapFallbackRef.current);
+      walletCardSnapFallbackRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearWalletCardSnapFallback, [clearWalletCardSnapFallback]);
+
   useEffect(() => {
     currentCardIndexRef.current = currentCardIndex;
   }, [currentCardIndex]);
@@ -720,20 +772,6 @@ export default function HomeScreen() {
     activeWalletIdRef.current = activeWallet?.id ?? null;
   }, [activeWallet?.id]);
 
-  const clearRemovalTimer = useCallback(() => {
-    if (removalTimerRef.current) {
-      clearInterval(removalTimerRef.current);
-      removalTimerRef.current = null;
-    }
-  }, []);
-
-  const resetRemovalState = useCallback(() => {
-    clearRemovalTimer();
-    removalStartedAtRef.current = null;
-    removalCompletedRef.current = false;
-    setRemovalWalletId(null);
-    setRemovalProgress(0);
-  }, [clearRemovalTimer]);
 
   const applyHomePreferencesState = useCallback((preferences: WalletHomePreferences) => {
     const nextVisibleIds =
@@ -871,17 +909,20 @@ export default function HomeScreen() {
     return nextPreferences;
   }, [applyHomePreferencesState, homePreferencesCache, readHomePreferences]);
 
+  const portfolioIndex = useWalletPortfolioIndex();
+  const publishedPortfolio = activeWallet?.address ? portfolioIndex.get(activeWallet.address) : undefined;
   const resolvedActivePortfolio = useMemo(() => {
     if (!activeWallet?.id) {
       return null;
     }
 
+    if (publishedPortfolio) return publishedPortfolio;
     if (portfolio?.address && portfolio.address === activeWallet.address) {
       return portfolio;
     }
 
     return portfolioCache[activeWallet.id] ?? null;
-  }, [activeWallet?.address, activeWallet?.id, portfolio, portfolioCache]);
+  }, [activeWallet?.address, activeWallet?.id, portfolio, portfolioCache, publishedPortfolio]);
 
   useEffect(() => {
     const walletId = activeWallet?.id;
@@ -1027,25 +1068,12 @@ export default function HomeScreen() {
     };
   }, [activeWallet?.address, customTokenCatalog, homeVisibleTokenIds, resolvedActivePortfolio?.assets]);
 
-  useEffect(() => {
-    return () => {
-      clearRemovalTimer();
-    };
-  }, [clearRemovalTimer]);
-
-  const visibleHistory = useMemo(() => {
-    if (!activeWallet?.id) return [];
-    return historyCache[activeWallet.id] ?? [];
-  }, [activeWallet?.id, historyCache]);
 
   const visibleHistoryRows = useMemo(() => {
-    return buildWalletHistoryRows(visibleHistory);
-  }, [visibleHistory]);
+    return buildWalletHistoryRows(sharedHistory?.items ?? []);
+  }, [sharedHistory?.items]);
 
-  const activeHistoryHasMore = useMemo(() => {
-    if (!activeWallet?.id) return false;
-    return Boolean(historyHasMoreCache[activeWallet.id]);
-  }, [activeWallet?.id, historyHasMoreCache]);
+  const activeHistoryHasMore = Boolean(sharedHistory?.hasMore);
 
   const visibleHomeAssets = useMemo(() => {
     const activeVisibleTokenIds =
@@ -1064,7 +1092,7 @@ export default function HomeScreen() {
     );
 
     if (activeWallet?.id) {
-      const historyItems = historyCache[activeWallet.id] ?? [];
+      const historyItems = sharedHistory?.items ?? [];
       const historyIndex = new Map(
         historyItems.map((item) => [normalizeHistoryTokenKey(item), item] as const)
       );
@@ -1149,7 +1177,7 @@ export default function HomeScreen() {
     activeWallet?.id,
     assetSortMode,
     customTokenCatalog,
-    historyCache,
+    sharedHistory?.items,
     homeVisibleTokenIds,
     resolvedActivePortfolio,
     visibleTokenMetaMap,
@@ -1243,96 +1271,41 @@ export default function HomeScreen() {
   }, [notice, qrWallet?.address, t]);
 
   const ensureWalletHistoryLoaded = useCallback(
-    async (wallet: WalletMeta, options?: { force?: boolean }) => {
-      const force = Boolean(options?.force);
-
-      if (!force && historyCache[wallet.id]) {
-        return historyCache[wallet.id];
-      }
-
+    async (wallet: WalletMeta, options?: { force?: boolean; silent?: boolean }) => {
       try {
-        setHistoryLoadingWalletId(wallet.id);
-
-        const page = await getWalletHistoryPage(wallet.address, {
-          force,
-          limit: 20,
-        });
-
-        setHistoryCache((prev) => ({
-          ...prev,
-          [wallet.id]: page.items,
-        }));
-
-        setHistoryNextCursorCache((prev) => ({
-          ...prev,
-          [wallet.id]: page.nextFingerprint,
-        }));
-
-        setHistoryHasMoreCache((prev) => ({
-          ...prev,
-          [wallet.id]: page.hasMore,
-        }));
-
-        return page.items;
+        if (!options?.silent) setHistoryLoadingWalletId(wallet.id);
+        return (await loadSharedWalletHistory(wallet.address, options))?.items ?? [];
       } catch (error) {
-        console.error(error);
-        notice.showErrorNotice(t('Wallet history failed to load.'), 2400);
+        if (!options?.silent && wallet.id === activeWalletIdRef.current) {
+          console.error(error);
+          notice.showErrorNotice(t('Wallet history failed to load.'), 2400);
+        }
         return [];
       } finally {
-        setHistoryLoadingWalletId((current) => (current === wallet.id ? null : current));
+        if (!options?.silent) setHistoryLoadingWalletId((current) => (current === wallet.id ? null : current));
       }
     },
-    [historyCache, notice, t]
+    [notice, t]
   );
+
+  const refreshWalletFromChain = useCallback(async (wallet: WalletMeta, includeHistory: boolean, eligible: () => boolean) => {
+    return Promise.allSettled([
+      getWalletPortfolio(wallet.address, { force: true }).then(snapshot => {
+        if (eligible()) setPortfolioCache(prev => prev[wallet.id] === snapshot ? prev : { ...prev, [wallet.id]: snapshot });
+      }),
+      includeHistory ? loadSharedWalletHistory(wallet.address, { force: true }) : undefined,
+    ]);
+  }, []);
 
   const handleLoadMoreHistory = useCallback(async () => {
     if (!activeWallet?.id) return;
-    if (!historyHasMoreCache[activeWallet.id]) return;
+    if (!sharedHistory?.hasMore || !sharedHistory.nextFingerprint) return;
     if (historyLoadingMoreWalletId === activeWallet.id) return;
-
-    const fingerprint = historyNextCursorCache[activeWallet.id];
-    if (!fingerprint) return;
 
     try {
       setHistoryLoadingMoreWalletId(activeWallet.id);
 
-      const page = await getWalletHistoryPage(activeWallet.address, {
-        limit: 20,
-        fingerprint,
-      });
-
-      setHistoryCache((prev) => {
-        const current = prev[activeWallet.id] ?? [];
-        const seen = new Set(
-          current.map((item) => `${item.tokenId}:${item.txHash}:${item.displayType}:${item.amountRaw}`)
-        );
-
-        const merged = [...current];
-        for (const item of page.items) {
-          const key = `${item.tokenId}:${item.txHash}:${item.displayType}:${item.amountRaw}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            merged.push(item);
-          }
-        }
-
-        merged.sort((a, b) => b.timestamp - a.timestamp);
-
-        return {
-          ...prev,
-          [activeWallet.id]: merged,
-        };
-      });
-
-      setHistoryNextCursorCache((prev) => ({
-        ...prev,
-        [activeWallet.id]: page.nextFingerprint,
-      }));
-
-      setHistoryHasMoreCache((prev) => ({
-        ...prev,
-        [activeWallet.id]: page.hasMore,
-      }));
+      await loadSharedWalletHistory(activeWallet.address, { more: true });
     } catch (error) {
       console.error(error);
       notice.showErrorNotice(t('More history failed to load.'), 2200);
@@ -1341,9 +1314,8 @@ export default function HomeScreen() {
     }
   }, [
     activeWallet,
-    historyHasMoreCache,
+    sharedHistory,
     historyLoadingMoreWalletId,
-    historyNextCursorCache,
     notice,
     t,
   ]);
@@ -1361,6 +1333,7 @@ export default function HomeScreen() {
           getAllWalletPortfolios({ force }),
           getActiveWalletId(),
         ]);
+        if (walletViewRequestIdRef.current !== requestId) return;
 
         setAggregate(nextAggregate);
 
@@ -1389,7 +1362,7 @@ export default function HomeScreen() {
           setCurrentCardIndex(0);
           setEditingWalletId(null);
           setDraftName('');
-          resetRemovalState();
+
           return;
         }
 
@@ -1410,6 +1383,7 @@ export default function HomeScreen() {
         setCurrentPagerIndex(nextPagerIndex);
         markProgrammaticWalletScroll(nextActiveWallet.id);
         requestAnimationFrame(() => {
+          if (walletViewRequestIdRef.current !== requestId) return;
           markProgrammaticWalletScroll(nextActiveWallet.id);
           scrollPagerToCardIndex(nextIndex, false);
         });
@@ -1419,9 +1393,6 @@ export default function HomeScreen() {
           setDraftName('');
         }
 
-        if (removalWalletId && removalWalletId !== nextActiveWallet.id) {
-          resetRemovalState();
-        }
 
         let resolvedPortfolio =
           nextActiveItem.portfolio ??
@@ -1429,6 +1400,7 @@ export default function HomeScreen() {
             allowStale: true,
           })) ??
           null;
+        if (walletViewRequestIdRef.current !== requestId) return;
 
         if (resolvedPortfolio) {
           setPortfolio(resolvedPortfolio);
@@ -1437,6 +1409,7 @@ export default function HomeScreen() {
           setPortfolioLoadingWalletId(nextActiveWallet.id);
 
           const nextPortfolio = await getWalletPortfolio(nextActiveWallet.address, { force });
+          if (walletViewRequestIdRef.current !== requestId) return;
           resolvedPortfolio = nextPortfolio;
           setPortfolio(nextPortfolio);
           setPortfolioLoadingWalletId(null);
@@ -1460,32 +1433,7 @@ export default function HomeScreen() {
         setActiveWallet(nextActiveWallet);
         applyHomePreferencesState(nextHomePreferences);
 
-        if (contentMode === 'history') {
-          const cachedHistory = await getCachedWalletHistoryPage(nextActiveWallet.address, 20);
-
-          if (walletViewRequestIdRef.current !== requestId) {
-            return;
-          }
-
-          if (cachedHistory?.items?.length) {
-            setHistoryCache((prev) => ({
-              ...prev,
-              [nextActiveWallet.id]: cachedHistory.items,
-            }));
-
-            setHistoryNextCursorCache((prev) => ({
-              ...prev,
-              [nextActiveWallet.id]: cachedHistory.nextFingerprint,
-            }));
-
-            setHistoryHasMoreCache((prev) => ({
-              ...prev,
-              [nextActiveWallet.id]: cachedHistory.hasMore,
-            }));
-          }
-
-          await ensureWalletHistoryLoaded(nextActiveWallet, { force });
-        }
+        if (contentMode === 'history') await ensureWalletHistoryLoaded(nextActiveWallet);
       } catch (error) {
         if (walletViewRequestIdRef.current !== requestId) {
           return;
@@ -1513,8 +1461,8 @@ export default function HomeScreen() {
       markProgrammaticWalletScroll,
       notice,
       primeHomePreferences,
-      removalWalletId,
-      resetRemovalState,
+
+
       scrollPagerToCardIndex,
       t,
     ]
@@ -1524,37 +1472,38 @@ export default function HomeScreen() {
     try {
       setRefreshing(true);
 
-      if (activeWallet?.id) {
-        setHistoryCache((prev) => {
-          const next = { ...prev };
-          delete next[activeWallet.id];
-          return next;
-        });
-
-        setHistoryNextCursorCache((prev) => {
-          const next = { ...prev };
-          delete next[activeWallet.id];
-          return next;
-        });
-
-        setHistoryHasMoreCache((prev) => {
-          const next = { ...prev };
-          delete next[activeWallet.id];
-          return next;
-        });
-
-        await clearWalletHistoryCache(activeWallet.address, 20);
-      }
-
-      await load(activeWallet?.id, { force: true });
-
-      if (contentMode === 'history' && activeWallet) {
-        await ensureWalletHistoryLoaded(activeWallet, { force: true });
-      }
+      if (activeWallet) {
+        await refreshWalletFromChain(activeWallet, contentMode === 'history',
+          () => activeWalletIdRef.current === activeWallet.id);
+      } else await load(undefined, { force: true });
     } finally {
       setRefreshing(false);
     }
-  }, [activeWallet, contentMode, ensureWalletHistoryLoaded, load]);
+  }, [activeWallet, contentMode, load, refreshWalletFromChain]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (!activeWallet?.address || contentMode !== 'history') return;
+      const address = activeWallet.address;
+      let alive = true;
+      const refresh = () => {
+        const revision = pendingHistoryRevision.current;
+        void readPendingWalletOperations(address).then(data => {
+          if (alive && revision === pendingHistoryRevision.current) setPendingOps({ address, data });
+        }).catch(() => {});
+      };
+      refresh();
+      const timer = setInterval(refresh, 6000);
+      return () => { alive = false; clearInterval(timer); };
+    }, [activeWallet?.address, contentMode, activeChainRevision, walletDataRefreshKey])
+  );
+
+  const ensureWalletHistoryLoadedRef = useRef(ensureWalletHistoryLoaded);
+  useEffect(() => { ensureWalletHistoryLoadedRef.current = ensureWalletHistoryLoaded; }, [ensureWalletHistoryLoaded]);
+  useEffect(() => {
+    if (!walletScreenFocused || !activeWallet || contentMode !== 'history') return;
+    void ensureWalletHistoryLoadedRef.current(activeWallet, { silent: Boolean(activeChainRevision) });
+  }, [activeWallet, activeChainRevision, contentMode, walletScreenFocused]);
 
   useFocusEffect(
     useCallback(() => {
@@ -1607,27 +1556,6 @@ export default function HomeScreen() {
         return;
       }
 
-      setHistoryCache((prev) => {
-        if (!(walletId in prev)) return prev;
-        const next = { ...prev };
-        delete next[walletId];
-        return next;
-      });
-
-      setHistoryNextCursorCache((prev) => {
-        if (!(walletId in prev)) return prev;
-        const next = { ...prev };
-        delete next[walletId];
-        return next;
-      });
-
-      setHistoryHasMoreCache((prev) => {
-        if (!(walletId in prev)) return prev;
-        const next = { ...prev };
-        delete next[walletId];
-        return next;
-      });
-
       setHomePreferencesCache((prev) => {
         if (!(walletId in prev)) return prev;
         const next = { ...prev };
@@ -1671,6 +1599,7 @@ export default function HomeScreen() {
 
   const handleWalletCardSnap = useCallback(
     async (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      clearWalletCardSnapFallback();
       if (cardWidth <= 0 || walletCards.length === 0) {
         walletCardDragActiveRef.current = false;
         return;
@@ -1693,7 +1622,9 @@ export default function HomeScreen() {
 
       const programmaticWalletId = programmaticWalletSelectionRef.current;
       const isProgrammaticSnapWindow = Date.now() < ignoreWalletCardSnapUntilRef.current;
-      const isUserDrag = walletCardDragActiveRef.current;
+      const isUserDrag =
+        walletCardDragActiveRef.current ||
+        (!programmaticWalletId && nextItem.wallet.id !== activeWallet?.id);
 
       if (!isUserDrag) {
         const targetIndex = programmaticWalletId
@@ -1740,16 +1671,21 @@ export default function HomeScreen() {
         return;
       }
 
+      if (walletSelectionInFlightRef.current === nextItem.wallet.id) {
+        return;
+      }
+
       try {
+        walletSelectionInFlightRef.current = nextItem.wallet.id;
         const requestId = ++walletViewRequestIdRef.current;
 
-        resetRemovalState();
         setEditingWalletId(null);
         setDraftName('');
         setResourceExpandedWalletId(null);
 
         suppressNextWalletRefreshForIdRef.current = nextItem.wallet.id;
         await setActiveWalletId(nextItem.wallet.id);
+        if (walletViewRequestIdRef.current !== requestId) return;
 
         const cachedPreferences = homePreferencesCache[nextItem.wallet.id] ?? {
           visibleTokenIds: [...DEFAULT_HOME_VISIBLE_TOKEN_IDS],
@@ -1763,7 +1699,6 @@ export default function HomeScreen() {
           portfolioCache[nextItem.wallet.id] ??
           nextItem.portfolio ??
           (await getCachedWalletPortfolio(nextItem.wallet.address, { allowStale: true }));
-        const cachedHistory = await getCachedWalletHistoryPage(nextItem.wallet.address, 20);
         const nextHomePreferences = homePreferencesCache[nextItem.wallet.id]
           ? cachedPreferences
           : await primeHomePreferences(
@@ -1791,29 +1726,15 @@ export default function HomeScreen() {
           setPortfolioLoadingWalletId(nextItem.wallet.id);
 
           const nextPortfolio = await getWalletPortfolio(nextItem.wallet.address);
+          if (walletViewRequestIdRef.current !== requestId) {
+            return;
+          }
           setPortfolio(nextPortfolio);
           setPortfolioLoadingWalletId(null);
 
           setPortfolioCache((prev) => ({
             ...prev,
             [nextItem.wallet.id]: nextPortfolio,
-          }));
-        }
-
-        if (cachedHistory?.items?.length) {
-          setHistoryCache((prev) => ({
-            ...prev,
-            [nextItem.wallet.id]: cachedHistory.items,
-          }));
-
-          setHistoryNextCursorCache((prev) => ({
-            ...prev,
-            [nextItem.wallet.id]: cachedHistory.nextFingerprint,
-          }));
-
-          setHistoryHasMoreCache((prev) => ({
-            ...prev,
-            [nextItem.wallet.id]: cachedHistory.hasMore,
           }));
         }
 
@@ -1827,6 +1748,10 @@ export default function HomeScreen() {
         setHistoryLoadingWalletId(null);
         setHistoryLoadingMoreWalletId(null);
         notice.showErrorNotice(t('Wallet switch failed.'), 2400);
+      } finally {
+        if (walletSelectionInFlightRef.current === nextItem.wallet.id) {
+          walletSelectionInFlightRef.current = null;
+        }
       }
     },
     [
@@ -1834,13 +1759,14 @@ export default function HomeScreen() {
       applyHomePreferencesState,
       cardWidth,
       clearProgrammaticWalletScroll,
+      clearWalletCardSnapFallback,
       contentMode,
       ensureWalletHistoryLoaded,
       homePreferencesCache,
       notice,
       portfolioCache,
       primeHomePreferences,
-      resetRemovalState,
+
       scrollPagerToCardIndex,
       t,
       walletCards,
@@ -1859,16 +1785,15 @@ export default function HomeScreen() {
 
     setEditingWalletId(null);
     setDraftName('');
-    resetRemovalState();
+
 
     if (contentMode !== 'history') {
       setContentMode('history');
-      await ensureWalletHistoryLoaded(activeWallet);
       return;
     }
 
     setContentMode('assets');
-  }, [activeWallet, contentMode, ensureWalletHistoryLoaded, notice, resetRemovalState, t]);
+  }, [activeWallet, contentMode, notice, t]);
 
   const handleToggleMoreMode = useCallback(() => {
     if (!activeWallet) {
@@ -1878,9 +1803,9 @@ export default function HomeScreen() {
 
     setEditingWalletId(null);
     setDraftName('');
-    resetRemovalState();
+
     setContentMode((prev) => (prev === 'more' ? 'assets' : 'more'));
-  }, [activeWallet, notice, resetRemovalState, t]);
+  }, [activeWallet, notice, t]);
 
   const handleOpenWalletOptionRoute = useCallback(
     (pathname: '/export-mnemonic' | '/backup-private-key' | '/multisig-transactions' | '/connections') => {
@@ -1926,10 +1851,9 @@ export default function HomeScreen() {
       return;
     }
 
-    resetRemovalState();
     setEditingWalletId(activeWallet.id);
     setDraftName(activeWallet.name);
-  }, [activeWallet?.id, activeWallet?.name, notice, resetRemovalState, t]);
+  }, [activeWallet?.id, activeWallet?.name, notice, t]);
 
   const handleRenameCancel = useCallback(() => {
     setEditingWalletId(null);
@@ -1996,138 +1920,11 @@ export default function HomeScreen() {
     }
   }, [activeWallet, draftName, notice, t]);
 
-  const handleRemoveConfirmed = useCallback(async () => {
-    if (!activeWallet?.id) {
-      notice.showErrorNotice(t('No active wallet selected.'), 2200);
-      return;
-    }
-
-    try {
-      const removedWalletId = activeWallet.id;
-      resetRemovalState();
-      setEditingWalletId(null);
-      setDraftName('');
-
-      await removeWallet(removedWalletId);
-
-      const nextAggregate = await getAllWalletPortfolios({ force: true });
-      setAggregate(nextAggregate);
-
-      const nextItems = nextAggregate?.items ?? [];
-      if (nextItems.length === 0) {
-        setActiveWallet(null);
-        setPortfolio(null);
-        currentCardIndexRef.current = 0;
-        setCurrentCardIndex(0);
-        notice.showSuccessNotice(t('Wallet removed from this device.'), 2400);
-        return;
-      }
-
-      const nextIndex = Math.max(
-        0,
-        walletCards.findIndex((item) => item.wallet.id === removedWalletId)
-      );
-      const safeIndex = Math.min(nextIndex, nextItems.length - 1);
-      const nextActiveItem = nextItems[safeIndex] ?? nextItems[0];
-      const nextPagerIndex = nextItems.length > 1 ? nextItems.length + safeIndex : safeIndex;
-
-      suppressNextWalletRefreshForIdRef.current = nextActiveItem.wallet.id;
-      await setActiveWalletId(nextActiveItem.wallet.id);
-      setActiveWallet(nextActiveItem.wallet);
-      currentCardIndexRef.current = safeIndex;
-      currentPagerIndexRef.current = nextPagerIndex;
-      setCurrentCardIndex(safeIndex);
-      setCurrentPagerIndex(nextPagerIndex);
-      markProgrammaticWalletScroll(nextActiveItem.wallet.id);
-      requestAnimationFrame(() => {
-        markProgrammaticWalletScroll(nextActiveItem.wallet.id);
-        scrollPagerToCardIndex(safeIndex, false);
-      });
-
-      if (nextActiveItem.portfolio) {
-        setPortfolio(nextActiveItem.portfolio);
-        setPortfolioCache((prev) => ({
-          ...prev,
-          [nextActiveItem.wallet.id]: nextActiveItem.portfolio!,
-        }));
-      } else {
-        const nextPortfolio = await getWalletPortfolio(nextActiveItem.wallet.address, {
-          force: true,
-        });
-        setPortfolio(nextPortfolio);
-        setPortfolioCache((prev) => ({
-          ...prev,
-          [nextActiveItem.wallet.id]: nextPortfolio,
-        }));
-      }
-
-      if (contentMode === 'history') {
-        await ensureWalletHistoryLoaded(nextActiveItem.wallet, { force: true });
-      }
-
-      notice.showSuccessNotice(t('Wallet removed from this device.'), 2400);
-    } catch (error) {
-      suppressNextWalletRefreshForIdRef.current = null;
-      console.error(error);
-      resetRemovalState();
-      notice.showErrorNotice(t('Wallet removal failed.'), 2600);
-    }
-  }, [
-    activeWallet,
-    contentMode,
-    ensureWalletHistoryLoaded,
-    markProgrammaticWalletScroll,
-    notice,
-    resetRemovalState,
-    scrollPagerToCardIndex,
-    t,
-    walletCards,
-  ]);
-
-  const handleRemovePress = useCallback(() => {
-    notice.showNeutralNotice(t('Press and hold to remove this wallet.'), 2200);
-  }, [notice, t]);
-
-  const handleRemovePressIn = useCallback(() => {
-    if (!activeWallet?.id) {
-      notice.showErrorNotice(t('No active wallet selected.'), 2200);
-      return;
-    }
-
-    clearRemovalTimer();
-    removalCompletedRef.current = false;
-    removalStartedAtRef.current = Date.now();
-    setRemovalWalletId(activeWallet.id);
-    setRemovalProgress(0);
-
-    removalTimerRef.current = setInterval(() => {
-      const startedAt = removalStartedAtRef.current;
-      if (!startedAt) return;
-
-      const elapsed = Date.now() - startedAt;
-      const fraction = Math.max(0, Math.min(1, elapsed / REMOVE_HOLD_MS));
-      const displayProgress = Math.round(fraction * REMOVE_DISPLAY_MAX);
-
-      setRemovalProgress(displayProgress);
-
-      if (fraction >= 1 && !removalCompletedRef.current) {
-        removalCompletedRef.current = true;
-        clearRemovalTimer();
-        void handleRemoveConfirmed();
-      }
-    }, 50);
-  }, [activeWallet?.id, clearRemovalTimer, handleRemoveConfirmed, notice, t]);
-
-  const handleRemovePressOut = useCallback(() => {
-    if (removalCompletedRef.current) {
-      return;
-    }
-
-    resetRemovalState();
-  }, [resetRemovalState]);
-
   const handleHomeAction = useCallback(
     async (label: string) => {
+      if (walletCardsRef.current[currentCardIndexRef.current]?.wallet.id !== activeWalletIdRef.current) {
+        return;
+      }
       if (activeWallet?.kind === 'watch-only' && label === 'Send') {
         const signingWallet = await ensureSigningWalletActive();
 
@@ -2222,6 +2019,20 @@ export default function HomeScreen() {
     [notice, router, t]
   );
 
+  const handleOpenTransactionCard = (row: WalletHistoryRenderRow, focusNote = false) => {
+    if (walletCardsRef.current[currentCardIndexRef.current]?.wallet.id !== activeWalletIdRef.current) {
+      return;
+    }
+    const target = getNoteTarget(activeWallet?.address, row.txHash);
+    if (!target) { void handleOpenHistoryItem(row.openItem); return; }
+    transactionCard.select({
+      target, title: historyRenderTypeLabel(row), amount: row.amount,
+      tokenLabel: row.tokenLabel, timeLabel: formatHistoryTime(row.timestamp),
+      statusLabel: t(row.status === 'failed' ? 'Failed' : row.status === 'pending' ? 'Pending' : 'Confirmed'),
+      focusNote,
+    });
+  };
+
   const handleToggleAssetSort = useCallback(() => {
     assetSortIconScale.stopAnimation();
     assetSortIconScale.setValue(0.92);
@@ -2255,25 +2066,6 @@ export default function HomeScreen() {
     try {
       setHistoryRefreshAnimating(true);
       setHistoryRefreshPlayToken((current) => current + 1);
-      setHistoryCache((prev) => {
-        const next = { ...prev };
-        delete next[activeWallet.id];
-        return next;
-      });
-
-      setHistoryNextCursorCache((prev) => {
-        const next = { ...prev };
-        delete next[activeWallet.id];
-        return next;
-      });
-
-      setHistoryHasMoreCache((prev) => {
-        const next = { ...prev };
-        delete next[activeWallet.id];
-        return next;
-      });
-
-      await clearWalletHistoryCache(activeWallet.address, 20);
       await ensureWalletHistoryLoaded(activeWallet, { force: true });
     } catch (error) {
       console.error(error);
@@ -2289,11 +2081,13 @@ export default function HomeScreen() {
         (Boolean(aggregate?.items?.length) && !resolvedActivePortfolio)));
   useChromeLoading(isInitialScreenLoading || refreshing);
   const isActivePortfolioLoading =
-    Boolean(activeWallet?.id) &&
-    portfolioLoadingWalletId === activeWallet?.id &&
-    !resolvedActivePortfolio;
+    !walletViewMatchesCard ||
+    (Boolean(activeWallet?.id) &&
+      portfolioLoadingWalletId === activeWallet?.id &&
+      !resolvedActivePortfolio);
   const isActiveHistoryLoading =
-    Boolean(activeWallet?.id) && historyLoadingWalletId === activeWallet?.id;
+    !walletViewMatchesCard ||
+    (Boolean(activeWallet?.id) && historyLoadingWalletId === activeWallet?.id);
   const isActiveHistoryLoadingMore =
     Boolean(activeWallet?.id) && historyLoadingMoreWalletId === activeWallet?.id;
   const knownManagedTokenIds = useMemo(() => {
@@ -2314,11 +2108,108 @@ export default function HomeScreen() {
 
   const historyButtonLabel = contentMode === 'history' ? t('Assets') : t('History');
   const moreButtonLabel = contentMode === 'more' ? t('Assets') : t('More');
-
-  const isRemovingActiveWallet = Boolean(activeWallet?.id) && removalWalletId === activeWallet?.id;
-  const removalFillWidth = `${Math.min(100, (removalProgress / REMOVE_DISPLAY_MAX) * 100)}%`;
-  const removalProgressColor =
-    removalProgress >= REMOVE_DISPLAY_MAX ? colors.white : colors.red;
+  const pending = activeWallet && pendingOps?.address === activeWallet.address ? pendingOps.data : null;
+  const cancelPendingHistory = (
+    cancel: () => Promise<'canceled' | 'submitted' | 'pending' | 'changed'>,
+    context: { purpose: EnergyResalePurpose; orderId?: string; operationId?: string; approvalTxId?: string },
+  ) => {
+    if (!activeWallet || cancelingHistoryRef.current) return;
+    const { address, id } = activeWallet;
+    const label = t('Cancel operation');
+    Alert.alert(label, t('Cancel this operation? Any confirmed token approval or rental payment will stay on the network.'), [
+      { text: t('Back'), style: 'cancel' },
+      { text: label, style: 'destructive', onPress: () => {
+        if (cancelingHistoryRef.current) return;
+        cancelingHistoryRef.current = true;
+        setCancelingHistory(true);
+        void (async () => {
+          if (await getActiveWalletId() !== id) return;
+          const outcome = await cancel();
+          if (outcome === 'canceled') {
+            pendingHistoryRevision.current++;
+            setPendingOps(current => {
+              if (current?.address !== address) return current;
+              const data = current.data;
+              if (context.purpose === 'swap' && data.swap &&
+                (context.orderId ? data.swap.orderId === context.orderId : data.swap.approvalTxId === context.approvalTxId)) {
+                return { address, data: { ...data, swap: null } };
+              }
+              if (context.purpose === 'send_transfer' && data.paidSend?.orderId === context.orderId) {
+                return { address, data: { ...data, paidSend: null } };
+              }
+              return { address, data: { ...data, contracts: data.contracts.filter(item =>
+                item.purpose !== context.purpose || item.orderId !== context.orderId ||
+                (context.operationId !== undefined && item.operationId !== context.operationId)) } };
+            });
+            if (context.orderId) {
+              pendingDebits.settleRental(address, context.purpose, context.orderId);
+              await operationCenter.dismiss(address, `rental:${context.orderId}`).catch(() => {});
+            }
+            if (await getActiveWalletId() === id) notice.showNeutralNotice(t('Operation canceled. Nothing else will be sent.'));
+          } else if (outcome === 'submitted') {
+            notice.showNeutralNotice(t('This transaction was already signed or sent. It cannot be canceled. Check its status.'));
+          } else {
+            notice.showNeutralNotice(t('We cannot verify the operation yet. Nothing was canceled. Check its status before trying again.'));
+          }
+        })().catch(() => notice.showNeutralNotice(
+          t('We cannot verify the operation yet. Nothing was canceled. Check its status before trying again.'),
+        )).finally(() => {
+          cancelingHistoryRef.current = false;
+          setCancelingHistory(false);
+        });
+      } },
+    ]);
+  };
+  const cancelLabel = t('Cancel operation').toUpperCase();
+  const sentStatus = t('This transaction was already signed or sent. It cannot be canceled. Check its status.');
+  const rejectSentCancel = () => notice.showNeutralNotice(sentStatus);
+  const checkHistoryContract = async (item: { purpose: EnergyResalePurpose; txId?: string; orderId?: string }, wallet: WalletMeta) => {
+    try {
+      const operation = t(operationLabels[item.purpose]);
+      if (item.txId && /^[a-f0-9]{64}$/i.test(item.txId)) {
+        const receipt = await readSolidTransferReceipt(item.txId);
+        const result = receiptOutcome(receipt, item.txId, true);
+        if (await getActiveWalletId() !== wallet.id) return;
+        if (result === 'confirmed' || result === 'failed') {
+          if (await reconcileFinalContractHistory(wallet.address, item.purpose, item.txId, receipt, result)) {
+            pendingHistoryRevision.current++;
+            pendingDebits.settleReceipt(wallet.address, item.purpose, item.txId, result);
+            const data = await readPendingWalletOperations(wallet.address);
+            setPendingOps(current => current?.address === wallet.address ? { address: wallet.address, data } : current);
+            void ensureWalletHistoryLoaded(wallet, { force: true }).catch(() => {});
+          }
+          if (await getActiveWalletId() !== wallet.id) return;
+          notice.showNeutralNotice(t(result === 'confirmed' ? '{{operation}} confirmed on TRON.' : '{{operation}} failed on TRON.',
+            { operation }));
+          return;
+        }
+        rejectSentCancel();
+        return;
+      }
+      if (item.purpose === 'direct_buy' && !item.orderId) {
+        notice.showNeutralNotice(t('The operation was not sent.'));
+        return;
+      }
+      const quote = await getPendingEnergyRentalQuote(item.purpose, wallet.address);
+      if (!quote || quote.orderId !== item.orderId || await getActiveWalletId() !== wallet.id) throw new Error();
+      await verifyDeliveredRental(quote);
+      if (await getActiveWalletId() === wallet.id) {
+        notice.showNeutralNotice(t('Rental delivered. Reopen the original operation to continue.'));
+      }
+    } catch {
+      if (await getActiveWalletId() === wallet.id) {
+        notice.showNeutralNotice(t('We cannot verify the operation yet. Nothing was canceled. Check its status before trying again.'));
+      }
+    }
+  };
+  const pendingTokenLabel = (tokenId: string) => getBuiltInHistoryToken(tokenId)
+    ?? resolvedActivePortfolio?.assets.find(asset => normalizeAssetTokenKey(asset) === tokenId)?.symbol
+    ?? customTokenCatalog.find(token => token.id === tokenId)?.abbr
+    ?? formatShortContract(tokenId);
+  const transferHistoryTitle = (tokenId: string, amount: string, raw?: string) => {
+    const decimal = amount || (raw && getBuiltInHistoryToken(tokenId) ? rawToDecimalString(raw, 6) : '');
+    return [t('Unfinished transfer'), [decimal, pendingTokenLabel(tokenId)].filter(Boolean).join(' ')].join(' · ');
+  };
 
   if (isInitialScreenLoading) {
     return <ScreenLoadingState label={t('Loading wallet...')} />;
@@ -2386,7 +2277,50 @@ export default function HomeScreen() {
                 onScrollBeginDrag={() => {
                   walletCardDragActiveRef.current = true;
                   clearProgrammaticWalletScroll();
+                  clearWalletCardSnapFallback();
                 }}
+                onScroll={(event) => {
+                  walletPagerOffsetXRef.current = event.nativeEvent.contentOffset.x;
+                  if (
+                    programmaticWalletSelectionRef.current &&
+                    Date.now() >= ignoreWalletCardSnapUntilRef.current
+                  ) {
+                    clearProgrammaticWalletScroll();
+                  }
+                  if (programmaticWalletSelectionRef.current || cardWidth <= 0 || walletCards.length === 0) return;
+                  const rawIndex = Math.round(event.nativeEvent.contentOffset.x / cardWidth);
+                  const nextIndex = ((rawIndex % walletCards.length) + walletCards.length) % walletCards.length;
+                  if (nextIndex !== currentCardIndexRef.current) {
+                    currentCardIndexRef.current = nextIndex;
+                    setCurrentCardIndex(nextIndex);
+                  }
+                  if (
+                    walletCards[nextIndex]?.wallet.id !== activeWalletIdRef.current &&
+                    walletSelectionInFlightRef.current !== walletCards[nextIndex]?.wallet.id
+                  ) {
+                    clearWalletCardSnapFallback();
+                    walletCardSnapFallbackRef.current = setTimeout(() => {
+                      walletCardSnapFallbackRef.current = null;
+                      void handleWalletCardSnap({
+                        nativeEvent: { contentOffset: { x: walletPagerOffsetXRef.current, y: 0 } },
+                      } as NativeSyntheticEvent<NativeScrollEvent>);
+                    }, 180);
+                  }
+                }}
+                scrollEventThrottle={16}
+                onScrollEndDrag={(event) => {
+                  // iOS can finish a short swipe without firing onMomentumScrollEnd.
+                  // Defer briefly so a real momentum event can take precedence.
+                  walletPagerOffsetXRef.current = event.nativeEvent.contentOffset.x;
+                  clearWalletCardSnapFallback();
+                  walletCardSnapFallbackRef.current = setTimeout(() => {
+                    walletCardSnapFallbackRef.current = null;
+                    void handleWalletCardSnap({
+                      nativeEvent: { contentOffset: { x: walletPagerOffsetXRef.current, y: 0 } },
+                    } as NativeSyntheticEvent<NativeScrollEvent>);
+                  }, 180);
+                }}
+                onMomentumScrollBegin={clearWalletCardSnapFallback}
                 onMomentumScrollEnd={handleWalletCardSnap}
                 contentContainerStyle={styles.walletPagerContent}
                 style={[styles.walletPager, !pagerReady ? styles.walletPagerHidden : null]}
@@ -2399,10 +2333,10 @@ export default function HomeScreen() {
                   const resourcesExpanded = resourceExpandedWalletId === wallet.id;
                   const resourcesLoading = resourceLoadingWalletId === wallet.id;
 
-                  const fallbackPortfolio = portfolioCache[wallet.id] ?? item.portfolio ?? null;
+                  const fallbackPortfolio = portfolioIndex.get(wallet.address) ?? portfolioCache[wallet.id] ?? item.portfolio ?? null;
                   const visiblePortfolio =
-                    isActive && portfolio?.address === wallet.address
-                      ? portfolio
+                    isActive && resolvedActivePortfolio?.address === wallet.address
+                      ? resolvedActivePortfolio
                       : fallbackPortfolio;
                   const isWalletPortfolioLoading =
                     portfolioLoadingWalletId === wallet.id && !visiblePortfolio;
@@ -2649,7 +2583,14 @@ export default function HomeScreen() {
                               </Text>
                             </>
                           )}
+                          {isActive && wallet.id === activeWallet?.id ? (
+                            <WalletNotificationBell expanded={notificationPanel.expanded} unread={notificationPanel.unread}
+                              animate={notificationPanel.animate} onPress={notificationPanel.toggle} />
+                          ) : null}
                         </View>
+                        {isActive && wallet.id === activeWallet?.id && notificationPanel.expanded ? (
+                          <WalletNotificationPanel items={notificationPanel.items} />
+                        ) : null}
                       </View>
                     </View>
                   );
@@ -2683,6 +2624,8 @@ export default function HomeScreen() {
               </TouchableOpacity>
             </View>
           )}
+
+          {activeWallet ? <WalletOperationStatus key={activeWallet.id} wallet={activeWallet.address} /> : null}
 
           <View style={styles.actionsRow}>
             <View style={styles.actionEdgeSlot}>
@@ -2959,6 +2902,97 @@ export default function HomeScreen() {
               </View>
 
               <View style={styles.historyBlockHome}>
+                {pending?.relaySwap && activeWallet ? (() => {
+                  const { intent, job } = pending.relaySwap;
+                  const openRelay = (showCancel = false) => router.push({ pathname: '/swap-confirm', params: {
+                    historyWalletId: activeWallet.id, historyRelayId: job.id,
+                    ...(showCancel ? { historyCancel: '1' } : {}),
+                  } });
+                  return <PendingHistoryRow title={t('Unfinished swap')}
+                    details={intent ? `${intent.amount} ${pendingTokenLabel(intent.sourceTokenId)} → ${pendingTokenLabel(intent.targetTokenId)}` : undefined}
+                    reference={job.orderId ? `${t('Resource rental')}: ${formatShortHash(job.orderId)}` : undefined}
+                    action={t('Check status').toUpperCase()}
+                    onPress={() => openRelay()}
+                    cancel={cancelLabel}
+                    onCancel={() => openRelay(true)}
+                  />;
+                })() : null}
+                {pending?.swap && activeWallet ? (() => {
+                  const { intent, txId, orderId, approvalOnly, operationId, approvalTxId } = pending.swap;
+                  return <PendingHistoryRow title={t('Unfinished swap')}
+                    details={intent ? `${intent.amount} ${pendingTokenLabel(intent.sourceTokenId)} → ${pendingTokenLabel(intent.targetTokenId)}` : undefined}
+                    reference={txId ? `${t('Transaction ID')}: ${formatShortHash(txId)}`
+                      : orderId ? `${t('Resource rental')}: ${formatShortHash(orderId)}`
+                      : approvalTxId ? `${t('Operation: Token approval')}: ${formatShortHash(approvalTxId)}` : undefined}
+                    action={t('Check status').toUpperCase()}
+                    cancel={cancelLabel} busy={cancelingHistory} status={txId ? sentStatus : undefined}
+                    onCancel={txId ? rejectSentCancel : () => cancelPendingHistory(() => operationId
+                      ? cancelHistorySwap(activeWallet.id, operationId, orderId, approvalTxId) : Promise.resolve('changed'),
+                    { purpose: 'swap', orderId, approvalTxId })}
+                    onPress={txId ? () => void checkHistoryContract({ purpose: 'swap', txId, orderId }, activeWallet)
+                      : () => router.push({ pathname: '/swap-confirm', params: { historyWalletId: activeWallet.id,
+                      ...(orderId ? { historyOrderId: orderId } : approvalOnly
+                        ? { afterApproval: '1', historyOperationId: operationId, historyApprovalTxId: approvalTxId } : {}) } })}
+                  />;
+                })() : null}
+                {pending?.send && activeWallet ? (() => {
+                  const intent = pending.send;
+                  return <PendingHistoryRow
+                    title={transferHistoryTitle(intent.tokenId, intent.amount, 'amountRaw' in intent ? intent.amountRaw : undefined)}
+                    details={`${t('TO')}: ${formatShortContract(intent.recipient)}`}
+                    reference={`${t('Transaction ID')}: ${formatShortHash(intent.txId)}`}
+                    action={t('Check status').toUpperCase()}
+                    cancel={cancelLabel} busy={cancelingHistory} status={sentStatus} onCancel={rejectSentCancel}
+                    onPress={() => router.push({ pathname: '/send-confirm', params: {
+                      tokenId: intent.tokenId, address: intent.recipient, amount: intent.amount,
+                      historyWalletId: activeWallet.id, historyTxId: intent.txId,
+                    } })}
+                  />;
+                })() : null}
+                {pending?.paidSend && activeWallet ? (() => {
+                  const intent = pending.paidSend;
+                  return <PendingHistoryRow
+                    title={transferHistoryTitle(intent.tokenId, '', intent.amountRaw)}
+                    details={`${t('TO')}: ${formatShortContract(intent.recipient)}`}
+                    reference={`${t('Resource rental')}: ${formatShortHash(intent.orderId)}`}
+                    action={t('Check status').toUpperCase()}
+                    cancel={cancelLabel} busy={cancelingHistory}
+                    onCancel={() => cancelPendingHistory(
+                      () => closeContractRentalFromHistory(activeWallet.address, 'send_transfer', intent.orderId),
+                      { purpose: 'send_transfer', orderId: intent.orderId },
+                    )}
+                    onPress={async () => {
+                      try {
+                        let decimals = 6;
+                        if (!getBuiltInHistoryToken(intent.tokenId)) {
+                          const token = await getTokenDetails(activeWallet.address, intent.tokenId, false, activeWallet.id);
+                          if (token.tokenId !== intent.tokenId || !Number.isInteger(token.decimals) || token.decimals < 0 || token.decimals > 255) return;
+                          decimals = token.decimals;
+                        }
+                        if (await getActiveWalletId() !== activeWallet.id) return;
+                        router.push({ pathname: '/send-confirm', params: { tokenId: intent.tokenId, address: intent.recipient,
+                          amount: rawToDecimalString(intent.amountRaw, decimals),
+                          historyWalletId: activeWallet.id, historyRentalOrderId: intent.orderId } });
+                      } catch {
+                        notice.showErrorNotice(t('The paid rental could not be used. Check the original order.'));
+                      }
+                    }} />;
+                })() : null}
+                {activeWallet && pending?.contracts.map(item => (
+                  <PendingHistoryRow key={item.purpose} title={t(operationLabels[item.purpose])}
+                    details={item.buyAmountSun ? `${rawToDecimalString(String(item.buyAmountSun), 6)} TRX` : undefined}
+                    reference={item.txId ? `${t('Transaction ID')}: ${formatShortHash(item.txId)}`
+                      : item.orderId ? `${t('Resource rental')}: ${formatShortHash(item.orderId)}` : undefined}
+                    action={t('Check status').toUpperCase()} onPress={() => void checkHistoryContract(item, activeWallet)}
+                    cancel={cancelLabel} busy={cancelingHistory} status={item.txId ? sentStatus : undefined}
+                    onCancel={item.txId ? rejectSentCancel : () => cancelPendingHistory(
+                      () => item.purpose === 'direct_buy' || (item.orderId && item.operationId)
+                        ? closeContractRentalFromHistory(activeWallet.address, item.purpose, item.orderId, item.operationId)
+                        : Promise.resolve('changed'),
+                      { purpose: item.purpose, orderId: item.orderId, operationId: item.operationId },
+                    )}
+                  />
+                ))}
                 {isActiveHistoryLoading ? (
                   <View style={styles.historySkeletonList}>
                     {Array.from({ length: HISTORY_SKELETON_ROWS }).map((_, index) => (
@@ -2980,16 +3014,17 @@ export default function HomeScreen() {
                       </View>
                     ))}
                   </View>
-                ) : visibleHistory.length > 0 ? (
+                ) : visibleHistoryRows.length > 0 ? (
                   <>
                     <View style={styles.historyList}>
-                      {visibleHistoryRows.map((row) => (
-                        <TouchableOpacity
+                      {visibleHistoryRows.map((row) => {
+                        const noteTarget = getNoteTarget(activeWallet?.address, row.txHash);
+                        return (
+                        <View
                           key={row.id}
-                          activeOpacity={0.9}
                           style={[styles.historyRow, historyRenderRowTone(row)]}
-                          onPress={() => void handleOpenHistoryItem(row.openItem)}
                         >
+                          <TouchableOpacity activeOpacity={0.9} style={styles.historyMainAction} accessibilityRole="button" accessibilityLabel={`${t('Transaction details')}: ${historyRenderTypeLabel(row)}, ${row.amount} ${row.tokenLabel}`} onPress={() => handleOpenTransactionCard(row)}>
                           <View style={styles.historyTopLine}>
                             <View style={styles.historyTitleStack}>
                               <Text style={[styles.historyType, historyRenderToneStyle(row)]}>
@@ -3045,11 +3080,13 @@ export default function HomeScreen() {
                             </Text>
 
                             <View style={styles.historyBottomAction}>
-                              <ShareIcon width={14} height={14} />
+                              <OpenRightIcon width={14} height={14} />
                             </View>
                           </View>
-                        </TouchableOpacity>
-                      ))}
+                          </TouchableOpacity>
+                          {noteTarget && <HistoryNote target={noteTarget} onPress={() => handleOpenTransactionCard(row, true)} />}
+                        </View>
+                      ); })}
                     </View>
 
                     {activeHistoryHasMore ? (
@@ -3167,20 +3204,21 @@ export default function HomeScreen() {
                   <OpenRightIcon width={18} height={18} />
                 </TouchableOpacity>
 
-                <RemoveHoldRow
-                  active={isRemovingActiveWallet}
-                  progress={removalProgress}
-                  fillWidth={removalFillWidth}
-                  progressColor={removalProgressColor}
-                  onPress={handleRemovePress}
-                  onPressIn={handleRemovePressIn}
-                  onPressOut={handleRemovePressOut}
-                />
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  activeOpacity={0.9}
+                  style={styles.optionRow}
+                  onPress={() => activeWallet && router.push({ pathname: '/delete-wallet', params: { walletId: activeWallet.id } })}
+                >
+                  <Text style={styles.optionRowDestructiveText}>{t('Delete this wallet')}</Text>
+                  <OpenRightIcon width={18} height={18} />
+                </TouchableOpacity>
               </View>
             </>
           )}
         </ScrollView>
 
+        <TransactionCard transaction={transactionCard.selected} onClose={transactionCard.close} onOpenExplorer={() => void transactionCard.openExplorer()} />
         <AddressQrModal
           visible={qrVisible}
           walletName={qrWallet?.name}
@@ -3254,48 +3292,6 @@ function ActionButton({
       </View>
       <Text style={styles.actionLabel}>{label}</Text>
     </TouchableOpacity>
-  );
-}
-
-function RemoveHoldRow({
-  active,
-  progress,
-  fillWidth,
-  progressColor,
-  onPress,
-  onPressIn,
-  onPressOut,
-}: {
-  active: boolean;
-  progress: number;
-  fillWidth: string;
-  progressColor: string;
-  onPress: () => void;
-  onPressIn: () => void;
-  onPressOut: () => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <Pressable
-      style={styles.removeHoldRow}
-      onPress={onPress}
-      onPressIn={onPressIn}
-      onPressOut={onPressOut}
-    >
-      <>
-        {active ? <View style={[styles.removeHoldFill, { width: fillWidth as any }]} /> : null}
-        <Text style={[styles.optionRowDestructiveText, active && styles.removeHoldLabelActive]}>
-          {t('Remove Wallet')}
-        </Text>
-        {active ? (
-          <Text style={[styles.removeHoldProgress, { color: progressColor }]}>
-            {progress}%
-          </Text>
-        ) : (
-          <Text style={styles.removeHoldArrowPlaceholder} />
-        )}
-      </>
-    </Pressable>
   );
 }
 
@@ -3446,6 +3442,7 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-start',
     paddingTop: 10,
     minWidth: 0,
+    paddingRight: 38,
   },
 
   resourcesBlock: {
@@ -3608,6 +3605,7 @@ const styles = StyleSheet.create({
   },
 
   primaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -3661,6 +3659,7 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 14,
     fontFamily: 'Sora_600SemiBold',
+    textTransform: 'uppercase',
     textAlign: 'center',
     marginTop: -2,
     marginBottom: 2,
@@ -3899,6 +3898,7 @@ const styles = StyleSheet.create({
   },
 
   optionRowDestructiveText: {
+    textTransform: 'uppercase',
     color: colors.red,
     fontSize: 16,
     lineHeight: 20,
@@ -4060,6 +4060,8 @@ const styles = StyleSheet.create({
     gap: 9,
   },
 
+  historyMainAction: { gap: 9, minHeight: 48 },
+
   historyRowSend: {
     backgroundColor: 'rgba(255,48,73,0.03)',
   },
@@ -4156,6 +4158,14 @@ const styles = StyleSheet.create({
     color: colors.textDim,
   },
 
+  pendingHistoryAction: { alignSelf: 'flex-start', minHeight: 36, justifyContent: 'center' },
+  pendingHistoryTitle: {
+    color: colors.white,
+    fontSize: 14,
+    lineHeight: 20,
+    fontFamily: 'Sora_700Bold',
+  },
+
   historyCounterparty: {
     color: colors.textDim,
     fontSize: 13,
@@ -4205,6 +4215,7 @@ const styles = StyleSheet.create({
   },
 
   manageCryptoText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 12,
     lineHeight: 16,
@@ -4271,6 +4282,7 @@ const styles = StyleSheet.create({
   },
 
   loadMoreButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 14,
     lineHeight: 18,

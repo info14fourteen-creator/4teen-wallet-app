@@ -9,6 +9,25 @@ on:
 jobs:
   ci:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: wallet_ci
+          POSTGRES_PASSWORD: wallet_ci
+          POSTGRES_DB: swap_relay_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U wallet_ci -d swap_relay_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
 
     steps:
       - name: Checkout
@@ -25,13 +44,28 @@ jobs:
           version: 10.33.0
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
+
+      - name: CI gate contract
+        run: node --test .github/scripts/*.test.mjs
+
+      - name: Set up isolated push test database
+        run: docker exec -e PGPASSWORD=wallet_ci ${{ job.services.postgres.id }} createdb -U wallet_ci incoming_push_test
 
       - name: Typecheck
-        run: pnpm typecheck || true
+        run: pnpm --dir apps/mobile run typecheck
 
-      - name: Lint
-        run: pnpm lint || true
+      - name: Lint mobile
+        run: pnpm --dir apps/mobile run lint
 
-      - name: Test
-        run: pnpm test || true
+      - name: Lint API
+        run: pnpm --dir apps/api run lint
+
+      - name: Test mobile
+        run: pnpm --dir apps/mobile run test
+
+      - name: Test API
+        env:
+          INCOMING_PUSH_TEST_DATABASE_URL: postgres://wallet_ci:wallet_ci@127.0.0.1:5432/incoming_push_test
+          SWAP_RELAY_TEST_DATABASE_URL: postgres://wallet_ci:wallet_ci@127.0.0.1:5432/swap_relay_test
+        run: pnpm --dir apps/api run test

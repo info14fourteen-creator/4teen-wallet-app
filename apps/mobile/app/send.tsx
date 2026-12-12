@@ -50,6 +50,7 @@ import { getCachedDisplayCurrency } from '../src/settings/display-currency';
 import { formatDisplayCurrency } from '../src/ui/currency-format';
 import { setActiveWalletId, type WalletMeta } from '../src/services/wallet/storage';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { useWalletPortfolioSnapshot } from '../src/wallet/wallet-view';
 
 import NumericKeypad from '../src/ui/numeric-keypad';
 import { FOOTER_NAV_BOTTOM_OFFSET, FOOTER_NAV_RESERVED_SPACE } from '../src/ui/footer-nav';
@@ -166,7 +167,8 @@ export default function SendScreen() {
   const [errorText, setErrorText] = useState('');
   const [draft, setDraft] = useState<SendDraft | null>(null);
   const [walletChoices, setWalletChoices] = useState<WalletSwitcherItem[]>([]);
-  const [tokenChoices, setTokenChoices] = useState<PortfolioAsset[]>([]);
+  const portfolio = useWalletPortfolioSnapshot(draft?.wallet.address);
+  const tokenChoices = useMemo(() => sortSendableAssets(getNonZeroAssets(portfolio?.assets ?? [])), [portfolio]);
   const [savedContacts, setSavedContacts] = useState<SavedContact[]>([]);
   const [recentRecipients, setRecentRecipients] = useState<RecentRecipient[]>([]);
   const [recipient, setRecipient] = useState('');
@@ -317,15 +319,12 @@ export default function SendScreen() {
             balanceDisplay: item.portfolio?.totalBalanceDisplay ?? formatDisplayCurrency(0),
           }));
 
-        const activePortfolio = await getWalletPortfolio(nextDraft.wallet.address, {
+        await getWalletPortfolio(nextDraft.wallet.address, {
           force: Boolean(refreshing),
         });
 
-        const sendableAssets = sortSendableAssets(getNonZeroAssets(activePortfolio.assets));
-
         setDraft(nextDraft);
         setWalletChoices(fullAccessWallets);
-        setTokenChoices(sendableAssets);
         setSavedContacts(contacts);
         setRecentRecipients(recents);
 
@@ -340,7 +339,6 @@ export default function SendScreen() {
         console.warn(error);
         setDraft(null);
         setWalletChoices([]);
-        setTokenChoices([]);
         setSavedContacts([]);
         setRecentRecipients([]);
         setErrorText(error instanceof Error ? error.message : t('Failed to load send screen.'));
@@ -925,7 +923,7 @@ export default function SendScreen() {
                       {selectedTokenAsset?.valueDisplay || formatDisplayCurrency(0)}
                     </Text>
                     <Text style={styles.assetAction}>
-                      {selectedTokenAsset?.amountDisplay || draft.token.balanceFormatted}
+                      {selectedTokenAsset?.amountDisplay ?? (portfolio ? '0' : draft.token.balanceFormatted)}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -1580,6 +1578,7 @@ const styles = StyleSheet.create({
   },
 
   addressBookButtonText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 11,
     lineHeight: 14,
@@ -1787,6 +1786,7 @@ const styles = StyleSheet.create({
   },
 
   manageContactsButtonText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 11,
     lineHeight: 14,
@@ -1834,6 +1834,7 @@ const styles = StyleSheet.create({
   },
 
   inputMaxButtonText: {
+    textTransform: 'uppercase',
     color: 'rgba(255,105,0,0.78)',
     fontSize: 11,
     lineHeight: 14,
@@ -1873,6 +1874,7 @@ const styles = StyleSheet.create({
   },
 
   sendButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,

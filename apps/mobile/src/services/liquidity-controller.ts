@@ -9,25 +9,19 @@ import {
   getWalletSecret,
   type WalletMeta,
 } from './wallet/storage';
-import { getAccountResources, getTokenDetails, TRX_TOKEN_ID, trongridFetch } from './tron/api';
+import { getTokenDetails, TRX_TOKEN_ID, trongridFetch } from './tron/api';
 import {
   estimateContractCallResources,
-  getAvailableResource,
-  getResourceBurnSun,
-  getResourceShortfall,
-  getResourceUnitPricing,
-  normalizeResourceAmount,
   type ContractCallResourceEstimate,
 } from './wallet/resources';
+import { executeContractOperation } from './wallet/contract-operation';
+import type { OperationFeeApproval } from './wallet/operation-fee';
 
 const TRON_DERIVATION_PATH = "m/44'/195'/0'/0/0";
 const SUN = 1_000_000;
 const LIQUIDITY_EVENTS_LIMIT = 10;
 const LIQUIDITY_CACHE_TTL_MS = 60 * 1000;
 const DEFAULT_EXECUTE_FEE_LIMIT_SUN = 150_000_000;
-const DEFAULT_EXECUTION_FEE_LIMIT_FLOOR_SUN = 220_000_000;
-const DEFAULT_EXECUTE_ESTIMATED_ENERGY = 220_000;
-const DEFAULT_EXECUTE_ESTIMATED_BANDWIDTH = 650;
 
 export const LIQUIDITY_CONTROLLER_ADDRESS = 'TVKBLwg222skKnZ3F3boTiH35KC7nvYEuZ';
 export const LIQUIDITY_BOOTSTRAPPER_ADDRESS = 'TWfUee6qFV91t7KbFdYLEfpi8nprUaJ7dc';
@@ -47,12 +41,13 @@ export const LIQUIDITY_INFO_TITLE = 'How liquidity routing works';
 export const LIQUIDITY_INFO_TEXT =
   'Direct 4TEEN buys send 90% of purchase TRX into the FourteenLiquidityController. That controller holds the liquidity-side TRX and enforces the release rules on-chain.\n\nLiquidity can execute once per UTC day when the controller balance is at least 100 TRX. The released amount is 6.43% of the controller balance, split 50/50 between the JustMoney executor and the Sun.io V3 executor.\n\nThe LiquidityBootstrapper prepares executor token balances from FourteenVault before calling the controller. Automation may trigger the flow, but the schedule, threshold, percentage, and split are enforced by contracts.';
 
-type LiquidityContract = {
-  bootstrapAndExecute: () => {
-    send: (options: {
-      feeLimit?: number;
-      shouldPollResponse?: boolean;
-    }) => Promise<unknown>;
+
+type LiquidityTargetContract = {
+  targetA: () => {
+    call: () => Promise<unknown>;
+  };
+  targetB: () => {
+    call: () => Promise<unknown>;
   };
 };
 
@@ -136,15 +131,25 @@ function createTronWeb(privateKey?: string, address?: string) {
   return tronWeb;
 }
 
-function buildExecutorAbi() {
+
+function buildControllerTargetAbi() {
   return [
     {
-      constant: false,
+      constant: true,
       inputs: [],
-      name: 'bootstrapAndExecute',
-      outputs: [],
+      name: 'targetA',
+      outputs: [{ name: '', type: 'address' }],
       payable: false,
-      stateMutability: 'nonpayable',
+      stateMutability: 'view',
+      type: 'function',
+    },
+    {
+      constant: true,
+      inputs: [],
+      name: 'targetB',
+      outputs: [{ name: '', type: 'address' }],
+      payable: false,
+      stateMutability: 'view',
       type: 'function',
     },
   ];
@@ -165,74 +170,34 @@ function buildExplorerUrl(txId: string) {
   return txId ? `https://tronscan.org/#/transaction/${txId}` : 'https://tronscan.org/';
 }
 
-function extractTxId(result: unknown) {
-  if (!result) return '';
-  if (typeof result === 'string') return result;
+function normalizeLiquidityAddress(tronWeb: TronWeb, value: unknown) {
+  const raw = String(
+    Array.isArray(value)
+      ? value[0] || ''
+      : (value as { _hex?: string; hex?: string; toString?: () => string })?._hex ||
+          (value as { hex?: string })?.hex ||
+          value ||
+          ''
+  ).trim();
 
-  const candidate = result as {
-    txid?: string;
-    txID?: string;
-    transaction?: string | { txID?: string };
-    receipt?: { txID?: string };
-    id?: string;
-  };
+  if (!raw) return '';
+  if (/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(raw)) return raw;
 
-  if (typeof candidate.txid === 'string') return candidate.txid;
-  if (typeof candidate.txID === 'string') return candidate.txID;
-  if (typeof candidate.transaction === 'string') return candidate.transaction;
-  if (typeof candidate.transaction?.txID === 'string') return candidate.transaction.txID;
-  if (typeof candidate.receipt?.txID === 'string') return candidate.receipt.txID;
-  if (typeof candidate.id === 'string') return candidate.id;
+  const withoutPrefix = raw.replace(/^0x/i, '');
+  if (/^(41)?[0-9a-fA-F]{40}$/.test(withoutPrefix)) {
+    try {
+      return tronWeb.address.fromHex(withoutPrefix.startsWith('41') ? withoutPrefix : `41${withoutPrefix}`);
+    } catch {}
+  }
 
   return '';
 }
+
 
 function formatTrxBalanceDisplay(valueSun: number) {
   const trx = Math.max(0, Number(valueSun || 0)) / SUN;
 
   return `${trx.toFixed(trx >= 1 ? 3 : 6).replace(/\.?0+$/, '') || '0'} TRX`;
-}
-
-async function buildFallbackLiquidityResourceEstimate(input: {
-  wallet: WalletMeta;
-  privateKey: string;
-}): Promise<ContractCallResourceEstimate> {
-  const tronWeb = createTronWeb(input.privateKey, input.wallet.address);
-  const [available, pricing] = await Promise.all([
-    getAccountResources(input.wallet.address),
-    getResourceUnitPricing(tronWeb),
-  ]);
-
-  const estimatedEnergy = normalizeResourceAmount(DEFAULT_EXECUTE_ESTIMATED_ENERGY);
-  const estimatedBandwidth = normalizeResourceAmount(DEFAULT_EXECUTE_ESTIMATED_BANDWIDTH);
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
-
-  return {
-    available,
-    estimatedEnergy,
-    estimatedBandwidth,
-    energyShortfall,
-    bandwidthShortfall,
-    estimatedBurnSun,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-    recommendedFeeLimitSun: Math.max(
-      1_000_000,
-      Math.min(
-        DEFAULT_EXECUTE_FEE_LIMIT_SUN,
-        Math.ceil(Math.max(estimatedBurnSun, 1_000_000) * 1.15)
-      )
-    ),
-  };
 }
 
 async function fetchControllerEvents(eventName: 'LiquidityExecuted' | 'TRXReceived') {
@@ -245,6 +210,65 @@ async function fetchControllerEvents(eventName: 'LiquidityExecuted' | 'TRXReceiv
   );
 
   return Array.isArray(response.data) ? response.data : [];
+}
+
+async function readControllerTargetAddresses() {
+  const tronWeb = createTronWeb(undefined, LIQUIDITY_CONTROLLER_ADDRESS);
+  const fallback = {
+    justMoneyExecutorAddress: LIQUIDITY_JUSTMONEY_EXECUTOR_ADDRESS,
+    sunV3ExecutorAddress: LIQUIDITY_SUN_V3_EXECUTOR_ADDRESS,
+  };
+
+  try {
+    const contract = (await tronWeb.contract(
+      buildControllerTargetAbi(),
+      LIQUIDITY_CONTROLLER_ADDRESS
+    )) as unknown as LiquidityTargetContract;
+    const [targetA, targetB] = await Promise.all([
+      contract.targetA().call(),
+      contract.targetB().call(),
+    ]);
+
+    return {
+      justMoneyExecutorAddress:
+        normalizeLiquidityAddress(tronWeb, targetA) || fallback.justMoneyExecutorAddress,
+      sunV3ExecutorAddress:
+        normalizeLiquidityAddress(tronWeb, targetB) || fallback.sunV3ExecutorAddress,
+    };
+  } catch (contractError) {
+    try {
+      const ownerHex = tronWeb.address.toHex(LIQUIDITY_CONTROLLER_ADDRESS);
+      const contractHex = tronWeb.address.toHex(LIQUIDITY_CONTROLLER_ADDRESS);
+      const [targetAResult, targetBResult] = await Promise.all([
+        tronWeb.transactionBuilder.triggerConstantContract(
+          contractHex,
+          'targetA()',
+          {},
+          [],
+          ownerHex
+        ),
+        tronWeb.transactionBuilder.triggerConstantContract(
+          contractHex,
+          'targetB()',
+          {},
+          [],
+          ownerHex
+        ),
+      ]);
+
+      return {
+        justMoneyExecutorAddress:
+          normalizeLiquidityAddress(tronWeb, targetAResult?.constant_result?.[0]) ||
+          fallback.justMoneyExecutorAddress,
+        sunV3ExecutorAddress:
+          normalizeLiquidityAddress(tronWeb, targetBResult?.constant_result?.[0]) ||
+          fallback.sunV3ExecutorAddress,
+      };
+    } catch {
+      console.warn('Liquidity target address read fallback:', contractError);
+      return fallback;
+    }
+  }
 }
 
 function mapExecutionEvents(events: TrongridEventsResponse['data']): LiquidityExecutionEvent[] {
@@ -281,9 +305,10 @@ function mapReceivedEvents(events: TrongridEventsResponse['data']): LiquidityRec
 }
 
 async function readLiquiditySnapshot() {
-  const [executionEvents, receivedEvents] = await Promise.all([
+  const [executionEvents, receivedEvents, targetAddresses] = await Promise.all([
     fetchControllerEvents('LiquidityExecuted'),
     fetchControllerEvents('TRXReceived'),
+    readControllerTargetAddresses(),
   ]);
 
   const executions = mapExecutionEvents(executionEvents);
@@ -292,8 +317,8 @@ async function readLiquiditySnapshot() {
   return {
     controllerAddress: LIQUIDITY_CONTROLLER_ADDRESS,
     bootstrapperAddress: LIQUIDITY_BOOTSTRAPPER_ADDRESS,
-    justMoneyExecutorAddress: LIQUIDITY_JUSTMONEY_EXECUTOR_ADDRESS,
-    sunV3ExecutorAddress: LIQUIDITY_SUN_V3_EXECUTOR_ADDRESS,
+    justMoneyExecutorAddress: targetAddresses.justMoneyExecutorAddress,
+    sunV3ExecutorAddress: targetAddresses.sunV3ExecutorAddress,
     executions,
     received,
     lastExecuteAt: executions[0]?.timestamp || null,
@@ -390,23 +415,19 @@ async function getSigningWalletContext() {
 }
 
 export async function executeLiquidityController(options?: {
-  feeLimitSun?: number;
+  feeApproval?: OperationFeeApproval;
+  expectedWalletId?: string;
+  onRentalProgress?: Parameters<typeof executeContractOperation>[0]['onRentalProgress'];
 }): Promise<LiquidityExecutionReceipt> {
   const { wallet, privateKey } = await getSigningWalletContext();
+  if (options?.expectedWalletId && wallet.id !== options.expectedWalletId) {
+    throw new Error(translateNow('Active wallet changed'));
+  }
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  const contract = (await tronWeb.contract(
-    buildExecutorAbi(),
-    LIQUIDITY_BOOTSTRAPPER_ADDRESS
-  )) as unknown as LiquidityContract;
-
-  const result = await contract.bootstrapAndExecute().send({
-    feeLimit:
-      typeof options?.feeLimitSun === 'number' && Number.isFinite(options.feeLimitSun)
-        ? Math.max(1_000_000, Math.floor(Math.max(options.feeLimitSun, DEFAULT_EXECUTION_FEE_LIMIT_FLOOR_SUN)))
-        : DEFAULT_EXECUTION_FEE_LIMIT_FLOOR_SUN,
-    shouldPollResponse: false,
-  });
-  const txId = extractTxId(result);
+  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
+    approval: options?.feeApproval, onRentalProgress: options?.onRentalProgress,
+    identity: JSON.stringify(['liquidity', LIQUIDITY_BOOTSTRAPPER_ADDRESS]),
+    contractAddress: LIQUIDITY_BOOTSTRAPPER_ADDRESS, functionSelector: 'bootstrapAndExecute()' });
 
   if (!txId) {
     throw new Error(translateNow('Transaction sent but txid was not returned.'));
@@ -422,27 +443,18 @@ export async function executeLiquidityController(options?: {
 }
 
 export async function estimateLiquidityControllerExecution(): Promise<LiquidityExecutionReview> {
-  const { wallet, privateKey } = await getSigningWalletContext();
-  const tronWeb = createTronWeb(privateKey, wallet.address);
+  const { wallet } = await getSigningWalletContext();
+  const tronWeb = createTronWeb(undefined, wallet.address);
 
-  let resources = await estimateContractCallResources({
+  const resources = await estimateContractCallResources({
     tronWeb,
-    privateKey,
     ownerAddress: wallet.address,
     contractAddress: LIQUIDITY_BOOTSTRAPPER_ADDRESS,
     functionSelector: 'bootstrapAndExecute()',
     parameters: [],
     feeLimitSun: DEFAULT_EXECUTE_FEE_LIMIT_SUN,
     maxFeeLimitSun: DEFAULT_EXECUTE_FEE_LIMIT_SUN,
-  }).catch(async (error) => {
-    console.warn('Liquidity resource estimate fallback:', error);
-    return buildFallbackLiquidityResourceEstimate({ wallet, privateKey });
   });
-
-  if (resources.estimatedEnergy <= 0) {
-    console.warn('Liquidity resource estimate returned zero energy; using fallback.');
-    resources = await buildFallbackLiquidityResourceEstimate({ wallet, privateKey });
-  }
 
   const trxBalance = await getTokenDetails(wallet.address, TRX_TOKEN_ID, false, wallet.id);
   const trxBalanceSun = Math.max(0, Number(trxBalance.balanceRaw || '0'));

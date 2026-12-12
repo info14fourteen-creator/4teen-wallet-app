@@ -12,6 +12,7 @@ import useChromeLoading from '../src/ui/use-chrome-loading';
 import { ProductScreen } from '../src/ui/product-shell';
 import { goBackOrReplace } from '../src/ui/safe-back';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { useLiveWalletAggregate } from '../src/wallet/wallet-view';
 
 import { colors, layout, radius } from '../src/theme/tokens';
 import { ui } from '../src/theme/ui';
@@ -50,14 +51,15 @@ export default function SelectWalletScreen() {
   const { setPendingWalletSelectionId } = useWalletSession();
   const [activeWalletId, setActiveWalletIdState] = useState<string | null>(null);
   const [walletList, setWalletList] = useState<WalletMeta[]>([]);
-  const [aggregate, setAggregate] = useState<WalletPortfolioAggregate | null>(null);
+  const [initialAggregate, setAggregate] = useState<WalletPortfolioAggregate | null>(null);
+  const aggregate = useLiveWalletAggregate(initialAggregate);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   useChromeLoading(loading || refreshing);
 
   const load = useCallback(async () => {
     try {
-      if (!aggregate) {
+      if (!initialAggregate) {
         setLoading(true);
       }
 
@@ -77,7 +79,7 @@ export default function SelectWalletScreen() {
     } finally {
       setLoading(false);
     }
-  }, [aggregate, notice, t]);
+  }, [notice, t]);
 
   const handleRefresh = useCallback(async () => {
     try {
