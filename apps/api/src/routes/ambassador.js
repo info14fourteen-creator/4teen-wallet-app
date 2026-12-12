@@ -1,4 +1,5 @@
 const express = require('express');
+const { TronWeb } = require('tronweb');
 const { pool } = require('../db/pool');
 const { loadAmbassadorCabinetDb } = require('../db/queries/ambassadorCabinet');
 const {
@@ -85,8 +86,8 @@ function buildReferralLink(slug) {
 }
 
 function normalizeHash(value) {
-  const text = String(value || '').trim();
-  return text ? text.toLowerCase() : '';
+  const hash = String(value || '').trim().toLowerCase().replace(/^0x/, '');
+  return /^[a-f0-9]{64}$/.test(hash) ? hash : '';
 }
 
 function buildDbFallbackSummary(wallet, ambassador, dbSummary) {
@@ -245,21 +246,16 @@ router.post('/register-complete', async (req, res) => {
 
     const existingBySlug = await getAmbassadorBySlug(slug);
 
-    if (
-      existingBySlug &&
-      String(existingBySlug.ambassador_wallet || '').toLowerCase() !== wallet.toLowerCase()
-    ) {
+    if (existingBySlug && existingBySlug.ambassador_wallet !== wallet) {
       return res.status(409).json({
         ok: false,
         error: 'Slug is already taken'
       });
     }
 
-    await syncAmbassador(wallet);
+    const ambassador = (await syncAmbassador(wallet, { confirmed: true }))?.record;
 
-    const ambassador = await getAmbassadorByWallet(wallet);
-
-    if (!ambassador || !ambassador.exists_on_chain) {
+    if (!ambassador?.exists_on_chain || ambassador.ambassador_wallet !== wallet) {
       return res.status(400).json({
         ok: false,
         error: 'Ambassador was not found on chain after registration'
@@ -267,23 +263,27 @@ router.post('/register-complete', async (req, res) => {
     }
 
     const storedSlugHash = normalizeHash(ambassador.slug_hash);
+    const computedSlugHash = normalizeHash(TronWeb.sha3(slug));
 
-    if (requestedSlugHash && storedSlugHash && storedSlugHash !== requestedSlugHash) {
+    if (slug.length < 3 || !storedSlugHash || storedSlugHash !== computedSlugHash ||
+        (req.body?.slugHash != null && requestedSlugHash !== storedSlugHash) ||
+        (ambassador.slug && ambassador.slug !== slug)) {
       return res.status(409).json({
         ok: false,
         error: 'slugHash mismatch with on-chain ambassador profile'
       });
     }
 
-    const updated = await setAmbassadorSlug(wallet, slug);
+    const updated = await setAmbassadorSlug(wallet, slug, ambassador.slug_hash);
+    if (!updated) return res.status(409).json({ ok: false, error: 'Ambassador profile changed during registration' });
 
     return res.json({
       ok: true,
       result: {
         wallet,
-        slug: updated?.slug || slug,
+        slug: updated.slug,
         status: ambassador.active ? 'active' : 'inactive',
-        referralLink: buildReferralLink(updated?.slug || slug)
+        referralLink: buildReferralLink(updated.slug)
       }
     });
   } catch (error) {

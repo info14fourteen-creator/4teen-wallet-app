@@ -50,8 +50,8 @@ function simulate(tron, tx) {
   }, 'post').then(result => {
     const ret = result?.transaction?.ret;
     const units = result?.energy_used;
-    return result?.result?.result === true && Array.isArray(ret) && ret.length > 0 &&
-      ret.every(r => (!r.ret || r.ret === 'SUCCESS') && (!r.contractRet || r.contractRet === 'SUCCESS')) &&
+    return result?.result?.result === true && !result.result.message && Array.isArray(ret) && ret.length > 0 &&
+      ret.every(r => r && (!r.ret || r.ret === 'SUCCESS') && (!r.contractRet || r.contractRet === 'SUCCESS')) &&
       Number.isSafeInteger(units) && units > 0 ? units : null;
   });
 }
