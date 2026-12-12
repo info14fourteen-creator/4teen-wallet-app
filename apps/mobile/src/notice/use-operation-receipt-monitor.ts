@@ -6,6 +6,7 @@ import { useI18n } from '../i18n';
 import { buildTrongridHeaders, TRONGRID_BASE_URL } from '../config/tron';
 import { isLocalDeletionInProgress } from '../privacy/deletion-barrier';
 import storage from '../privacy/async-storage';
+import { recoverAmbassadorRegistrationSlug } from '../services/ambassador';
 import { getPendingEnergyRentalQuote, readRecordedRental, reconcileFinalContractHistory, recoverRecordedRentalOnReturn, RentalDeliveryFailedError,
   type EnergyResalePurpose } from '../services/energy-resale';
 import { clearWalletRuntimeCaches } from '../services/tron/api';
@@ -136,9 +137,8 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
           if (!isLocalDeletionInProgress()) await storage.removeItem(seen);
           return;
         }
-        if (target.purpose === 'direct_buy' && !target.stage) {
-          // A background BUY can finish after its screen closes: archive the
-          // exact solid receipt here as well as recording its notification.
+        if ((target.purpose === 'direct_buy' || target.purpose === 'ambassador_registration') && !target.stage) {
+          // These contracts can finish after their confirmation screen exits.
           await reconcileFinalContractHistory(wallet, target.purpose, target.txId, receipt, outcome).catch(() => false);
           if (!allowed()) return;
         }
@@ -147,6 +147,13 @@ export function useOperationReceiptMonitor(enabled: boolean, pathname: string) {
         const operation = t(target.stage === 'approval' ? 'Operation: Token approval' : operationLabels[target.purpose]);
         notice.showOperationResult(target.txId, outcome === 'failed' ? 'error' : 'success',
           t(outcome === 'failed' ? '{{operation}} failed on TRON.' : '{{operation}} confirmed on TRON.', { operation }), wallet);
+        if (target.purpose === 'ambassador_registration' && outcome === 'confirmed') {
+          // The receipt is terminal even if the API is temporarily unavailable.
+          // The retained slug can be retried from the ambassador cabinet.
+          void recoverAmbassadorRegistrationSlug(wallet).then(profile => {
+            if (profile && allowed()) refresh(wallet);
+          }).catch(() => {});
+        }
       } finally {
         requests.delete(key);
       }

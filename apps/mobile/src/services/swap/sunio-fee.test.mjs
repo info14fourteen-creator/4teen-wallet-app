@@ -38,9 +38,10 @@ const missingPermit = { result: { result: true }, transaction: { ret: [{ ret: 'F
 // Run the real review and requote path with local node/provider responses.
 // The executor can only return a simulated requote error; it cannot sign or send.
 function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFourteen = false, buyWithUsdt = false,
-  relay = false, rentalPrice, sponsor } = {}) {
+  relay = false, rentalPrice, sponsor, balanceSun = 100_000_000, realBandwidth = false } = {}) {
   let now = relay ? Date.now() : Date.parse('2026-12-10T00:00:00Z');
-  const state = { permit, energy, tokenAllowance: '50000000', requoteEnergy: null, exactEnergy: null };
+  const state = { permit, energy, balanceSun, tokenAllowance: '50000000', requoteEnergy: null, exactEnergy: null,
+    exactSimulation: null, confirmedSimulation: null, confirmedCalls: 0 };
   const rentals = [];
   const handedOff = [];
   const reviewed = sellFourteen ? {
@@ -84,7 +85,7 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
       getAccountResources: async address => address === fourteen && sponsor
         ? { EnergyLimit: sponsor.energy, EnergyUsed: 0 }
         : { EnergyLimit: sponsor?.walletEnergy ?? 200_000, EnergyUsed: 0, NetLimit: sponsor?.walletBandwidth ?? 5000, NetUsed: 0 },
-      getBalance: async () => 100_000_000,
+      getBalance: async () => state.balanceSun,
       sign: relay ? signingTron.trx.sign.bind(signingTron.trx) : unexpected,
       _signTypedData: relay ? signingTron.trx._signTypedData.bind(signingTron.trx) : unexpected,
       signMessageV2: relay ? signingTron.trx.signMessageV2.bind(signingTron.trx) : unexpected,
@@ -101,10 +102,20 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
         ] };
       },
       sendTrx: (...args) => signingTron.transactionBuilder.sendTrx(...args, { txLocal: true }),
-      triggerSmartContract: async (...args) => args[2].txLocal || state.exactEnergy !== null
+      triggerSmartContract: async (...args) => args[2].txLocal || realBandwidth || state.exactEnergy !== null
         ? signingTron.transactionBuilder.triggerSmartContract(args[0], args[1], { ...args[2], txLocal: true }, args[3], args[4]) : ({
         result: { result: true }, transaction: { raw_data_hex: '00'.repeat(650) },
       }),
+    };
+    solidityNode = {
+      request: async (path, body) => {
+        assert.equal(path, 'walletsolidity/triggerconstantcontract');
+        assert.equal(body.contract_address, router);
+        const [commands] = utils.abi.decodeParams([], ['bytes', 'bytes[]', 'uint256'], '0x' + body.parameter);
+        assert.ok(commands.startsWith('0x0a'), 'retry the same Permit2 call, never the unsigned preview');
+        state.confirmedCalls++;
+        return state.confirmedSimulation;
+      },
     };
     fullNode = {
       request: async (path, body) => {
@@ -123,7 +134,7 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
           '0x' + body.parameter);
         if (commands.startsWith('0x0a')) {
           assert.ok(relay && state.exactEnergy !== null, 'Never simulate a placeholder permit');
-          return success(state.exactEnergy);
+          return state.exactSimulation ?? success(state.exactEnergy);
         }
         return !buyFourteen && state.permit ? missingPermit : success(state.energy);
       },
@@ -295,6 +306,39 @@ test('25 USDT to 4TEEN signs the exact measured fee for the original rental, wit
   assert.equal(job.feeBudgetSun, review.feeApproval.maxFeeSun);
   assert.equal(job.steps.approval, undefined);
   assert.equal(h.rentals.length, 1);
+});
+
+test('a relay swap can proceed when the exact maximum cost is funded but the larger approval ceiling is not', async () => {
+  const settings = { relay: true, rentalPrice: 5_000_000, realBandwidth: true,
+    sponsor: { energy: 1_000_000, walletEnergy: 0, walletBandwidth: 0 } };
+  const funded = fixture({ ...settings, balanceSun: 4_000_000 });
+  const review = await funded.review();
+  funded.state.exactEnergy = 498_682;
+  assert.equal(review.feeApproval.quote, null);
+  assert.ok(review.feeApproval.maxFeeSun > 4_000_000);
+  await assert.rejects(funded.execute(review), receipts.ConfirmationPendingError);
+  assert.equal(funded.handedOff.length, 1);
+  const underfunded = fixture({ ...settings, balanceSun: 4_000_000 });
+  const underfundedReview = await underfunded.review();
+  underfunded.state.exactEnergy = 498_682;
+  // The exact package, including its signed Bandwidth, is no longer funded.
+  underfunded.state.balanceSun = 200_000;
+  await assert.rejects(underfunded.execute(underfundedReview), /Insufficient TRX balance/);
+  assert.equal(underfunded.handedOff.length, 0);
+});
+
+test('an incomplete exact simulation retries read-only on the confirmed node; an explicit revert never does', async () => {
+  const h = fixture({ relay: true, realBandwidth: true, sponsor: { energy: 1_000_000 } });
+  const review = await h.review();
+  h.state.exactEnergy = 498_682;
+  h.state.exactSimulation = { result: { result: true }, energy_used: 498_682, constant_result: [''] };
+  h.state.confirmedSimulation = success(498_682);
+  await assert.rejects(h.execute(review), receipts.ConfirmationPendingError);
+  assert.equal(h.state.confirmedCalls, 1);
+  h.state.exactSimulation.result.message = 'REVERT opcode executed';
+  await assert.rejects(h.execute(review), /TRON simulation failed/);
+  assert.equal(h.state.confirmedCalls, 1);
+  assert.equal(h.handedOff.length, 1);
 });
 
 test('a lower matching authorized measurement replaces the heuristic before requesting another rental quote', async () => {

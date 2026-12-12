@@ -63,13 +63,15 @@ export async function measureSwapBandwidth(tron: TronWeb, owner: string, call: S
 export async function simulateSwapCall(tron: TronWeb, owner: string, call: {
   contractAddress: string; functionSelector: string; callValue: number;
   parameters: { type: string; value: unknown }[];
-}) {
+}, confirmed = false) {
   const parameter = utils.abi.encodeParams(call.parameters.map(p => p.type),
     call.parameters.map(p => p.type === 'address'
       ? '0x' + TronWeb.address.toHex(String(p.value)).slice(2) : p.value)).replace(/^0x/, '');
-  return tron.fullNode.request<{ result?: { result?: boolean; message?: string }; energy_used?: number;
+  const node = confirmed ? tron.solidityNode : tron.fullNode;
+  const path = confirmed ? 'walletsolidity/triggerconstantcontract' : 'wallet/triggerconstantcontract';
+  return node.request<{ result?: { result?: boolean; message?: string }; energy_used?: number;
     transaction?: { raw_data_hex?: string; ret?: { ret?: string; contractRet?: string }[] };
-    constant_result?: string[] }>('wallet/triggerconstantcontract', {
+    constant_result?: string[] }>(path, {
     owner_address: owner, contract_address: call.contractAddress, function_selector: call.functionSelector,
     parameter, call_value: call.callValue, visible: true,
   }, 'post');

@@ -1081,11 +1081,18 @@ export async function executeSwap(input: {
         const quote = plan.quote;
         let executionFeeLimitSun = input.feeLimitSun;
         if (!needed) {
-          const [exact, sponsor, live] = await Promise.all([
+          let [exact, sponsor, live] = await Promise.all([
             simulateSwapCall(tronWeb, owner, { ...call, contractAddress: ROUTER }),
             readContractEnergySponsor(tronWeb, owner, ROUTER),
             tronWeb.trx.getAccountResources(owner),
           ]);
+          if (exact?.result?.result === true && !exact.result.message &&
+              exact.transaction?.ret === undefined && exact.constant_result?.length === 1 &&
+              /^(?:0x)?$/.test(exact.constant_result[0] ?? 'missing')) {
+            // Do not accept a sparse full-node response as proof. Re-simulate
+            // the identical signed call; a revert never takes this branch.
+            exact = await simulateSwapCall(tronWeb, owner, { ...call, contractAddress: ROUTER }, true);
+          }
           const total = readSimulatedEnergy(exact);
           const callerEnergy = callerEnergyForContract(total, sponsor);
           const exactFee = callerEnergy * pricing.energySun;
@@ -1111,10 +1118,6 @@ export async function executeSwap(input: {
           // before the rental payment, then checks actual quota before sending.
           executionFeeLimitSun = exactFee;
         }
-        const chainBalance = await tronWeb.trx.getBalance(owner);
-        // The complete worst-case quote budget plus principal must be funded.
-        // This is only an availability check; it does not debit the cap.
-        if (chainBalance < call.callValue + plan.maxFeeSun) throw new SwapFundingError(call.callValue + plan.maxFeeSun, chainBalance);
         let signingRevision: number | undefined = permitRevision;
         const signingGate: typeof withApprovedSigning = (action) => withApprovedSigning(revision => {
           beforeRentalPayment();
@@ -1130,6 +1133,12 @@ export async function executeSwap(input: {
           approval: needed ? { ...approvalCall(sourceToken, amountInRaw), feeLimitSun: input.approvalFeeLimitSun!,
             maxBandwidth: input.approvalBandwidth } : undefined,
           swap: { ...call, contractAddress: ROUTER, feeLimitSun: executionFeeLimitSun, maxBandwidth: input.swapBandwidth },
+          verifyFunding: async maximumCostSun => {
+            const required = call.callValue + maximumCostSun;
+            const available = await tronWeb.trx.getBalance(owner);
+            if (!Number.isSafeInteger(required) || !Number.isSafeInteger(available) || available < required)
+              throw new SwapFundingError(required, available);
+          },
           withApprovedSigning: signingGate, sign: tx => tronWeb.trx.sign(tx, privateKey),
         });
         envelope.burnBudgetSun = plan.maxExecutionBurnSun ?? 0;
@@ -1243,7 +1252,7 @@ export async function executeSwap(input: {
       }
       throw error;
     }
-    if (error instanceof ConfirmationPendingError || error instanceof TransactionFailedError || error instanceof RentalDeliveryPendingError ||
+    if (error instanceof SwapFundingError || error instanceof ConfirmationPendingError || error instanceof TransactionFailedError || error instanceof RentalDeliveryPendingError ||
         error instanceof RentalDeliveryFailedError) throw error;
     throw new Error(extractErrorMessage(error));
   }

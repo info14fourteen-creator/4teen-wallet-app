@@ -58,7 +58,8 @@ function clock() {
   };
 }
 
-function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname = '/wallet', read = async () => null } = {}) {
+function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname = '/wallet', read = async () => null,
+  recoverSlug = async () => null } = {}) {
   const values = new Map();
   const journals = new Map(rental ? [[rentalJournal, { txId: hex('b') }]] : []);
   const active = new Set();
@@ -119,6 +120,7 @@ function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname 
       return hex('b');
     } },
     '../services/tron/api': { clearWalletRuntimeCaches() {} },
+    '../services/ambassador': { recoverAmbassadorRegistrationSlug: recoverSlug },
     '../services/wallet/storage': { listWallets: async () => wallets.map(address => ({ address, kind: 'seed' })) },
     '../services/wallet/operation-ledger': { isExecutingContract: (wallet, purpose) =>
       active.has(wallet) || (purpose === undefined ? active.has('contract:' + wallet + ':swap') : active.has('contract:' + wallet + ':' + purpose)),
@@ -155,6 +157,23 @@ function monitor({ rental = false, rentalStatus, wallets = ['wallet'], pathname 
     get refresh() { return refresh; },
   };
 }
+
+test('the observer recovers an ambassador slug only for the exact solid registration receipt', async () => {
+  const tx = hex('a');
+  const calls = [];
+  let receipt = { ...contractReceipt(tx), id: hex('b') };
+  const h = monitor({ pathname: '/ambassador-program', read: async () => receipt,
+    recoverSlug: async wallet => { calls.push(wallet); return null; } });
+  h.journals.set('operation:wallet:ambassador_registration:execute', contractRecord(tx));
+  h.mount();
+  await h.time.advance(0);
+  assert.deepEqual(calls, []);
+  receipt = contractReceipt(tx);
+  await h.time.advance(4700);
+  assert.deepEqual(calls, ['wallet']);
+  assert.equal(h.refresh, 1);
+  h.unmount();
+});
 
 test('pending and notification center labels are available in every operation-notice language', () => {
   for (const [language, messages] of Object.entries(copy.OPERATION_NOTICE_COPY)) {

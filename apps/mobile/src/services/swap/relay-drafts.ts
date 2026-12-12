@@ -54,6 +54,8 @@ export type PrepareRelayEnvelopeInput = {
   approval?: RelayContractCall;
   swap: RelayContractCall;
   minValidityMs?: number;
+  /** Called after measuring the exact package and before signing any transaction. */
+  verifyFunding?: (maximumCostSun: number) => Promise<void>;
   withApprovedSigning: <T>(action: (revision: number) => T) => Promise<Awaited<T>>;
   sign: (unsigned: Types.Transaction) => Types.SignedTransaction | Promise<Types.SignedTransaction>;
 };
@@ -267,9 +269,11 @@ export async function prepareRelayEnvelope(input: PrepareRelayEnvelopeInput): Pr
     const maxCost = BigInt(order?.amountSun ?? 0) + BigInt(expectedApproval?.feeLimit ?? 0) + BigInt(expectedSwap.feeLimit) +
       sizes.reduce((sum, n) => sum + BigInt(n) * BigInt(bandwidthPriceSun), 0n);
     if (maxCost > BigInt(feeBudgetSun)) throw new Error('Relay transactions exceed the approved fee budget.');
+    return Number(maxCost);
   };
   if (drafts.some(item => item.bytes > item.maxBandwidth)) throw new Error('Relay transaction exceeds approved Bandwidth.');
-  checkBudget(drafts.map(item => item.bytes));
+  const maximumCostSun = checkBudget(drafts.map(item => item.bytes));
+  await input.verifyFunding?.(maximumCostSun);
 
   const stillApproved = (current: number) => {
     if (current !== revision) throw new Error('Relay signing approval changed. Review again.');
