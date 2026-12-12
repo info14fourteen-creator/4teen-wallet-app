@@ -217,13 +217,14 @@ async function recordVerifiedPurchase({
   return String(txid).trim().toLowerCase();
 }
 
-async function readAmbassadorDashboardOnChain(wallet) {
+async function readAmbassadorDashboardOnChain(wallet, { confirmed = false } = {}) {
   const contract = await getControllerContract(wallet);
+  const options = { from: wallet, confirmed };
   const [core, stats, profile, progress] = await Promise.all([
-    contract.getDashboardCore(wallet).call(),
-    contract.getDashboardStats(wallet).call(),
-    contract.getDashboardProfile(wallet).call(),
-    contract.getAmbassadorLevelProgress(wallet).call()
+    contract.getDashboardCore(wallet).call(options),
+    contract.getDashboardStats(wallet).call(options),
+    contract.getDashboardProfile(wallet).call(options),
+    contract.getAmbassadorLevelProgress(wallet).call(options)
   ]);
 
   const exists = readTupleBoolean(core, 0, 'exists');

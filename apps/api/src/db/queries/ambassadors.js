@@ -175,20 +175,23 @@ async function getAmbassadorBySlug(slug) {
   return result.rows[0] || null;
 }
 
-async function setAmbassadorSlug(ambassadorWallet, slug) {
+async function setAmbassadorSlug(ambassadorWallet, slug, verifiedHash) {
   const result = await pool.query(
     `
       UPDATE ambassadors
       SET slug = $2,
           updated_at = NOW()
-      WHERE lower(ambassador_wallet) = lower($1)
+      WHERE ambassador_wallet = $1
+        AND exists_on_chain
+        AND slug_hash = $3
+        AND (slug IS NULL OR slug = $2)
       RETURNING
         ambassador_wallet,
         slug,
         slug_hash,
         updated_at
     `,
-    [ambassadorWallet, slug]
+    [ambassadorWallet, slug, verifiedHash]
   );
 
   return result.rows[0] || null;

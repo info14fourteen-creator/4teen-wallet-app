@@ -28,6 +28,27 @@ test('Bandwidth buckets are not additive and Approve consumes from the funded bu
   assert.equal(chain.coversQuota({ ...live, EnergyLimit: 0 }, [{ energy: 40, bytes: 100 }]), false);
 });
 
+test('a successful RPC envelope with a VM error cannot mark a swap ready', async () => {
+  const tx = { raw_data_hex: '00', raw_data: { fee_limit: 12000,
+    contract: [{ parameter: { value: { contract_address: 'router', owner_address: 'wallet', data: '00' } } }] } };
+  let result = { result: true };
+  const tron = {
+    fullNode: { request: async () => ({ result, energy_used: 100, transaction: { ret: [{ ret: 'SUCCESS' }] } }) },
+    address: { fromHex: value => value },
+    trx: {
+      getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
+      getContract: async () => ({ contract_address: 'router', origin_address: 'wallet' }),
+      getAccountResources: async () => ({ EnergyLimit: 10000, NetLimit: 10000 }),
+      getBalance: async () => 1_000_000,
+    },
+  };
+  const connected = chain.makeChain(tron, {});
+  const job = { wallet: 'wallet', feeBudgetSun: 1_000_000, steps: { swap: tx } };
+  assert.equal(await connected.readiness(job, 'swap', tx), true);
+  result = { result: true, message: 'REVERT opcode executed' };
+  assert.equal(await connected.readiness(job, 'swap', tx), false);
+});
+
 test('absence requires complete transaction lists from the signed TAPOS block through a solid expiry block', async () => {
   assert.equal(typeof chain?.verifyAbsence, 'function');
   const h = (n, suffix) => n.toString(16).padStart(16, '0') + suffix.repeat(48);
