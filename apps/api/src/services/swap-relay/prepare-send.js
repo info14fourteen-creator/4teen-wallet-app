@@ -4,6 +4,7 @@ const { normalizeTransferIntent } = require('./validate');
 const { normalizeTronixQuoteRequirements } = require('../tronixRent/quoteRequirements');
 const { readTransferSimulation } = require('./token-transfer-output');
 const { remainingResources, remainingTrx } = require('./reservations');
+const { MAX_EXTRA_BANDWIDTH_SUN, energyFallbackCap } = require('./rental-fallback');
 
 const KIND = 'send_transfer';
 const MAX_TTL_MS = 8 * 60_000;
@@ -312,11 +313,18 @@ async function prepareOperation(input, { tron, quoteRental, openRental, reservat
   const paymentBurnSun = mixed && exactScenarios.every(scenario => !scenario.burns) ? 0 :
     BigInt(exact) + executionReserve + exactReserve < burnAt(minBandwidth) ? bounded(exactReserve) : 0;
   const feeBudgetSun = requireFunds(baseBudget + BigInt(exact) + exactReserve);
+  const fallbackRoom = feeBudgetSun - exact - paymentBurnSun - Number(executionReserve);
+  const bandwidthFallback = locked.bandwidth > 0
+    ? Number(BigInt(MAX_EXTRA_BANDWIDTH_SUN) < BigInt(bandwidth) * netFee
+      ? BigInt(MAX_EXTRA_BANDWIDTH_SUN) : BigInt(bandwidth) * netFee) : 0;
+  const rentalFallbackSun = input.allowRentalFallback === true
+    ? Math.max(0, Math.min(energyFallbackCap(exact) + bandwidthFallback, fallbackRoom)) : 0;
   const sun = quote.amountSun.padStart(7, '0');
   const fraction = sun.slice(-6).replace(/0+$/, '');
   const amountTrx = sun.slice(0, -6) + (fraction ? '.' + fraction : '');
   return {
     ...base, burnBudgetSun: bounded(executionReserve), paymentBurnSun, feeBudgetSun, expiresAt, id: randomUUID(),
+    ...(rentalFallbackSun > 0 && { rentalFallbackSun }),
     quote: { ...quote, amountTrx },
   };
 }

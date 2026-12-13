@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { MAX_EXTRA_BANDWIDTH_SUN, energyFallbackCap } = require('./rental-fallback');
 const { TronWeb, utils } = require('tronweb');
 const { parseContractIntent, isRelayContractKind, getRelayContractCall } = require('./contract-intent');
 
@@ -202,7 +203,7 @@ function validateEnvelope(input, now = Date.now(), { version = 1 } = {}) {
     uint(now, 1, 'invalid validation time');
     const body = object(input, ['id', 'wallet', 'expiresAt', 'order', 'feeBudgetSun', 'steps',
       ...(version === 2 ? ['kind'] : [])], ['createdAt', 'burnBudgetSun', 'paymentBurnSun',
-      ...(version === 2 ? ['intent'] : [])]);
+      ...(version === 2 ? ['intent', 'rentalFallbackSun'] : [])]);
     const send = version === 2 && body.kind === 'send_transfer';
     const contract = version === 2 && isRelayContractKind(body.kind);
     check(version === 1 || send || contract || body.kind === 'swap', 'invalid operation kind');
@@ -233,6 +234,14 @@ function validateEnvelope(input, now = Date.now(), { version = 1 } = {}) {
       check(amount === order.amountSun && to_address === payee, 'payment does not match rental order');
       cost += BigInt(amount);
     }
+    const rentalFallbackSun = Object.hasOwn(body, 'rentalFallbackSun')
+      ? uint(body.rentalFallbackSun, 1, 'invalid rental fallback') : undefined;
+    if (rentalFallbackSun !== undefined) {
+      check(order && rentalFallbackSun <= energyFallbackCap(order.amountSun) +
+        (order.bandwidth > 0 ? MAX_EXTRA_BANDWIDTH_SUN : 0) &&
+        BigInt(order.amountSun) + BigInt(paymentBurnSun) + BigInt(burnBudgetSun) + BigInt(rentalFallbackSun)
+          <= BigInt(feeBudgetSun), 'rental fallback exceeds fee ceiling');
+    }
     const swap = canonicalStep(given.swap, 'TriggerSmartContract', owner, now, expiresAt);
     let permit = null;
     if (send) validateTransfer(swap, intent);
@@ -259,6 +268,7 @@ function validateEnvelope(input, now = Date.now(), { version = 1 } = {}) {
     return { id, wallet: TronWeb.address.fromHex(owner), createdAt, expiresAt, order, feeBudgetSun,
       ...(version === 2 ? { kind: body.kind } : {}), ...(intent && { intent }),
       ...(Object.hasOwn(body, 'burnBudgetSun') ? { burnBudgetSun } : {}),
+      ...(rentalFallbackSun !== undefined && { rentalFallbackSun }),
       ...(Object.hasOwn(body, 'paymentBurnSun') ? { paymentBurnSun } : {}), steps };
   } catch (error) {
     if (error instanceof SwapRelayValidationError) throw error;

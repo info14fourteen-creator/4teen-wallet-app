@@ -28,7 +28,8 @@ function authorized(envelope, proof, secret, version) {
   const message = [...prefix, envelope.id, digest, String(envelope.expiresAt), String(envelope.feeBudgetSun),
     String(envelope.burnBudgetSun ?? 0), String(envelope.paymentBurnSun ?? 0),
     ...(order ? [order.id, order.paymentAddress, order.amountSun, order.expiresAt, order.energy, order.bandwidth] : ['-']),
-    ...ids].join('\n');
+    ...ids, ...(version === 2 && envelope.rentalFallbackSun
+      ? ['rentalFallbackSun:' + envelope.rentalFallbackSun] : [])].join('\n');
   const sender = Trx.verifyMessageV2(message, proof);
   return typeof sender === 'string' && sender.length === envelope.wallet.length &&
     timingSafeEqual(Buffer.from(sender), Buffer.from(envelope.wallet));
@@ -41,7 +42,9 @@ router.use((req, res, next) => {
   if (!runtime.enabled()) return res.status(503).json({ ok: false });
   return next();
 });
-router.get('/ready', (_req, res) => runtime.workerReady() ? res.json({ version }) : res.status(503).json({ ok: false }));
+router.get('/ready', (_req, res) => runtime.workerReady()
+  ? res.json({ version, ...(version === 2 && { rentalFallback: true }) })
+  : res.status(503).json({ ok: false }));
 if (version === 2) {
   // Both planning endpoints run expensive RPCs. Bound in-flight calls, and
   // cap short bursts per origin without storing addresses beyond a minute.

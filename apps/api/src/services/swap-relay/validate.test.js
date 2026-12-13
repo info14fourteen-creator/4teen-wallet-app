@@ -72,6 +72,57 @@ const validate = input => require('./validate').validateEnvelope(input, now);
 const validateV2 = input => require('./validate').validateEnvelope(input, now, { version: 2 });
 const rejects = input => assert.throws(() => validate(input), { name: 'SwapRelayValidationError' });
 
+test('the optional rental top-up belongs to v2 and is capped by the rental and aggregate fee', () => {
+  const input = envelope({ kind: 'swap', order: rental, steps: { payment: payment(), swap: trigger() },
+    rentalFallbackSun: 138257 });
+  assert.equal(validateV2(input).rentalFallbackSun, 138257);
+  for (const invalid of [{ ...input, rentalFallbackSun: 2_138_258 },
+    { ...input, order: { ...rental, bandwidth: 0 }, rentalFallbackSun: 138258 }, { ...input, rentalFallbackSun: 0 },
+    { ...input, burnBudgetSun: 29_000_000 }, envelope({ kind: 'swap', rentalFallbackSun: 1 })]) {
+    assert.throws(() => validateV2(invalid), { name: 'SwapRelayValidationError' });
+  }
+  rejects(envelope({ order: rental, steps: input.steps, rentalFallbackSun: 1 }));
+});
+
+test('v2 admission binds the additional network allowance to the existing one-time wallet proof', async t => {
+  const { once } = require('node:events');
+  const express = require('express');
+  const runtime = require('./runtime');
+  t.mock.method(runtime, 'enabled', () => true);
+  t.mock.method(runtime, 'wakeSwapRelayWorker', () => {});
+  const id = 'a'.repeat(36);
+  const secret = '1'.repeat(64);
+  const accepted = [];
+  t.mock.method(runtime, 'getStore', () => ({
+    accept: async value => {
+      accepted.push(value.rentalFallbackSun);
+      return { id, expires_at: value.expiresAt, swap_hash: value.steps.swap.txID, stage: 'payment', state: 'pending' };
+    },
+  }));
+  t.mock.method(Date, 'now', () => now);
+  const input = envelope({ id, kind: 'swap', order: rental, steps: { payment: payment(), swap: trigger() },
+    rentalFallbackSun: 138257 });
+  const payload = validateV2(input);
+  const message = ['4TEEN Operation Relay v2', 'swap', id,
+    createHash('sha256').update(secret).digest('hex'), payload.expiresAt, payload.feeBudgetSun, 0, 0,
+    payload.order.id, payload.order.paymentAddress, payload.order.amountSun, payload.order.expiresAt,
+    payload.order.energy, payload.order.bandwidth, payload.steps.payment.txID, '-', payload.steps.swap.txID,
+    'rentalFallbackSun:138257'].join('\n');
+  const tron = new TronWeb({ fullHost: 'http://127.0.0.1:1', privateKey: owner.privateKey });
+  const proof = await tron.trx.signMessageV2(message);
+  const app = express().use(express.json(), require('../../routes/swap-relay').operationRouter);
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const submit = envelope => fetch(`http://127.0.0.1:${server.address().port}/jobs`, { method: 'POST',
+    headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ envelope, proof }),
+  });
+  assert.equal((await submit({ ...input, rentalFallbackSun: 138258 })).status, 403);
+  assert.equal((await submit(input)).status, 202);
+  assert.deepEqual(accepted, [138257]);
+});
+
 test('normalizes a swap-only envelope and preserves broadcast bytes without aliasing input', () => {
   const input = envelope({ wallet: owner.address.hex, expiresAt: new Date(now + 120_000).toISOString() });
   const result = validate(input);

@@ -89,7 +89,7 @@ test('one shared worker advertises v2 separately and legacy status cannot expose
   assert.deepEqual(await (await fetch(url + '/swap-relay/ready')).json(), { version: 1 });
   const ready = await fetch(url + '/operation-relay/ready');
   assert.equal(ready.status, 200);
-  assert.deepEqual(await ready.json(), { version: 2 });
+  assert.deepEqual(await ready.json(), { version: 2, rentalFallback: true });
   const req = { headers: { Authorization: 'Bearer ' + 'd'.repeat(64) } };
   assert.equal((await fetch(url + '/swap-relay/jobs/' + id, req)).status, 404);
   const status = await (await fetch(url + '/operation-relay/jobs/' + id, req)).json();

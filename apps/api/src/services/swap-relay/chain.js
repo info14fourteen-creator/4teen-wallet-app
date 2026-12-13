@@ -1,5 +1,7 @@
 const { TronWeb } = require('tronweb');
 const { readTransferSimulation } = require('./token-transfer-output');
+const { MAX_EXTRA_BANDWIDTH_SUN, MAX_BANDWIDTH_SHORTFALL, MAX_ENERGY_SHORTFALL_DIVISOR,
+  energyFallbackCap } = require('./rental-fallback');
 const { remainingResources, remainingTrx, checkTokenFunds, tokenBalance, bandwidthRoom, energyRoom } = require('./reservations');
 const MAX_EXECUTION_MARGIN_MS = 4_000;
 const transferTopic = TronWeb.sha3('Transfer(address,address,uint256)').slice(2).toLowerCase();
@@ -106,6 +108,29 @@ function useBandwidth(resources, bytes) {
   }
   return false;
 }
+function verifiedRentalDelivery(job, row, now) {
+  return matchesOrder(job, row) && row.paymentTxHash === job.steps.payment?.txID &&
+    row.paymentStatus === 'confirmed' && row.fulfillmentStatus === 'completed' && !row.refundStatus &&
+    Date.parse(row.walletDeliveryVerifiedUntil) > now + MAX_EXECUTION_MARGIN_MS;
+}
+function executionBurn(resources, stages, netSun, energySun) {
+  const view = { ...resources };
+  let energy = Math.max(0, (view.EnergyLimit ?? 0) - (view.EnergyUsed ?? 0));
+  let energyBurn = 0n, bandwidthBurn = 0n, extraBandwidthSteps = 0, bandwidthShortfall = 0;
+  for (const step of stages) {
+    const fromQuota = Math.min(energy, step.energy);
+    energy -= fromQuota;
+    energyBurn += BigInt(step.energy - fromQuota) * BigInt(energySun);
+    const bestBucket = Math.max(0, (view.NetLimit ?? 0) - (view.NetUsed ?? 0),
+      (view.freeNetLimit ?? 0) - (view.freeNetUsed ?? 0));
+    if (!useBandwidth(view, step.bytes)) {
+      bandwidthBurn += BigInt(step.bytes) * BigInt(netSun);
+      extraBandwidthSteps++;
+      bandwidthShortfall = Math.max(bandwidthShortfall, step.bytes - bestBucket);
+    }
+  }
+  return { energyBurn, bandwidthBurn, bandwidthShortfall, extraBandwidthSteps };
+}
 function signedBytes(tx) {
   const raw = tx.raw_data_hex.length / 2;
   const lengthBytes = raw >= 128 ? 2 : 1;
@@ -198,6 +223,18 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
   };
   const valueOf = job => job.steps.swap.raw_data.contract[0].parameter.value.call_value ?? 0;
   const energyCap = (step, energySun) => Math.floor((step.raw_data.fee_limit ?? 0) / energySun);
+  async function confirmedApprovalFee(tx) {
+    const info = await tron.solidityNode.request('walletsolidity/gettransactioninfobyid', { value: tx.txID }, 'post')
+      .catch(() => null);
+    // Protobuf omits zero fields. Only accept an exact, solid, successful
+    // receipt, and reject contradictory nonzero fees if the total is absent.
+    const fee = info?.fee ?? 0;
+    if (info?.id !== tx.txID || !Number.isSafeInteger(info.blockNumber) || info.blockNumber <= 0 ||
+        info.result === 'FAILED' || info.receipt?.result !== 'SUCCESS' ||
+        ![fee, info.receipt.energy_fee ?? 0, info.receipt.net_fee ?? 0].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        BigInt(info.receipt.energy_fee ?? 0) + BigInt(info.receipt.net_fee ?? 0) > BigInt(fee)) return null;
+    return { fee, bandwidth: info.receipt.net_fee ?? 0 };
+  }
   async function receipt(tx, proof, onSolidReceipt, transfer, operationKind) {
     const body = { value: tx.txID };
     const info = await tron.solidityNode.request('walletsolidity/gettransactioninfobyid', body, 'post');
@@ -339,6 +376,7 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
         }
         return true;
       }
+      let delivered = false;
       if (job.order) {
         let row;
         try {
@@ -350,7 +388,9 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
         } catch {
           return blocked('rental_status_unavailable');
         }
-        if (!orderReady(job, row, now(), stage === 'swap' && Boolean(job.steps.approval))) return blocked('rental_not_ready');
+        delivered = Boolean(job.rentalFallbackSun && verifiedRentalDelivery(job, row, now()));
+        if ((!delivered && !orderReady(job, row, now(), stage === 'swap' && Boolean(job.steps.approval))) ||
+            (job.rentalFallbackSun && row?.refundStatus)) return blocked('rental_not_ready');
       }
       let estimate;
       try {
@@ -382,7 +422,38 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
         // TRX under its fee_limit after a resource/state change.
         stages[0].energy = Math.floor(tx.raw_data.fee_limit / energySun);
         const reason = rentedQuotaBlocker(job, available, stages, netSun, energySun);
-        if (reason) return blocked(reason);
+        if (reason) {
+          if (!delivered || !['energy_shortfall', 'bandwidth_shortfall'].includes(reason)) return blocked(reason);
+          // Require settled delivery before using the small extra allowance.
+          // Approve must leave enough for BOTH calls; after it, count the
+          // entire actual network fee, never an estimate or an included receipt.
+          const previous = stage === 'swap' && job.steps.approval
+            ? await confirmedApprovalFee(job.steps.approval) : { fee: 0, bandwidth: 0 };
+          if (previous === null) return blocked('approval_fee_unconfirmed');
+          const priorFee = BigInt(previous.fee), priorBandwidth = BigInt(previous.bandwidth);
+          const { energyBurn, bandwidthBurn, bandwidthShortfall, extraBandwidthSteps } =
+            executionBurn(available, stages, netSun, energySun);
+          const energyCap = BigInt(energyFallbackCap(job.order.amountSun));
+          const ordinaryBandwidth = BigInt(job.burnBudgetSun ?? 0);
+          const totalBandwidth = bandwidthBurn + priorBandwidth;
+          const maxEnergyGap = stages.reduce((sum, step) => sum + BigInt(step.energy), 0n) /
+            BigInt(MAX_ENERGY_SHORTFALL_DIVISOR);
+          if (energyBurn > maxEnergyGap * BigInt(energySun) || energyBurn + priorFee - priorBandwidth > energyCap ||
+              (totalBandwidth > ordinaryBandwidth &&
+                (!job.order.bandwidth || extraBandwidthSteps + Number(priorBandwidth > 0n) > 1 ||
+                 bandwidthShortfall > MAX_BANDWIDTH_SHORTFALL ||
+                 totalBandwidth - ordinaryBandwidth > BigInt(MAX_EXTRA_BANDWIDTH_SUN))))
+            return blocked('rental_fallback_shortfall_too_large');
+          const needed = energyBurn + bandwidthBurn;
+          const permitted = BigInt(job.rentalFallbackSun) + BigInt(job.burnBudgetSun ?? 0);
+          if (needed + priorFee > permitted) return blocked('rental_fallback_budget_exceeded');
+          const paidAndReserved = BigInt(job.order.amountSun) + BigInt(job.paymentBurnSun ?? 0) + priorFee;
+          if (paidAndReserved + needed > BigInt(job.feeBudgetSun)) return blocked('fee_budget_exceeded');
+          const balance = remainingTrx(await tron.trx.getBalance(job.wallet), siblings);
+          if (!Number.isSafeInteger(balance) || BigInt(balance) < BigInt(valueOf(job)) + needed)
+            return blocked('insufficient_balance');
+          return true;
+        }
         if (typed || siblings.length) {
           const principal = tx.raw_data.contract[0].parameter.value.call_value ?? 0;
           const netBurn = coversQuota(available, [{ energy: 0, bytes: signedBytes(tx) }]) ? 0 : signedBytes(tx) * netSun;

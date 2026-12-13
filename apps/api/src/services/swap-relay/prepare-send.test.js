@@ -312,6 +312,25 @@ test('a broker outage before an order exists returns a fresh, explicitly priced 
   }
 });
 
+test('only an opted-in review receives the small additional rental burn allowance', async () => {
+  const { deps } = setup({ live: { EnergyLimit: 1000, NetLimit: 1000 } });
+  const legacy = await prepare(deps);
+  const plan = await prepare(deps, { ...input, allowRentalFallback: true });
+  assert.equal(legacy.rentalFallbackSun, undefined);
+  assert.equal(plan.quote.amountSun, '1000000');
+  assert.equal(plan.rentalFallbackSun, 50_000);
+  assert.equal(plan.burnBudgetSun, legacy.burnBudgetSun);
+  assert.equal(plan.feeBudgetSun, legacy.feeBudgetSun);
+});
+
+test('an opted-in combined rental includes a full Bandwidth fee for a small delivery shortfall', async () => {
+  const { deps } = setup({ live: { EnergyLimit: 1000, NetLimit: 200 },
+    offer: { energyAmount: 64_000, bandwidthAmount: 600 } });
+  const plan = await prepare(deps, { ...input, allowRentalFallback: true });
+  assert.equal(plan.quote.bandwidthQuantity, 600);
+  assert.equal(plan.rentalFallbackSun, 50_000 + plan.bandwidth * 1000);
+});
+
 test('does not switch to burn or another order when the opening response is ambiguous or changes the winning offer', async () => {
   for (const order of [{ amountSun: '2' }, { energyQuantity: 63_999 }, { quoteId: 'another' },
     { wallet: recipient }, { paymentAddress: wallet }, { expiresAt: 'tomorrow' }]) {

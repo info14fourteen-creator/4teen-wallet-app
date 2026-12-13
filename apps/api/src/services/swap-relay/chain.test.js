@@ -313,6 +313,105 @@ test('an Energy-only Send rental may burn only the explicitly budgeted Bandwidth
   assert.equal(await connected.readiness(job, 'swap', swap), false);
 });
 
+function rentalFallbackFixture() {
+  const now = 10_000;
+  const payment = { txID: 'a'.repeat(64), raw_data_hex: '00', raw_data: {} };
+  const call = (txID, fee_limit) => ({ txID, raw_data_hex: '00', raw_data: { fee_limit,
+    contract: [{ parameter: { value: { contract_address: 'router', owner_address: 'wallet', data: '00' } } }] } });
+  const swap = call('b'.repeat(64), 100_000), approval = call('c'.repeat(64), 50_000);
+  const job = { kind: 'swap', wallet: 'wallet', feeBudgetSun: 4_000_000, rentalFallbackSun: 145_000,
+    order: { id: 'ord_fixture', paymentAddress: 'broker', amountSun: 3_000_000, energy: 1000, bandwidth: 134 },
+    steps: { payment, swap } };
+  const row = { orderId: job.order.id, receiverAddress: job.wallet, providerCode: 'wallet-funded',
+    paymentAddress: job.order.paymentAddress, paymentAmountSun: '3000000', energyAmount: 1000, bandwidthAmount: 134,
+    paymentTxHash: payment.txID, paymentStatus: 'confirmed', fulfillmentStatus: 'completed',
+    walletExecutionReady: false, walletDeliveryVerifiedUntil: new Date(50_000).toISOString() };
+  const live = { EnergyLimit: 990, NetLimit: 134, freeNetLimit: 0 };
+  const chainCalls = { fee: 0, receiptAvailable: true, balance: 10_000_000 };
+  const connected = chain.makeChain({
+    address: { fromHex: value => value },
+    fullNode: { request: async () => ({ result: { result: true }, energy_used: 480, transaction: { ret: [{}] } }) },
+    solidityNode: { request: async (_path, body) => chainCalls.receiptAvailable && body.value === approval.txID ?
+      { id: approval.txID, blockNumber: 5, fee: chainCalls.fee,
+        receipt: { result: 'SUCCESS', energy_fee: chainCalls.fee } } : {} },
+    trx: {
+      getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
+      getContract: async () => ({ contract_address: 'router', origin_address: 'wallet' }),
+      getAccountResources: async () => ({ ...live }),
+      getBalance: async () => chainCalls.balance,
+    },
+  }, { now: () => now, readOrder: async () => ({ ...row }) });
+  return { job, swap, approval, connected, live, row, chainCalls };
+}
+
+test('verified paid delivery with a small shortfall is allowed only by the signed extra allowance', async () => {
+  const { job, swap, connected, live, row, chainCalls } = rentalFallbackFixture();
+  const ready = delta => connected.readiness({ ...job, ...delta }, 'swap', swap);
+  assert.equal(await ready({ rentalFallbackSun: 999 }), false);
+  assert.equal(await ready({ rentalFallbackSun: 1000 }), true);
+  assert.equal(await ready({ rentalFallbackSun: undefined }), false);
+  assert.equal(await ready({ rentalFallbackSun: 1000, feeBudgetSun: 3_367_999 }), false, 'full wire maximum must fit');
+  live.NetLimit = 133;
+  assert.equal(await ready({ rentalFallbackSun: 134_999 }), false, 'all 134 Bandwidth must be paid');
+  assert.equal(await ready({ rentalFallbackSun: 135_000 }), true);
+  live.NetLimit = 117;
+  assert.equal(await ready({ rentalFallbackSun: 145_000 }), false, 'a material Bandwidth loss is not a small shortfall');
+  live.NetLimit = 133;
+  live.EnergyLimit = 0;
+  assert.equal(await ready({ rentalFallbackSun: 250_000 }), false, 'a materially depleted quota is not a small shortfall');
+  live.EnergyLimit = 990;
+  chainCalls.balance = 134_999;
+  assert.equal(await ready({ rentalFallbackSun: 135_000 }), false);
+  chainCalls.balance = 1_000_000;
+  for (const delta of [{ fulfillmentStatus: 'partial' }, { paymentStatus: 'submitted' },
+    { paymentTxHash: 'd'.repeat(64) }, { refundStatus: 'completed' }, { fulfillmentPaused: true },
+    { walletDeliveryVerifiedUntil: new Date(14_000).toISOString() }, { walletDeliveryVerifiedUntil: undefined }]) {
+    const original = { ...row };
+    Object.assign(row, delta);
+    assert.equal(await ready({}), false, JSON.stringify(delta));
+    for (const key of Object.keys(delta)) delete row[key];
+    Object.assign(row, original);
+  }
+});
+
+test('before Approve the relay budgets the swap too; after Approve it deducts the solid actual fee', async () => {
+  const { job, swap, approval, connected, live, chainCalls } = rentalFallbackFixture();
+  job.steps.approval = approval;
+  live.EnergyLimit = 1490;
+  live.NetLimit = 268;
+  assert.equal(await connected.readiness({ ...job, rentalFallbackSun: 999 }, 'approval', approval), false);
+  assert.equal(await connected.readiness({ ...job, rentalFallbackSun: 1000 }, 'approval', approval), true);
+  live.EnergyLimit = 990;
+  live.NetLimit = 133;
+  chainCalls.fee = 10_000;
+  assert.equal(await connected.readiness({ ...job, rentalFallbackSun: 144_999 }, 'swap', swap), false);
+  assert.equal(await connected.readiness(job, 'swap', swap), true);
+  chainCalls.receiptAvailable = false;
+  assert.equal(await connected.readiness(job, 'swap', swap), false);
+});
+
+test('the worker dispatches only the original signed swap when the paid delivery is slightly short', async () => {
+  const { advance } = require('./worker');
+  const { job, swap, approval, connected } = rentalFallbackFixture();
+  job.steps.approval = approval;
+  job.expiresAt = 40_000;
+  swap.raw_data.expiration = 40_000;
+  const sent = [];
+  const journal = { approval: { hash: approval.txID }, payment: { hash: job.steps.payment.txID } };
+  const io = {
+    now: () => 10_000,
+    receipt: async tx => tx === swap ? 'unknown' : 'solid-success',
+    readiness: (stage, tx) => connected.readiness(job, stage, tx),
+    claimDispatch: async (_stage, _tx, _time, dispatch) => dispatch(),
+    submit: async (stage, tx) => { sent.push({ stage, tx }); },
+  };
+  assert.deepEqual(await advance(job, journal, io), { state: 'pending', stage: 'swap' });
+  assert.deepEqual(sent, [{ stage: 'swap', tx: swap }]);
+  job.rentalFallbackSun = 999;
+  await advance(job, journal, io);
+  assert.equal(sent.length, 1);
+});
+
 test('absence requires complete transaction lists from the signed TAPOS block through a solid expiry block', async () => {
   assert.equal(typeof chain?.verifyAbsence, 'function');
   const h = (n, suffix) => n.toString(16).padStart(16, '0') + suffix.repeat(48);
