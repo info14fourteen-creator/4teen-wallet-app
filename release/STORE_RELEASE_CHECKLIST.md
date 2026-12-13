@@ -41,6 +41,10 @@
 - [ ] Submit iOS build to TestFlight
 - [ ] Submit Android build to Play Internal Testing
 
+## Follow-up: next Android release
+
+- [ ] Enable release-only R8 and resource shrinking, measure against Android 1.0.12 (76), and verify the optimized build before production. See [GitHub issue #7](https://github.com/info14fourteen-creator/4teen-wallet-app/issues/7) for the baseline and acceptance checks.
+
 ## Build Commands
 
 From `apps/mobile`:
