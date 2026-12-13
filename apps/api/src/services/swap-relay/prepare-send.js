@@ -258,7 +258,16 @@ async function prepareOperation(input, { tron, quoteRental, openRental, reservat
       .sort((a, b) => a.maximum < b.maximum ? -1 : a.maximum > b.maximum ? 1 : 0)[0];
     if (!selected || selected.maximum >= burnAt(minBandwidth)) return { ...base, ...direct(), id: randomUUID() };
   } else {
-    const offer = await read(() => quoteRental(request), 'Send rental preview is unavailable');
+    let offer;
+    try {
+      offer = await quoteRental(request);
+    } catch (error) {
+      // Quoting cannot create or pay an order. Offer the separately priced
+      // network fee for approval only when the broker is unavailable.
+      if (![429, 502, 503, 504].includes(error?.status)) fail('Send rental preview is unavailable');
+      assertFresh(deadline);
+      return { ...base, ...direct(), id: randomUUID() };
+    }
     selected = score({ offer, request }, assertFresh(deadline));
   }
   const { locked } = selected;

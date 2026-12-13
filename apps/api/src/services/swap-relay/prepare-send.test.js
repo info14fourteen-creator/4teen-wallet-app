@@ -299,6 +299,19 @@ test('missing, invalid and stale offers cannot create a rental or imply an appro
   }
 });
 
+test('a broker outage before an order exists returns a fresh, explicitly priced burn-only review', async () => {
+  for (const status of [429, 502, 503, 504]) {
+    const { deps, calls } = setup({ live: { EnergyLimit: 1000, NetLimit: 1000 } });
+    deps.quoteRental = async () => { throw Object.assign(new Error('broker temporarily unavailable'), { status }); };
+    const plan = await prepare(deps);
+    assert.equal(plan.quote, null);
+    assert.equal(plan.estimatedBurnSun, 6_400_000);
+    assert.equal(plan.burnBudgetSun, plan.estimatedBurnSun);
+    assert.equal(plan.paymentBurnSun, 0);
+    assert.deepEqual(calls.opens, []);
+  }
+});
+
 test('does not switch to burn or another order when the opening response is ambiguous or changes the winning offer', async () => {
   for (const order of [{ amountSun: '2' }, { energyQuantity: 63_999 }, { quoteId: 'another' },
     { wallet: recipient }, { paymentAddress: wallet }, { expiresAt: 'tomorrow' }]) {
