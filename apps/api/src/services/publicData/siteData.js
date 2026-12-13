@@ -988,32 +988,35 @@ async function buildLiquiditySnapshot() {
     readTokenBalance(targetBAddress)
   ]);
 
-  const operations = (executionPayload.data || [])
-    .map((row) => {
-      const result = row?.result || {};
-      const txId = String(row?.transaction_id || '').trim();
-      const happenedAt = normalizeTimestamp(row?.block_timestamp);
-      const totalRaw = BigInt(String(result.amount ?? result['2'] ?? '0'));
-      const lane = Number(result.lane ?? result['0']);
-      const amountARaw = lane === 0 ? totalRaw : 0n;
-      const amountBRaw = lane === 1 ? totalRaw : 0n;
-      const day = Math.floor(happenedAt / DAY_MS);
-
-      if (!txId || happenedAt <= 0 || totalRaw <= BigInt(0)) return null;
-
-      return {
-        day: Number.isFinite(day) ? day : 0,
-        happenedAt,
-        justMoneyTrxDisplay: formatSunAmount(amountARaw),
-        sunV4TrxDisplay: formatSunAmount(amountBRaw),
-        sunV3TrxDisplay: formatSunAmount(amountBRaw),
-        totalTrxDisplay: formatSunAmount(totalRaw),
-        txId,
-        txUrl: `https://tronscan.org/#/transaction/${txId}`
-      };
-    })
-    .filter(Boolean)
-    .slice(0, LIQUIDITY_MAX_EXECUTION_ROWS);
+  const executionsByTransaction = new Map();
+  for (const row of executionPayload.data || []) {
+    const result = row?.result || {};
+    const txId = String(row?.transaction_id || '').trim();
+    const happenedAt = normalizeTimestamp(row?.block_timestamp);
+    const amount = BigInt(String(result.amount ?? result['2'] ?? '0'));
+    const lane = Number(result.lane ?? result['0']);
+    if (!txId || happenedAt <= 0 || amount <= 0n || (lane !== 0 && lane !== 1)) continue;
+    const execution = executionsByTransaction.get(txId) || {
+      txId,
+      happenedAt,
+      day: Math.floor(happenedAt / DAY_MS),
+      amounts: [0n, 0n]
+    };
+    execution.amounts[lane] += amount;
+    executionsByTransaction.set(txId, execution);
+  }
+  const operations = [...executionsByTransaction.values()]
+    .slice(0, LIQUIDITY_MAX_EXECUTION_ROWS)
+    .map(({ txId, happenedAt, day, amounts: [justMoney, sunV4] }) => ({
+      day,
+      happenedAt,
+      justMoneyTrxDisplay: formatSunAmount(justMoney),
+      sunV4TrxDisplay: formatSunAmount(sunV4),
+      sunV3TrxDisplay: formatSunAmount(sunV4),
+      totalTrxDisplay: formatSunAmount(justMoney + sunV4),
+      txId,
+      txUrl: `https://tronscan.org/#/transaction/${txId}`
+    }));
 
   const latestFundingRow = fundingPayload.data?.[0];
   const latestFundingRaw = (fundingPayload.data || [])
