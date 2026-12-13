@@ -47,7 +47,7 @@ const CONTRACT_LINKS = [
     url: 'https://tronscan.org/#/contract/TF8yhohRfMxsdVRr7fFrYLh5fxK8sAFkeZ',
   },
   {
-    label: 'LiquidityController',
+    label: 'Liquidity reserve',
     address: 'TMFqgR...MhtV',
     body: '100 TRX threshold, once-per-day 6.43% release',
     url: 'https://tronscan.org/#/contract/TMFqgRByEUNRXdnoj5pH1wtJwb5TwwMhtV',
@@ -283,7 +283,7 @@ export default function EarnScreen() {
           <FlowStep
             index="03"
             title={t('TRX leaves by fixed contract split')}
-            body={t('90% goes to LiquidityController, 7% goes to FourteenController, and 3% goes to AirdropVault.')}
+            body={t('90% goes to FourteenLiquidityReserve, 7% goes to FourteenController, and 3% goes to AirdropVault.')}
           />
           <FlowStep
             index="04"

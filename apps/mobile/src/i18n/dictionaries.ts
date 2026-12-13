@@ -258,6 +258,19 @@ function mergeDictionaryParts(...parts: Record<string, string>[]) {
 
 export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string>>> = {
   ru: {
+    'Liquidity reserve': 'Резерв ликвидности',
+    'JustMoney pair': 'Пара JustMoney',
+    'SunSwap V4 Pool Manager': 'Менеджер пулов SunSwap V4',
+    'Manages the 4TEEN / TRX pool': 'Управляет пулом 4TEEN / TRX',
+    '4TEEN inventory for both routes': 'Запас 4TEEN для обеих веток',
+    'Legacy controller': 'Старый контроллер',
+    'Transfers old TRX to the new reserve': 'Переводит старые TRX в новый резерв',
+    'MIGRATED TRX': 'ПЕРЕНЕСЁННЫЕ TRX',
+    '90% goes to FourteenLiquidityReserve, 7% goes to FourteenController, and 3% goes to AirdropVault.':
+      '90% поступает в FourteenLiquidityReserve, 7% — в FourteenController и 3% — в AirdropVault.',
+    'Allocates the daily budget across two independent routes': 'Распределяет дневной бюджет между двумя независимыми ветками',
+    'The executor retains custody of the V4 position': 'Позиция V4 хранится у контракта-исполнителя',
+    'The executor retains custody of the JustMoney LP tokens': 'LP-токены JustMoney хранятся у контракта-исполнителя',
     ...FINAL_LOCALIZATION_SLICE_RU,
     ...PROTOCOL_MAP_SLICE_RU,
     ...FEEDBACK_SLICE_RU,

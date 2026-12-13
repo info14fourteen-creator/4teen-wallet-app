@@ -15,7 +15,16 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useI18n } from '../src/i18n';
 import { useNotice } from '../src/notice/notice-provider';
 import {
+  LEGACY_LIQUIDITY_CONTROLLER_ADDRESS,
+  LEGACY_LIQUIDITY_CONTROLLER_URL,
   LIQUIDITY_BOOTSTRAPPER_CONTRACT_URL,
+  LIQUIDITY_FOURTEEN_VAULT_ADDRESS,
+  LIQUIDITY_FOURTEEN_VAULT_URL,
+  LIQUIDITY_JUSTMONEY_PAIR_ADDRESS,
+  LIQUIDITY_JUSTMONEY_PAIR_URL,
+  LIQUIDITY_SUN_V4_POOL_ID,
+  LIQUIDITY_SUN_V4_POOL_MANAGER_ADDRESS,
+  LIQUIDITY_SUN_V4_POOL_MANAGER_URL,
   LIQUIDITY_CONTRACT_EVENTS_URL,
   LIQUIDITY_CONTROLLER_CONTRACT_URL,
   LIQUIDITY_INFO_TEXT,
@@ -196,7 +205,7 @@ export default function LiquidityControllerScreen() {
   const contractLinks = useMemo(
     () => [
       {
-        label: t('Controller'),
+        label: t('Liquidity reserve'),
         address: snapshot?.controllerAddress || '',
         body: t('release rules'),
         url: LIQUIDITY_CONTROLLER_CONTRACT_URL,
@@ -218,6 +227,30 @@ export default function LiquidityControllerScreen() {
         address: snapshot?.sunV4ExecutorAddress || '',
         body: t('concentrated liquidity path'),
         url: LIQUIDITY_SUN_V4_EXECUTOR_CONTRACT_URL,
+      },
+      {
+        label: t('JustMoney pair'),
+        address: LIQUIDITY_JUSTMONEY_PAIR_ADDRESS,
+        body: '4TEEN / TRX',
+        url: LIQUIDITY_JUSTMONEY_PAIR_URL,
+      },
+      {
+        label: t('SunSwap V4 Pool Manager'),
+        address: LIQUIDITY_SUN_V4_POOL_MANAGER_ADDRESS,
+        body: t('Manages the 4TEEN / TRX pool'),
+        url: LIQUIDITY_SUN_V4_POOL_MANAGER_URL,
+      },
+      {
+        label: 'FourteenVault',
+        address: LIQUIDITY_FOURTEEN_VAULT_ADDRESS,
+        body: t('4TEEN inventory for both routes'),
+        url: LIQUIDITY_FOURTEEN_VAULT_URL,
+      },
+      {
+        label: t('Legacy controller'),
+        address: LEGACY_LIQUIDITY_CONTROLLER_ADDRESS,
+        body: t('Transfers old TRX to the new reserve'),
+        url: LEGACY_LIQUIDITY_CONTROLLER_URL,
       },
     ],
     [
@@ -414,6 +447,12 @@ export default function LiquidityControllerScreen() {
               </TouchableOpacity>
             ))}
           </View>
+          <View style={styles.contractCard}>
+            <Text style={styles.contractLabel}>SunSwap V4 Pool ID</Text>
+            <Text selectable style={styles.contractAddress}>
+              {LIQUIDITY_SUN_V4_POOL_ID}
+            </Text>
+          </View>
         </View>
 
         {screenStatusText ? (
@@ -478,7 +517,7 @@ export default function LiquidityControllerScreen() {
                   </View>
 
                   <View style={styles.historyMetricCard}>
-                    <Text style={styles.historyMetricLabel}>{t('SUN.IO')}</Text>
+                    <Text style={styles.historyMetricLabel}>SunSwap V4</Text>
                     <Text style={styles.historyMetricPrimary}>
                       {formatLiquidityTrx(event.sunIoTrx)}
                     </Text>
@@ -499,7 +538,7 @@ export default function LiquidityControllerScreen() {
 
         <View style={styles.historyHead}>
           <View>
-            <Text style={styles.historyEyebrow}>{t('TRX RECEIVED')}</Text>
+            <Text style={styles.historyEyebrow}>{t('MIGRATED TRX')}</Text>
           </View>
         </View>
 

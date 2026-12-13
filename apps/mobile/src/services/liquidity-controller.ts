@@ -26,6 +26,13 @@ export const LIQUIDITY_CONTROLLER_ADDRESS = 'TMFqgRByEUNRXdnoj5pH1wtJwb5TwwMhtV'
 export const LIQUIDITY_BOOTSTRAPPER_ADDRESS = 'TF1HfU8fwr4h8pm3nKnf9id7y3FEpaUvWa';
 export const LIQUIDITY_JUSTMONEY_EXECUTOR_ADDRESS = 'TZ5RrjwqqEgJg1eSq16k7j43eofGeokrok';
 export const LIQUIDITY_SUN_V4_EXECUTOR_ADDRESS = 'TVMRkwNwYw7mPgyeb5kJih3WrnQ2Bo6jgr';
+export const LIQUIDITY_JUSTMONEY_PAIR_ADDRESS = 'TNjuQDx9UjVBbNQnPvXFdbztak7vjyLLcz';
+export const LIQUIDITY_SUN_V4_POOL_MANAGER_ADDRESS = 'TVjuTE3V5bMVdpfNhid8kD2v35T2k1u1Br';
+export const LIQUIDITY_SUN_V4_POOL_ID =
+  '0x697dd91bc4adaecd67fd9ad0293940057c0d848a132dbcd1e57368f771bd7ed0';
+export const LIQUIDITY_FOURTEEN_VAULT_ADDRESS = 'TNwkuHA727RZGtpbowH7q5B1yZWk2JEZTq';
+export const LEGACY_LIQUIDITY_CONTROLLER_ADDRESS = 'TVKBLwg222skKnZ3F3boTiH35KC7nvYEuZ';
+
 export const LIQUIDITY_CONTRACT_EVENTS_URL =
   'https://tronscan.org/#/contract/TF1HfU8fwr4h8pm3nKnf9id7y3FEpaUvWa/events';
 export const LIQUIDITY_CONTROLLER_CONTRACT_URL =
@@ -36,6 +43,14 @@ export const LIQUIDITY_JUSTMONEY_EXECUTOR_CONTRACT_URL =
   'https://tronscan.org/#/contract/TZ5RrjwqqEgJg1eSq16k7j43eofGeokrok';
 export const LIQUIDITY_SUN_V4_EXECUTOR_CONTRACT_URL =
   'https://tronscan.org/#/contract/TVMRkwNwYw7mPgyeb5kJih3WrnQ2Bo6jgr';
+export const LIQUIDITY_JUSTMONEY_PAIR_URL =
+  `https://tronscan.org/#/contract/${LIQUIDITY_JUSTMONEY_PAIR_ADDRESS}`;
+export const LIQUIDITY_SUN_V4_POOL_MANAGER_URL =
+  `https://tronscan.org/#/contract/${LIQUIDITY_SUN_V4_POOL_MANAGER_ADDRESS}`;
+export const LIQUIDITY_FOURTEEN_VAULT_URL =
+  `https://tronscan.org/#/contract/${LIQUIDITY_FOURTEEN_VAULT_ADDRESS}`;
+export const LEGACY_LIQUIDITY_CONTROLLER_URL =
+  `https://tronscan.org/#/contract/${LEGACY_LIQUIDITY_CONTROLLER_ADDRESS}`;
 export const LIQUIDITY_INFO_TITLE = 'How liquidity routing works';
 export const LIQUIDITY_INFO_TEXT =
   'Direct 4TEEN buys send 90% of purchase TRX into the FourteenLiquidityReserve. That controller holds the liquidity-side TRX and enforces the release rules on-chain.\n\nEach liquidity route can execute once per UTC day when the controller balance is at least 100 TRX. The released amount is 6.43% of the controller balance, split 50/50 between the JustMoney executor and the SunSwap V4 executor.\n\nThe LiquidityBootstrapper prepares executor token balances from FourteenVault before executing each route independently. Automation may trigger the flow, but the schedule, threshold, percentage, and split are enforced by contracts.';

@@ -205,7 +205,7 @@ export default function WhitepaperScreen() {
               title="Layer Two — FourteenLiquidityReserve"
               items={[
                 'Accumulates TRX forwarded by the token contract',
-                'Releases liquidity at most once per UTC day',
+                'Allocates the daily budget across two independent routes',
                 'Calculates release amount from current balance',
                 'Dispatches funds to DEX executors',
               ]}
@@ -232,6 +232,7 @@ export default function WhitepaperScreen() {
                 'Reads current pool price from SunSwap V4',
                 'Calculates token amount dynamically',
                 'Adds liquidity in a concentrated-liquidity format',
+                'The executor retains custody of the V4 position',
               ]}
             />
             <SoftCard
@@ -240,6 +241,7 @@ export default function WhitepaperScreen() {
                 'Reads reserve balances from the pool',
                 'Calculates proportional token amount',
                 'Adds liquidity through the AMM router',
+                'The executor retains custody of the JustMoney LP tokens',
               ]}
             />
           </SectionCardPlain>
