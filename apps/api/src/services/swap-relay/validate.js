@@ -6,6 +6,7 @@ const ROUTER = TronWeb.address.toHex('TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4').toLow
 const PERMIT2 = TronWeb.address.toHex('TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9').toLowerCase();
 const EXECUTE = TronWeb.sha3('execute(bytes,bytes[],uint256)').slice(2, 10);
 const APPROVE = TronWeb.sha3('approve(address,uint256)').slice(2, 10);
+const TRANSFER = TronWeb.sha3('transfer(address,uint256)').slice(2, 10);
 const SWAP_COMMANDS = new Set([0x00, 0x08, 0x10, 0x12, 0x22, 0x24, 0x26]);
 const PLANNER_COMMANDS = new Set([...SWAP_COMMANDS, 0x02, 0x04, 0x07, 0x0a, 0x0b, 0x0c]);
 const MAX_TTL_MS = 8 * 60_000;
@@ -178,10 +179,32 @@ function validateApproval(approval, permit) {
   check(spender.toLowerCase() === '0x' + PERMIT2.slice(2) && amount === permit.amount, 'approval must match the exact Permit2 allowance');
 }
 
-function validateEnvelope(input, now = Date.now()) {
+function normalizeTransferIntent(input) {
+  const { token, recipient, amountRaw } = object(input, ['token', 'recipient', 'amountRaw']);
+  const asset = address(token);
+  check(asset !== ROUTER && asset !== PERMIT2, 'invalid transfer token');
+  check(typeof amountRaw === 'string' && /^[1-9]\d{0,77}$/.test(amountRaw) &&
+    BigInt(amountRaw) < 2n ** 256n, 'invalid transfer amount');
+  return { token: TronWeb.address.fromHex(asset), recipient: TronWeb.address.fromHex(address(recipient)), amountRaw };
+}
+
+function validateTransfer(tx, intent) {
+  const { contract_address, data, call_value } = tx.raw_data.contract[0].parameter.value;
+  check(contract_address === address(intent.token) && !call_value && data.startsWith(TRANSFER), 'expected token transfer');
+  const [recipient, amount] = abiArgs(['address', 'uint256'], data.slice(8));
+  check(recipient.toLowerCase() === '0x' + address(intent.recipient).slice(2) &&
+    amount === BigInt(intent.amountRaw), 'different transfer recipient or amount');
+}
+
+function validateEnvelope(input, now = Date.now(), { version = 1 } = {}) {
   try {
     uint(now, 1, 'invalid validation time');
-    const body = object(input, ['id', 'wallet', 'expiresAt', 'order', 'feeBudgetSun', 'steps'], ['createdAt', 'burnBudgetSun', 'paymentBurnSun']);
+    const send = version === 2 && input?.kind === 'send_transfer';
+    const body = object(input, ['id', 'wallet', 'expiresAt', 'order', 'feeBudgetSun', 'steps',
+      ...(send ? ['kind', 'intent'] : [])], ['createdAt', 'burnBudgetSun', 'paymentBurnSun',
+      ...(version === 2 && !send ? ['kind'] : [])]);
+    check(version === 1 || send || body.kind === 'swap', 'invalid operation kind');
+    const intent = send ? normalizeTransferIntent(body.intent) : undefined;
     const id = identifier(body.id);
     const owner = address(body.wallet);
     const expiresAt = time(body.expiresAt);
@@ -190,7 +213,7 @@ function validateEnvelope(input, now = Date.now()) {
     const burnBudgetSun = inputUint(body.burnBudgetSun ?? 0, 0, 'invalid burn budget');
     const paymentBurnSun = inputUint(body.paymentBurnSun ?? 0, 0, 'invalid payment burn budget');
     check(burnBudgetSun <= feeBudgetSun && paymentBurnSun <= feeBudgetSun, 'burn budget exceeds fee ceiling');
-    const given = object(body.steps, ['swap'], ['payment', 'approval']);
+    const given = object(body.steps, ['swap'], send ? ['payment'] : ['payment', 'approval']);
     let order = null;
     const steps = {};
     let cost = 0n;
@@ -208,7 +231,8 @@ function validateEnvelope(input, now = Date.now()) {
       cost += BigInt(amount);
     }
     const swap = canonicalStep(given.swap, 'TriggerSmartContract', owner, now, expiresAt);
-    const permit = validateSwap(swap, owner);
+    if (send) validateTransfer(swap, intent);
+    const permit = send ? null : validateSwap(swap, owner);
     if (Object.hasOwn(given, 'approval')) {
       steps.approval = canonicalStep(given.approval, 'TriggerSmartContract', owner, now, expiresAt);
       validateApproval(steps.approval, permit);
@@ -224,6 +248,7 @@ function validateEnvelope(input, now = Date.now()) {
     check(createdAt < expiresAt && expiresAt - createdAt <= MAX_TTL_MS &&
       createdAt <= now + MAX_CLOCK_SKEW_MS, 'invalid creation time');
     return { id, wallet: TronWeb.address.fromHex(owner), createdAt, expiresAt, order, feeBudgetSun,
+      ...(version === 2 ? { kind: body.kind } : {}), ...(intent && { intent }),
       ...(Object.hasOwn(body, 'burnBudgetSun') ? { burnBudgetSun } : {}),
       ...(Object.hasOwn(body, 'paymentBurnSun') ? { paymentBurnSun } : {}), steps };
   } catch (error) {
@@ -233,4 +258,4 @@ function validateEnvelope(input, now = Date.now()) {
   }
 }
 
-module.exports = { validateEnvelope };
+module.exports = { validateEnvelope, normalizeTransferIntent };

@@ -1,4 +1,18 @@
+const { TronWeb } = require('tronweb');
 const MAX_EXECUTION_MARGIN_MS = 4_000;
+const transferTopic = TronWeb.sha3('Transfer(address,address,uint256)').slice(2).toLowerCase();
+const hexString = value => typeof value === 'string' ? value.toLowerCase().replace(/^0x/, '') : '';
+function matchesTransferLog(info, intent) {
+  const addr = value => TronWeb.address.toHex(value).slice(2).toLowerCase();
+  const token = addr(intent.token), from = addr(intent.wallet).padStart(64, '0');
+  const to = addr(intent.recipient).padStart(64, '0');
+  const amount = BigInt(intent.amountRaw).toString(16).padStart(64, '0');
+  return Array.isArray(info.log) && info.log.some(entry =>
+    hexString(entry?.address).replace(/^41(?=[a-f0-9]{40}$)/, '') === token &&
+    entry?.topics?.length === 3 && hexString(entry.topics[0]) === transferTopic &&
+    hexString(entry.topics[1]) === from && hexString(entry.topics[2]) === to &&
+    hexString(entry.data) === amount);
+}
 
 function matchesOrder(job, row) {
   const q = job.order;
@@ -45,7 +59,7 @@ function signedBytes(tx) {
   const lengthBytes = raw >= 128 ? 2 : 1;
   return 1 + lengthBytes + raw + 64 + 67;
 }
-function simulate(tron, tx) {
+function simulate(tron, tx, checkTransferResult = false) {
   const value = tx.raw_data.contract[0].parameter.value;
   return tron.fullNode.request('wallet/triggerconstantcontract', {
     owner_address: value.owner_address, contract_address: value.contract_address,
@@ -53,6 +67,9 @@ function simulate(tron, tx) {
   }, 'post').then(result => {
     const ret = result?.transaction?.ret;
     const units = result?.energy_used;
+    const output = result?.constant_result;
+    if (checkTransferResult && (!Array.isArray(output) || output.length !== 1 ||
+      !/^(?:|0{63}1)$/.test(hexString(output[0])) || typeof output[0] !== 'string')) return null;
     return result?.result?.result === true && !result.result.message && Array.isArray(ret) && ret.length > 0 &&
       ret.every(r => r && (!r.ret || r.ret === 'SUCCESS') && (!r.contractRet || r.contractRet === 'SUCCESS')) &&
       Number.isSafeInteger(units) && units > 0 ? units : null;
@@ -71,7 +88,8 @@ async function callerEnergy(tron, job, tx, total) {
   const resources = await tron.trx.getAccountResources(origin);
   const limit = resources.EnergyLimit ?? 0, used = resources.EnergyUsed ?? 0;
   if (![limit, used].every(x => Number.isSafeInteger(x) && x >= 0)) return null;
-  return Math.max(1, total - Math.min(Math.floor(total * (100 - percent) / 100), max, Math.max(0, limit - used)));
+  return Math.max(job.kind === 'send_transfer' ? 0 : 1,
+    total - Math.min(Math.floor(total * (100 - percent) / 100), max, Math.max(0, limit - used)));
 }
 
 async function verifyAbsence(proof, readSolidHead, readBlocks, readCount, readSolidBlock) {
@@ -119,14 +137,15 @@ async function verifyAbsence(proof, readSolidHead, readBlocks, readCount, readSo
 }
 
 function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadinessBlocked }) {
-  async function receipt(tx, proof, onSolidReceipt) {
+  async function receipt(tx, proof, onSolidReceipt, transfer) {
     const body = { value: tx.txID };
     const info = await tron.solidityNode.request('walletsolidity/gettransactioninfobyid', body, 'post');
     const contract = tx.raw_data?.contract?.[0]?.type;
     const classify = (r, stage, contractCall) => {
       if (r?.id !== tx.txID || !Number.isSafeInteger(r.blockNumber)) return null;
       if (r.result === 'FAILED' || r.receipt?.result && r.receipt.result !== 'SUCCESS') return stage + '-failed';
-      if (!contractCall || r.receipt?.result === 'SUCCESS') return stage + '-success';
+      if (!contractCall || r.receipt?.result === 'SUCCESS')
+        return stage + (transfer && !matchesTransferLog(r, transfer) ? '-failed' : '-success');
       return null;
     };
     const solid = classify(info, 'solid', contract !== 'TransferContract');
@@ -177,8 +196,8 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
         if (!matchesOrder(job, row) || row.paymentStatus !== 'unpaid' || row.paymentTxHash ||
             Date.parse(row.expiresAt) !== job.order.expiresAt || balance < exposure + principal || !coversQuota(projected, stages)) return false;
         const preflight = job.steps.approval ?? job.steps.swap;
-        const estimate = await callerEnergy(tron, job, preflight, await simulate(tron, preflight));
-        if (!estimate || estimate * energySun > preflight.raw_data.fee_limit) return false;
+        const estimate = await callerEnergy(tron, job, preflight, await simulate(tron, preflight, job.kind === 'send_transfer'));
+        if (estimate === null || estimate * energySun > preflight.raw_data.fee_limit) return false;
         if (job.steps.approval) {
           // Allowance might already be sufficient, even though the signed
           // package includes Approve. Don't pay for an already measurable
@@ -206,11 +225,11 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
       }
       let estimate;
       try {
-        estimate = await callerEnergy(tron, job, tx, await simulate(tron, tx));
+        estimate = await callerEnergy(tron, job, tx, await simulate(tron, tx, job.kind === 'send_transfer'));
       } catch {
         return blocked('simulation_unavailable');
       }
-      if (!estimate) return blocked('simulation_failed');
+      if (estimate === null) return blocked('simulation_failed');
       if (estimate * energySun > tx.raw_data.fee_limit) return blocked('fee_limit_insufficient');
       const stages = [{ energy: estimate, bytes: signedBytes(tx) }];
       if (stage === 'approval') {
@@ -241,4 +260,4 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
   };
 }
 
-module.exports = { orderReady, coversQuota, makeChain, verifyAbsence };
+module.exports = { orderReady, coversQuota, makeChain, verifyAbsence, callerEnergy, signedBytes, simulate };

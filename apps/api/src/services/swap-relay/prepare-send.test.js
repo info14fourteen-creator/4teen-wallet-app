@@ -1,0 +1,268 @@
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const { TronWeb, utils } = require('tronweb');
+
+const start = 1_800_000_000_000;
+const wallet = 'TPnBjYQEMo4Yd4866KCzXdi4a169KGd63n';
+const token = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+const recipient = 'TG3XXyExBkPp9nzdajDZsozEu4BkaSJozs';
+const payee = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4';
+const hex = value => TronWeb.address.toHex(value).toLowerCase();
+const expiry = delta => new Date(start + delta).toISOString();
+const abiTrue = '0'.repeat(63) + '1';
+const input = { kind: 'send_transfer', wallet, token, recipient, amountRaw: '123' };
+
+function setup({
+  live = { EnergyLimit: 70_000, NetLimit: 1000 }, balance = 100_000_000,
+  simulation = {}, contract = {}, sponsor = {}, offer = {}, order = {},
+  prices = [{ key: 'getEnergyFee', value: 100 }, { key: 'getTransactionFee', value: 1000 },
+    { key: 'getMaxFeeLimit', value: 15_000_000_000 }],
+} = {}) {
+  const calls = { rpc: [], quotes: [], opens: [], resources: [] };
+  const preview = offer === null ? null : {
+    quoteId: 'quote-1', receiverAddress: wallet, energyAmount: 64_000, bandwidthAmount: 0,
+    amountSun: '1000000', expiresAt: expiry(60_000), ...offer,
+  };
+  const deps = {
+    now: () => start,
+    tron: {
+      fullNode: { request: async (...args) => {
+        calls.rpc.push(args);
+        return { result: { result: true }, energy_used: 65_000, energy_penalty: 5000,
+          constant_result: [abiTrue], transaction: { ret: [{ contractRet: 'SUCCESS' }] }, ...simulation };
+      } },
+      trx: {
+        getChainParameters: async () => prices,
+        getAccountResources: async address => {
+          calls.resources.push(address);
+          return address === wallet ? live : sponsor;
+        },
+        getContract: async () => ({ contract_address: hex(token), origin_address: hex(recipient),
+          consume_user_resource_percent: 100, origin_energy_limit: 100_000, ...contract }),
+        getBalance: async () => balance,
+        getAccount: async address => ({ address: hex(address) }),
+      },
+    },
+    quoteRental: async request => {
+      calls.quotes.push(request);
+      return preview;
+    },
+    openRental: async (passed, request) => {
+      calls.opens.push([passed, request]);
+      return {
+        purpose: 'send_transfer', mode: 'tronix', wallet, paymentAddress: payee, amountSun: passed.amountSun,
+        amountTrx: '1', quoteId: passed.quoteId, orderId: 'order-1', energyQuantity: passed.energyAmount,
+        bandwidthQuantity: passed.bandwidthAmount, expiresAt: expiry(50_000), ...order,
+      };
+    },
+  };
+  return { deps, calls, preview };
+}
+
+function prepare(deps, payload = input) {
+  return require('./prepare-send').prepareSend(payload, deps);
+}
+
+test('simulates the exact uint256 transfer for the originating wallet and recipient; owns no rental when covered', async () => {
+  const amountRaw = (2n ** 256n - 1n).toString(10);
+  const { deps, calls } = setup();
+  const result = await prepare(deps, { ...input, wallet: hex(wallet), token: hex(token), recipient: hex(recipient), amountRaw });
+  assert.deepEqual(calls.rpc, [['wallet/triggerconstantcontract', {
+    owner_address: hex(wallet), contract_address: hex(token),
+    data: 'a9059cbb' + '0'.repeat(24) + hex(recipient).slice(2) + 'f'.repeat(64), visible: false, call_value: 0,
+  }, 'post']]);
+  assert.deepEqual({ ...result, id: null, expiresAt: null, bandwidth: null }, {
+    kind: 'send_transfer', wallet, token, recipient, amountRaw, energy: 65_000, bandwidth: null,
+    energyPriceSun: 100, bandwidthPriceSun: 1000, feeLimitSun: 6_500_000, estimatedBurnSun: 0,
+    burnBudgetSun: 0, paymentBurnSun: 0, feeBudgetSun: 6_500_000 + result.bandwidth * 1000,
+    expiresAt: null, id: null, quote: null,
+  });
+  assert.match(result.id, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  assert.ok(result.expiresAt > start && result.expiresAt <= start + 8 * 60_000);
+  assert.deepEqual(calls.quotes, []);
+  // Size must cover the canonical, one-signature v2 trigger with its explicit fee limit.
+  const pb = utils.transaction.txJsonToPb({ raw_data: { ref_block_bytes: '1234', ref_block_hash: '12'.repeat(8),
+    timestamp: start, expiration: result.expiresAt, fee_limit: result.feeLimitSun,
+    contract: [{ type: 'TriggerSmartContract', parameter: { type_url: 'type.googleapis.com/protocol.TriggerSmartContract',
+      value: { owner_address: hex(wallet), contract_address: hex(token), data: calls.rpc[0][1].data } } }],
+  }, visible: false });
+  pb.addSignature(new Uint8Array(65));
+  assert.ok(result.bandwidth >= pb.serializeBinary().length + 64);
+  assert.ok(result.bandwidth <= pb.serializeBinary().length + 72);
+});
+
+test('supports explicitly empty TRC20 return, not false, noncanonical, missing or reverted output', async () => {
+  assert.equal((await prepare(setup({ simulation: { constant_result: [''] } }).deps)).energy, 65_000);
+  for (const simulation of [
+    { constant_result: ['0'.repeat(64)] }, { constant_result: ['1'] }, { constant_result: undefined },
+    { constant_result: [abiTrue, abiTrue] }, { result: { result: false } }, { result: { result: true, message: 'revert' } },
+    { transaction: undefined }, { transaction: { ret: [true] } },
+    { transaction: { ret: [{ contractRet: 'REVERT' }] } },
+  ]) {
+    const { deps, calls } = setup({ simulation });
+    await assert.rejects(() => prepare(deps), { status: 422 });
+    assert.deepEqual(calls.quotes, []);
+  }
+});
+
+test('shared intent validation rejects native transfer, bad addresses, and uint256 overflow before chain work', async () => {
+  for (const overrides of [{ kind: 'swap' }, { wallet: 'not-a-wallet' }, { token: 'TRX' },
+    { amountRaw: (2n ** 256n).toString(10) }, { amountRaw: '0123' }]) {
+    const { deps, calls } = setup();
+    await assert.rejects(() => prepare(deps, { ...input, ...overrides }), { status: 400 });
+    assert.deepEqual(calls.rpc, []);
+  }
+});
+
+test('credits only live deployer energy bounded by the contract share and limit', async () => {
+  const { deps, calls } = setup({ contract: { consume_user_resource_percent: 40, origin_energy_limit: 2000 },
+    sponsor: { EnergyLimit: 99_000, EnergyUsed: 98_800 } });
+  assert.equal((await prepare(deps)).energy, 64_800);
+  assert.deepEqual(calls.resources, [wallet, recipient]);
+  const self = setup({ contract: { origin_address: hex(wallet), consume_user_resource_percent: 0 } });
+  assert.equal((await prepare(self.deps)).energy, 65_000);
+  assert.deepEqual(self.calls.resources, [wallet]);
+});
+
+test('unavailable or ambiguous chain prices fail closed before quoting', async () => {
+  for (const prices of [
+    [], [{ key: 'getEnergyFee', value: 100 }, { key: 'getTransactionFee', value: '' }],
+    [{ key: 'getEnergyFee', value: true }, { key: 'getTransactionFee', value: 1000 }],
+    [{ key: 'getEnergyFee', value: 100 }, { key: 'getEnergyFee', value: 200 },
+      { key: 'getTransactionFee', value: 1000 }],
+  ]) {
+    const { deps, calls } = setup({ live: {}, prices });
+    await assert.rejects(() => prepare(deps), { status: 503 });
+    assert.deepEqual(calls.quotes, []);
+  }
+});
+
+test('supports BW-only quotes and treats staked and free Bandwidth as separate buckets', async () => {
+  const { deps, calls, preview } = setup({
+    live: { EnergyLimit: 65_000, NetLimit: 200, freeNetLimit: 200 },
+    offer: { energyAmount: 0, bandwidthAmount: 600, amountSun: '1' },
+  });
+  const result = await prepare(deps);
+  assert.equal(calls.quotes.length, 1);
+  const request = calls.quotes[0];
+  assert.deepEqual(request, { wallet, requiredEnergy: 0, requiredBandwidth: result.bandwidth - 200, purpose: 'send_transfer' });
+  assert.deepEqual(calls.opens, [[preview, request]]);
+  assert.equal(result.paymentBurnSun > 0, true);
+  assert.equal(result.feeBudgetSun, result.feeLimitSun + result.bandwidth * 1000 + result.paymentBurnSun + 1);
+  assert.equal(result.estimatedBurnSun, result.bandwidth * 1000);
+  assert.equal(result.burnBudgetSun, 0);
+  assert.equal(result.expiresAt, start + 50_000);
+  assert.equal(result.quote.orderId, 'order-1');
+  assert.equal(result.quote.amountTrx, '0.000001');
+});
+
+test('does not silently substitute a bundled Energy package for a Bandwidth-only request', async () => {
+  const { deps, calls } = setup({ live: { EnergyLimit: 65_000, freeNetLimit: 300 },
+    offer: { bandwidthAmount: 600, amountSun: '1' } });
+  await assert.rejects(() => prepare(deps), { status: 503 });
+  assert.equal(calls.quotes[0].requiredEnergy, 0);
+  assert.deepEqual(calls.opens, []);
+});
+
+test('binds the displayed payment and budget to a bounded broker matching suffix before signing', async () => {
+  const h = setup({ live: { EnergyLimit: 0, NetLimit: 1000 },
+    offer: { energyAmount: 65_000 }, order: { amountSun: '1012345' } });
+  const result = await prepare(h.deps);
+  assert.equal(h.calls.opens.length, 1);
+  assert.equal(result.quote.amountTrx, '1.012345');
+  assert.equal(result.quote.amountSun, '1012345');
+  assert.ok(result.feeBudgetSun > 1012345 + result.feeLimitSun);
+});
+
+test('reserves the rental payment before calculating Send deficits, accounting for existing usage in the rented bucket', async () => {
+  const { deps, calls } = setup({
+    live: { EnergyLimit: 100, EnergyUsed: 110, NetLimit: 100, NetUsed: 130, freeNetLimit: 400 },
+    offer: { energyAmount: 70_000, bandwidthAmount: 600 },
+  });
+  const result = await prepare(deps);
+  assert.equal(calls.quotes[0].requiredEnergy, 65_010);
+  assert.equal(calls.quotes[0].requiredBandwidth, result.bandwidth + 30);
+});
+
+test('opens only a complete positive-deficit offer if the all-in expected rental cost is cheaper', async () => {
+  const covered = { EnergyLimit: 64_999, NetLimit: 1000 };
+  const expensive = setup({ live: covered, offer: { amountSun: '101' } });
+  const direct = await prepare(expensive.deps);
+  assert.equal(direct.quote, null);
+  assert.equal(direct.estimatedBurnSun, 100);
+  assert.equal(direct.burnBudgetSun, 100);
+  assert.deepEqual(expensive.calls.opens, []);
+
+  const incomplete = setup({ live: covered, offer: { amountSun: '1', energyAmount: 63_999 } });
+  await assert.rejects(() => prepare(incomplete.deps), { status: 503 });
+  assert.deepEqual(incomplete.calls.opens, []);
+
+  const paymentCostsMore = setup({ live: { EnergyLimit: 64_999, NetLimit: 0, freeNetLimit: 0 },
+    offer: { amountSun: '200000', bandwidthAmount: 600 } });
+  const burn = await prepare(paymentCostsMore.deps);
+  assert.equal(burn.quote, null);
+  assert.deepEqual(paymentCostsMore.calls.opens, []);
+});
+
+test('does not authorize payment burn if losing payment quota would erase the rental savings', async () => {
+  const { deps } = setup({ live: { EnergyLimit: 64_999, NetLimit: 1000 }, offer: { amountSun: '75' } });
+  const result = await prepare(deps);
+  assert.equal(result.quote.amountSun, '75');
+  assert.equal(result.paymentBurnSun, 0);
+  // The aggregate relay ceiling still reserves both full wire sizes.
+  assert.ok(result.feeBudgetSun > result.feeLimitSun + result.bandwidth * 1000 + 75);
+});
+
+test('a fully sponsored transfer with funded Bandwidth never rents a minimum Energy package', async () => {
+  const { deps, calls } = setup({ live: { NetLimit: 1000 },
+    contract: { consume_user_resource_percent: 0 }, sponsor: { EnergyLimit: 65_000 } });
+  const result = await prepare(deps);
+  assert.equal(result.energy, 0);
+  assert.ok(result.feeLimitSun > 0);
+  assert.equal(result.quote, null);
+  assert.deepEqual(calls.quotes, []);
+});
+
+test('missing, invalid and stale offers cannot create a rental or imply an approved fallback', async () => {
+  for (const offer of [null, { amountSun: '1e6' }, { amountSun: 0 }, { expiresAt: expiry(-1) },
+    { expiresAt: '2027-02-30T00:00:00Z' }, { receiverAddress: recipient }, { quoteId: ' ' }, { ready: false }]) {
+    const { deps, calls } = setup({ live: { EnergyLimit: 1000, NetLimit: 1000 }, offer });
+    await assert.rejects(() => prepare(deps), { status: 503 });
+    assert.deepEqual(calls.opens, []);
+  }
+});
+
+test('does not switch to burn or another order when the opening response is ambiguous or changes the winning offer', async () => {
+  for (const order of [{ amountSun: '2' }, { energyQuantity: 63_999 }, { quoteId: 'another' },
+    { wallet: recipient }, { paymentAddress: wallet }, { expiresAt: 'tomorrow' }]) {
+    const { deps, calls } = setup({ live: { EnergyLimit: 1000, NetLimit: 1000 }, order });
+    await assert.rejects(() => prepare(deps), { status: 503 });
+    assert.equal(calls.opens.length, 1);
+  }
+  const { deps } = setup({ live: { EnergyLimit: 1000, NetLimit: 1000 } });
+  deps.openRental = async () => { throw new Error('lost response'); };
+  await assert.rejects(() => prepare(deps), { status: 503 });
+});
+
+test('never returns a reviewable order for an inactive payee or a lease that expired while opening', async () => {
+  const unactivated = setup({ live: { EnergyLimit: 1000, NetLimit: 1000 } });
+  unactivated.deps.tron.trx.getAccount = async () => ({});
+  await assert.rejects(() => prepare(unactivated.deps), { status: 503 });
+  const expired = setup({ live: { EnergyLimit: 1000, NetLimit: 1000 } });
+  let clock = start;
+  expired.deps.now = () => clock;
+  const open = expired.deps.openRental;
+  expired.deps.openRental = (...args) => {
+    clock += 55_000;
+    return open(...args);
+  };
+  await assert.rejects(() => prepare(expired.deps), { status: 503 });
+});
+
+test('requires sufficient TRX for the relay exposure before opening a rental or choosing burn', async () => {
+  for (const amountSun of ['1', '10000000']) {
+    const { deps, calls } = setup({ live: { EnergyLimit: 1000, NetLimit: 1000 }, balance: 5, offer: { amountSun } });
+    await assert.rejects(() => prepare(deps), { status: 409 });
+    assert.deepEqual(calls.opens, []);
+  }
+});

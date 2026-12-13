@@ -56,3 +56,31 @@ test('relay status preserves pending for old clients until a stop is reconciled'
   assert.equal(terminal.paymentAttempted, false, 'old clients may release a proven nonpayment');
   assert.equal(terminal.paymentOutcome, 'absent');
 });
+
+test('one shared worker advertises v2 separately and legacy status cannot expose Send jobs', async t => {
+  const runtime = require('./runtime');
+  t.mock.method(runtime, 'enabled', () => true);
+  t.mock.method(runtime, 'workerReady', () => true);
+  const id = 'a'.repeat(36);
+  t.mock.method(runtime, 'getStore', () => ({ status: async () => ({
+    id, kind: 'send_transfer', state: 'confirmed', stage: 'swap',
+    swap_hash: 'b'.repeat(64), expires_at: new Date(20_000),
+  }) }));
+  const app = express();
+  const routes = require('../../routes/swap-relay');
+  app.use('/swap-relay', routes);
+  if (routes.operationRouter) app.use('/operation-relay', routes.operationRouter);
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const url = `http://127.0.0.1:${server.address().port}`;
+  assert.deepEqual(await (await fetch(url + '/swap-relay/ready')).json(), { version: 1 });
+  const ready = await fetch(url + '/operation-relay/ready');
+  assert.equal(ready.status, 200);
+  assert.deepEqual(await ready.json(), { version: 2 });
+  const req = { headers: { Authorization: 'Bearer ' + 'd'.repeat(64) } };
+  assert.equal((await fetch(url + '/swap-relay/jobs/' + id, req)).status, 404);
+  const status = await (await fetch(url + '/operation-relay/jobs/' + id, req)).json();
+  assert.equal(status.kind, 'send_transfer');
+  assert.equal(status.state, 'confirmed');
+});

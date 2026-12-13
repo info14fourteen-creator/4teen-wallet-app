@@ -23,6 +23,7 @@ function createCodec(keyHex) {
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 const publicColumns = `id, state, stage, expires_at, swap_hash, order_id, payment_hash,
+  COALESCE(journal->>'kind', 'swap') AS kind,
   (journal ? 'payment') AS payment_attempted, (journal ? 'swapIncluded') AS swap_included,
   (journal ? 'stopRequested') AS stop_requested,
   COALESCE(journal->>'paymentOutcome', CASE WHEN journal ? 'payment' THEN 'unknown' ELSE 'not-attempted' END) AS payment_outcome,
@@ -42,18 +43,21 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
     status,
     async accept(envelope, secret) {
       const { id, wallet, order, steps, expiresAt, feeBudgetSun } = envelope;
+      const kind = envelope.kind ?? 'swap';
       const fingerprint = digest(JSON.stringify([wallet, order, expiresAt, feeBudgetSun, envelope.burnBudgetSun, envelope.paymentBurnSun,
+        ...(envelope.kind === 'send_transfer' ? [kind, envelope.intent] : []),
         ...['payment', 'approval', 'swap'].map(name => {
           const tx = steps[name];
           return tx ? [tx.txID, tx.signature] : null;
         })]));
       const result = await pool.query(`INSERT INTO wallet_swap_relay
-        (id,wallet,access_digest,fingerprint,order_id,payment_hash,swap_hash,expires_at,payload,stage)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        (id,wallet,access_digest,fingerprint,order_id,payment_hash,swap_hash,expires_at,payload,stage,journal)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
         ON CONFLICT DO NOTHING RETURNING ${publicColumns}`,
       [id, wallet, digest(secret), fingerprint, order?.id ?? null, steps.payment?.txID ?? null,
         steps.swap.txID, new Date(expiresAt), codec.seal(id, envelope),
-        steps.payment ? 'payment' : steps.approval ? 'approval' : 'swap']);
+        steps.payment ? 'payment' : steps.approval ? 'approval' : 'swap',
+        JSON.stringify(kind === 'send_transfer' ? { kind, transfer: { ...envelope.intent, wallet } } : {})]);
       if (result.rows[0]) return result.rows[0];
       const existing = await pool.query(`SELECT ${publicColumns} FROM wallet_swap_relay
         WHERE id = $1 AND access_digest = $2 AND fingerprint = $3`, [id, digest(secret), fingerprint]);
@@ -111,8 +115,9 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
         const update = `UPDATE wallet_swap_relay SET state = $2, stage = $3,
           payload = CASE WHEN $2 <> 'pending' OR expires_at <= now() OR $6::jsonb ? 'reconcileOnly' THEN NULL ELSE payload END,
           next_run_at = now() + make_interval(secs => $4), updated_at = now(),
-          journal = (CASE WHEN $5::boolean THEN jsonb_set(journal, '{swapIncluded}', 'true'::jsonb)
-                          ELSE journal - 'swapIncluded' END) || $6::jsonb
+          journal = ((CASE WHEN $5::boolean THEN jsonb_set(journal, '{swapIncluded}', 'true'::jsonb)
+                           ELSE journal - 'swapIncluded' END) || $6::jsonb)
+                    - (CASE WHEN $2 <> 'pending' THEN 'transfer' ELSE '' END)
           WHERE id = $1 AND state = 'pending' AND (journal ? 'stopRequested') = $7::boolean`;
         const args = [id, outcome.state, outcome.stage, envelope ? 3 : 30, outcome.included === true,
           JSON.stringify(patch), row.journal.stopRequested === true];
@@ -126,7 +131,8 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
         await db.query(`WITH settlement AS (${update} RETURNING wallet,swap_hash),
           event AS (
             INSERT INTO incoming_push_events(wallet,event_key,data)
-          SELECT s.wallet,s.swap_hash,jsonb_build_object('key',s.swap_hash,'type',$8::text,'purpose','swap','timestamp',$9::bigint)
+          SELECT s.wallet,s.swap_hash,jsonb_build_object('key',s.swap_hash,'type',$8::text,
+            'purpose',$10::text,'timestamp',$9::bigint)
             FROM settlement s WHERE EXISTS (
               SELECT 1 FROM incoming_push_devices d WHERE d.wallet=s.wallet AND d.outgoing AND d.expires_at>now()
               AND d.start_ms<=$9 AND d.outgoing_start_ms<=$9)
@@ -134,7 +140,8 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
           INSERT INTO incoming_push_jobs(event_seq,device_id)
           SELECT e.seq,d.id FROM event e JOIN incoming_push_devices d ON d.wallet=e.wallet
           WHERE d.outgoing AND d.expires_at>now() AND d.start_ms<=$9 AND d.outgoing_start_ms<=$9`,
-        [...args, outcome.state === 'confirmed' ? 'success' : 'error', outcome.timestamp]);
+        [...args, outcome.state === 'confirmed' ? 'success' : 'error', outcome.timestamp,
+          row.journal.kind === 'send_transfer' ? 'send_transfer' : 'swap']);
       } finally {
         let broken = false;
         if (locked) {

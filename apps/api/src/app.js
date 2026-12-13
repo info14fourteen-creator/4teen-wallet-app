@@ -66,5 +66,6 @@ app.use('/ops', opsRouter);
 app.use('/transfer-pass', transferPassRouter);
 app.use('/incoming-push', incomingPushRouter);
 app.use('/swap-relay', swapRelayRouter);
+app.use('/operation-relay', swapRelayRouter.operationRouter);
 
 module.exports = app;

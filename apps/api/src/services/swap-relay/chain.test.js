@@ -153,6 +153,26 @@ test('a funded staged swap waits on the signed limit, not the preliminary Energy
   assert.equal(await connected.readiness(job, 'swap', swap), true);
 });
 
+test('a token Send only succeeds on a solid Transfer event for the exact approved intent', async () => {
+  const { TronWeb, utils } = require('tronweb');
+  const wallet = utils.accounts.generateAccount().address.base58;
+  const recipient = utils.accounts.generateAccount().address.base58;
+  const token = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
+  const tx = { txID: 'a'.repeat(64), raw_data: { contract: [{ type: 'TriggerSmartContract' }] } };
+  const intent = { wallet, token, recipient, amountRaw: '1250000' };
+  const word = a => TronWeb.address.toHex(a).slice(2).toLowerCase().padStart(64, '0');
+  const log = { address: word(token).slice(24),
+    topics: [TronWeb.sha3('Transfer(address,address,uint256)').slice(2), word(wallet), word(recipient)],
+    data: (1250000).toString(16).padStart(64, '0') };
+  let info = { id: tx.txID, blockNumber: 20, receipt: { result: 'SUCCESS' }, log: [log] };
+  const connected = chain.makeChain({ solidityNode: { request: async () => info } }, {});
+  assert.equal(await connected.receipt(tx, null, undefined, intent), 'solid-success');
+  info = { ...info, log: [] };
+  assert.equal(await connected.receipt(tx, null, undefined, intent), 'solid-failed');
+  info = { ...info, log: [{ ...log, data: word(recipient) }] };
+  assert.equal(await connected.receipt(tx, null, undefined, intent), 'solid-failed');
+});
+
 test('absence requires complete transaction lists from the signed TAPOS block through a solid expiry block', async () => {
   assert.equal(typeof chain?.verifyAbsence, 'function');
   const h = (n, suffix) => n.toString(16).padStart(16, '0') + suffix.repeat(48);

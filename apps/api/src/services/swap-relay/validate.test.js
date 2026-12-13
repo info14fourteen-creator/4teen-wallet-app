@@ -189,3 +189,26 @@ test('requires safe signed integers and enough fee budget for rental plus contra
   fractional.raw_data.contract[0].parameter.value.call_value = 0.5;
   rejects(envelope({ steps: { swap: fractional } }));
 });
+
+test('v2 Send accepts only the exact approved TRC20 transfer and v1 remains Swap only', () => {
+  const recipient = other.address.base58;
+  const data = encode('transfer(address,uint256)', ['address', 'uint256'], [recipient, 1_250_000]);
+  const transfer = trigger({ target: usdt, data });
+  const params = { token: usdt, recipient, amountRaw: '1250000' };
+  const send = envelope({ steps: { swap: transfer }, kind: 'send_transfer', intent: params });
+  rejects(send);
+  const v2 = body => require('./validate').validateEnvelope(body, now, { version: 2 });
+  const prepared = v2(send);
+  assert.equal(prepared.kind, 'send_transfer');
+  assert.equal(prepared.steps.swap.raw_data_hex, transfer.raw_data_hex);
+  assert.deepEqual(prepared.intent, params);
+  for (const bad of [
+    { ...send, intent: { ...params, amountRaw: '1250001' } },
+    { ...send, intent: { ...params, recipient: owner.address.base58 } },
+    { ...send, intent: { ...params, token: router } },
+    { ...send, steps: { swap: trigger({ target: usdt, data, callValue: 1 }) } },
+    { ...send, steps: { swap: transfer, approval: trigger() } },
+    { ...send, steps: { swap: payment() } },
+    { ...send, steps: { swap: trigger({ target: usdt, data: approve(permit2, 100) }) } },
+  ]) assert.throws(() => v2(bad), { name: 'SwapRelayValidationError' });
+});

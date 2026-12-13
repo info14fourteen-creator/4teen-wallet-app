@@ -8,7 +8,7 @@ const rental = require('../tronixRent/client');
 
 const enabled = () => process.env.WALLET_SWAP_RELAY_ENABLED === 'true' && Boolean(env.DATABASE_URL) &&
   /^[a-f0-9]{64}$/i.test(process.env.WALLET_SWAP_RELAY_KEY ?? '');
-let store;
+let store, tron;
 let lastQueueRead = 0;
 let started = false;
 const workerReady = () => lastQueueRead > 0 && Date.now() - lastQueueRead < 60_000;
@@ -19,14 +19,17 @@ function getStore() {
   });
 }
 
-function startSwapRelayWorker() {
-  if (!enabled() || started) return;
+function getRelayTron() {
+  if (tron) return tron;
   const rpcKey = env.TRONGRID_API_KEY || env.TRONGRID_API_KEY_1 || env.TRONGRID_API_KEY_2 || env.TRONGRID_API_KEY_3;
   const http = new providers.HttpProvider(env.TRON_FULL_HOST, 3500);
-  const tron = new TronWeb({ fullNode: http, solidityNode: http, eventServer: http,
+  return tron = new TronWeb({ fullNode: http, solidityNode: http, eventServer: http,
     headers: rpcKey ? { 'TRON-PRO-API-KEY': rpcKey } : undefined });
+}
+function startSwapRelayWorker() {
+  if (!enabled() || started) return;
   const readinessBlockers = new Map();
-  const chain = makeChain(tron, {
+  const chain = makeChain(getRelayTron(), {
     readOrder: (id, ready) => rental.getEnergyOrder(id, { walletExecution: ready, timeoutMs: 3800 }),
     registerPayment: (orderId, paymentTxHash) => rental.submitEnergyOrderPayment({
       orderId, paymentTxHash, walletAdvanceRecoveryVersion: 1,
@@ -59,7 +62,7 @@ function startSwapRelayWorker() {
           const outcome = await advance(job, journal, { now: Date.now, stage: row.stage,
             receipt: (tx, proof) => chain.receipt(tx, proof, time => {
               if (tx.txID === row.swap_hash) timestamp = time;
-            }),
+            }, tx.txID === row.swap_hash ? journal.transfer : undefined),
             readiness: (stage, tx) => chain.readiness(job, stage, tx),
             claimDispatch: claim, submit: (_stage, tx) => chain.submit(tx) });
           if (outcome.state !== 'pending') {
@@ -76,4 +79,4 @@ function startSwapRelayWorker() {
   setInterval(tick, 2500).unref();
 }
 
-module.exports = { enabled, workerReady, getStore, startSwapRelayWorker };
+module.exports = { enabled, workerReady, getStore, getRelayTron, startSwapRelayWorker };
