@@ -361,7 +361,9 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
     ({ quote, order } = await createWalletRentalOrder({
       receiverAddress: wallet,
       ...quoteRequirements,
-      walletSwap: purpose === 'swap'
+      // The broker's existing restricted policy excludes TronRental in
+      // both the initial route and any replacement. Buy needs it as well.
+      walletSwap: purpose === 'swap' || purpose === 'direct_buy'
     }, {
       quote: createTronixEnergyQuote,
       createOrder: createTronixEnergyOrder,

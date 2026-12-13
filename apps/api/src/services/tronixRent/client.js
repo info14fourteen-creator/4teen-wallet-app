@@ -226,7 +226,7 @@ async function createRealtimeEnergyQuote(request) {
   const quote = await createEnergyQuote({ ...request, walletPrefunded: env.TRONIX_RENT_PREFUNDED_WALLET === 'true' },
     { timeoutMs: 7_000, retryRateLimit: false });
   if (request.walletSwap && quote?.walletSwap !== true) {
-    throw Object.assign(new Error('TronixRent did not confirm the Swap provider policy'), { status: 503 });
+    throw Object.assign(new Error('TronixRent did not confirm the required provider policy'), { status: 503 });
   }
   return quote;
 }

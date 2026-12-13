@@ -1,5 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
 const { resolveResourceRequirements } = require('./energyResale');
 
 test('TronixRent payment must go to the configured operator wallet', () => {
@@ -25,4 +27,47 @@ test('omitted fields retain defaults; explicit zero bandwidth remains zero', () 
   assert.deepEqual(resolveResourceRequirements({ requiredBandwidth: 0 },
     { requiredEnergy: 100000, requiredBandwidth: 50 }),
     { requiredEnergy: 100000, requiredBandwidth: 0 });
+});
+
+test('Direct Buy opens one order only when the broker confirms the restricted provider policy', async t => {
+  const env = require('../../config/env');
+  const { getEnergyResalePackage } = require('./energyResale');
+  const wallet = 'TL4njPqwbSisctdtjMCRwW8vz7QacKoz4m';
+  const paymentAddress = 'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT';
+  const requests = [];
+  let confirmsPolicy = false;
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const input = JSON.parse(Buffer.concat(chunks).toString());
+    requests.push({ path: req.url, input });
+    res.setHeader('Content-Type', 'application/json');
+    const quote = { ready: true, quoteId: 'quote_fixture', receiverAddress: wallet, amountSun: '4123000',
+      energyAmount: 130097, bandwidthAmount: 349, durationSeconds: 600,
+      expiresAt: new Date(Date.now() + 30_000).toISOString(),
+      ...(confirmsPolicy && { walletSwap: true }) };
+    res.end(JSON.stringify(req.url === '/v1/energy/quote' ? quote : {
+      ...quote, orderId: 'ord_fixture', paymentAddress, paymentAmountSun: '4123000',
+    }));
+  }).listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const settings = {
+    ENERGY_RENTAL_MODE: 'tronix', TRONIX_RENT_ENABLED: 'true', TRONIX_RENT_INTERNAL_TOKEN: '',
+    TRONIX_RENT_INTERNAL_BASE_URL: 'http://127.0.0.1:' + server.address().port,
+    TRONIX_RENT_PREFUNDED_WALLET: 'true', TRONIX_RENT_AUTO_ROUTE: 'true', OPERATOR_WALLET: paymentAddress,
+  };
+  const previous = Object.fromEntries(Object.keys(settings).map(key => [key, env[key]]));
+  t.after(() => Object.assign(env, previous));
+  Object.assign(env, settings);
+  const buy = () => getEnergyResalePackage('direct_buy', { wallet, requiredEnergy: 130097, requiredBandwidth: 349 });
+  await assert.rejects(buy(), { status: 503 });
+  assert.deepEqual(requests.map(x => x.path), ['/v1/energy/quote']);
+  confirmsPolicy = true;
+  const approved = await buy();
+  assert.equal(approved.orderId, 'ord_fixture');
+  assert.equal(approved.amountSun, '4123000');
+  assert.equal(requests[1].input.walletSwap, true);
+  assert.equal(requests[1].input.walletAutoRoute, true);
+  assert.deepEqual(requests.filter(x => x.path === '/v1/energy/orders').map(x => x.input), [{ quoteId: 'quote_fixture' }]);
 });
