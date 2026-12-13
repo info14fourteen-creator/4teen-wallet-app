@@ -215,7 +215,9 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
     review: () => exports.buildSwapReview(reviewed),
     execute(review) {
       return exports.executeSwap({ ...review, sourceToken: review.inputToken,
-        feeLimitSun: review.resources.swap.recommendedFeeLimitSun, swapBandwidth: review.resources.swap.estimatedBandwidth });
+        feeLimitSun: review.resources.swap.recommendedFeeLimitSun, swapBandwidth: review.resources.swap.estimatedBandwidth,
+        approvalFeeLimitSun: review.resources.approval?.recommendedFeeLimitSun,
+        approvalBandwidth: review.resources.approval?.estimatedBandwidth });
     },
     async requote(review, units) {
       state.requoteEnergy = units;
@@ -305,6 +307,25 @@ test('25 USDT to 4TEEN signs the exact measured fee for the original rental, wit
   assert.equal(job.steps.swap.raw_data.fee_limit, 498_700);
   assert.equal(job.feeBudgetSun, review.feeApproval.maxFeeSun);
   assert.equal(job.steps.approval, undefined);
+  assert.equal(h.rentals.length, 1);
+});
+
+test('a first-use swap signs enough of the same rental for the swap after Approve', async () => {
+  const h = fixture({ buyWithUsdt: true, relay: true, realBandwidth: true,
+    sponsor: { energy: 1_000_000, walletEnergy: 0, walletBandwidth: 0 } });
+  h.state.tokenAllowance = '0';
+  const review = await h.review();
+  assert.equal(review.approvalRequired, true);
+  const approvalLimit = review.resources.approval.recommendedFeeLimitSun;
+  const swapLimit = review.resources.swap.recommendedFeeLimitSun;
+  assert.ok(swapLimit >= 498_700, 'the live-equivalent route needs 4,987 caller Energy after approval');
+  assert.ok(approvalLimit + swapLimit <= 64_000 * 100, 'signed capacity must fit the same paid rental');
+  await assert.rejects(h.execute(review), receipts.ConfirmationPendingError);
+  assert.equal(h.handedOff.length, 1);
+  const [job] = h.handedOff;
+  assert.equal(job.steps.approval.raw_data.fee_limit, approvalLimit);
+  assert.equal(job.steps.swap.raw_data.fee_limit, swapLimit);
+  assert.equal(job.order.id, review.feeApproval.quote.orderId);
   assert.equal(h.rentals.length, 1);
 });
 

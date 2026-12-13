@@ -915,7 +915,17 @@ export async function buildSwapReview(input: {
     reuseRentalFromOperationId: paidRental?.approval.operationId,
     reuseApprovalFromOperationId: confirmedApproval?.approval.operationId };
   const swap = best.swap;
-  if (typeof process !== 'undefined' && usesDurableSwapRelay(approvalPlan) && !approval) {
+  if (typeof process !== 'undefined' && usesDurableSwapRelay(approvalPlan) && approval && best.provisional) {
+    // The Permit2 swap can't be measured exactly until Approve lands. Reserve
+    // Approve first, then use only capacity already covered by the current
+    // package and the reviewed ceiling; never buy extra quota for the cap.
+    const afterApproval = available.energy + (quote?.energyQuantity ?? 0) - approval.estimatedEnergy;
+    const bandwidthBytes = approval.estimatedBandwidth + swap.estimatedBandwidth + (quote ? RENTAL_PAYMENT_BYTES : 0);
+    const remainderSun = approvalPlan.maxFeeSun - Number(quote?.amountSun ?? 0)
+      - approval.recommendedFeeLimitSun - bandwidthBytes * pricing.bandwidthSun;
+    const coveredLimit = Math.min(afterApproval * pricing.energySun, sizingFeeLimit, remainderSun);
+    swap.recommendedFeeLimitSun = Math.max(swap.recommendedFeeLimitSun, coveredLimit);
+  } else if (typeof process !== 'undefined' && usesDurableSwapRelay(approvalPlan) && !approval) {
     // The signed call is measured after confirmation. Show its authorized
     // capacity now; the tighter estimated charge is not the TVM fee limit.
     const bandwidthSun = swap.estimatedBandwidth * pricing.bandwidthSun;
