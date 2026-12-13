@@ -327,7 +327,7 @@ function rentalFallbackFixture() {
     paymentTxHash: payment.txID, paymentStatus: 'confirmed', fulfillmentStatus: 'completed',
     walletExecutionReady: false, walletDeliveryVerifiedUntil: new Date(50_000).toISOString() };
   const live = { EnergyLimit: 990, NetLimit: 134, freeNetLimit: 0 };
-  const chainCalls = { fee: 0, receiptAvailable: true, balance: 10_000_000 };
+  const chainCalls = { fee: 0, receiptAvailable: true, balance: 10_000_000, now, balanceDelay: 0 };
   const connected = chain.makeChain({
     address: { fromHex: value => value },
     fullNode: { request: async () => ({ result: { result: true }, energy_used: 480, transaction: { ret: [{}] } }) },
@@ -338,9 +338,9 @@ function rentalFallbackFixture() {
       getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
       getContract: async () => ({ contract_address: 'router', origin_address: 'wallet' }),
       getAccountResources: async () => ({ ...live }),
-      getBalance: async () => chainCalls.balance,
+      getBalance: async () => { chainCalls.now += chainCalls.balanceDelay; return chainCalls.balance; },
     },
-  }, { now: () => now, readOrder: async () => ({ ...row }) });
+  }, { now: () => chainCalls.now, readOrder: async () => ({ ...row }) });
   return { job, swap, approval, connected, live, row, chainCalls };
 }
 
@@ -372,6 +372,8 @@ test('verified paid delivery with a small shortfall is allowed only by the signe
     for (const key of Object.keys(delta)) delete row[key];
     Object.assign(row, original);
   }
+  chainCalls.balanceDelay = 36_000;
+  assert.equal(await ready({}), false, 'window is checked again after network reads');
 });
 
 test('before Approve the relay budgets the swap too; after Approve it deducts the solid actual fee', async () => {

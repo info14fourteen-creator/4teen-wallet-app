@@ -376,7 +376,7 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
         }
         return true;
       }
-      let delivered = false;
+      let delivery;
       if (job.order) {
         let row;
         try {
@@ -388,8 +388,8 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
         } catch {
           return blocked('rental_status_unavailable');
         }
-        delivered = Boolean(job.rentalFallbackSun && verifiedRentalDelivery(job, row, now()));
-        if ((!delivered && !orderReady(job, row, now(), stage === 'swap' && Boolean(job.steps.approval))) ||
+        delivery = job.rentalFallbackSun && verifiedRentalDelivery(job, row, now()) ? row : null;
+        if ((!delivery && !orderReady(job, row, now(), stage === 'swap' && Boolean(job.steps.approval))) ||
             (job.rentalFallbackSun && row?.refundStatus)) return blocked('rental_not_ready');
       }
       let estimate;
@@ -423,7 +423,7 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
         stages[0].energy = Math.floor(tx.raw_data.fee_limit / energySun);
         const reason = rentedQuotaBlocker(job, available, stages, netSun, energySun);
         if (reason) {
-          if (!delivered || !['energy_shortfall', 'bandwidth_shortfall'].includes(reason)) return blocked(reason);
+          if (!delivery || !['energy_shortfall', 'bandwidth_shortfall'].includes(reason)) return blocked(reason);
           // Require settled delivery before using the small extra allowance.
           // Approve must leave enough for BOTH calls; after it, count the
           // entire actual network fee, never an estimate or an included receipt.
@@ -452,6 +452,7 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
           const balance = remainingTrx(await tron.trx.getBalance(job.wallet), siblings);
           if (!Number.isSafeInteger(balance) || BigInt(balance) < BigInt(valueOf(job)) + needed)
             return blocked('insufficient_balance');
+          if (!verifiedRentalDelivery(job, delivery, now())) return blocked('rental_not_ready');
           return true;
         }
         if (typed || siblings.length) {
