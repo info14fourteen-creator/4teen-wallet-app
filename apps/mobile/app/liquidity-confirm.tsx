@@ -100,7 +100,7 @@ export default function LiquidityConfirmScreen() {
   );
   const hasTrxForBurn = Boolean(review?.trxCoverage.canCoverBurn);
   const approvalProcessing = !passcodeOpen && (submitting || energyRenting);
-  const isApproveDisabled = submitting || !review || !hasTrxForBurn;
+  const isApproveDisabled = submitting || !review || hasResourceShortfall;
 
   useEffect(() => {
     let cancelled = false;
