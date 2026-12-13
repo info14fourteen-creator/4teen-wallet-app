@@ -1,4 +1,5 @@
 import type { EnergyResalePurpose, EnergyResaleQuote } from '../energy-resale';
+import type { ContractRelayPlan } from './contract-relay-planner';
 
 export type OperationFeeApproval = {
   operationId?: string;
@@ -13,6 +14,7 @@ export type OperationFeeApproval = {
   reuseApprovalFromOperationId?: string;
   maxExecutionBurnSun?: number;
   rentalFallbackSun?: number;
+  contractRelayPlan?: ContractRelayPlan;
 };
 
 export function rentalFallbackLimit(rentalSun: number) {
@@ -50,8 +52,11 @@ export function operationFeeRows(plan?: OperationFeeApproval | null, nativeFeeSu
   const { rentalTotalSun, burnEstimateSun } = plan ? operationFeeReview(plan) : {
     rentalTotalSun: null, burnEstimateSun: nativeFeeSun ?? null,
   };
+  const rental = plan?.quote ? money(Number(plan.quote.amountSun)) : null;
+  const rentalNetwork = rental === null || rentalTotalSun === null ? 0 : remainingOperationFee(rentalTotalSun, [rental]);
   return [
-    ...(rentalTotalSun === null ? [] : [{ title: 'Resource rental', fee: rentalTotalSun }]),
+    ...(rental === null ? [] : [{ title: 'Resource rental', fee: rental }]),
+    ...(rentalNetwork ? [{ title: 'Estimated network fee', fee: rentalNetwork }] : []),
     ...(plan?.rentalFallbackSun ? [{ title: 'Maximum extra network fee after rental', fee: plan.rentalFallbackSun }] : []),
     ...(burnEstimateSun === null ? [] : [{ title: plan?.quote ? 'Without rental' : 'Estimated network fee', fee: burnEstimateSun }]),
   ];

@@ -1002,9 +1002,13 @@ export async function buildSwapReview(input: {
           selected.approval.bandwidth > approval.estimatedBandwidth)) ||
         (rental && contractFeeLimitSun > (available.energy + rental.energyQuantity) * pricing.energySun) ||
         !Number.isSafeInteger(packageSun) || packageSun > packageBudgetSun) throw swapReviewUnavailable();
-    swap.recommendedFeeLimitSun = selected.swap.feeLimitSun;
+    // The package ceiling includes Bandwidth reserves and is not consent
+    // to burn that amount for Energy. Headroom can use existing resources.
+    const noRentalBandwidth = best.required.burnBandwidth * pricing.bandwidthSun;
+    swap.recommendedFeeLimitSun = quote || approval ? selected.swap.feeLimitSun :
+      Math.min(selected.swap.feeLimitSun, available.energy * pricing.energySun +
+        Math.max(0, best.burnSun - noRentalBandwidth));
     if (approval && selected.approval) approval.recommendedFeeLimitSun = selected.approval.feeLimitSun;
-    if (!quote && !approval) approvalPlan.maxExecutionBurnSun = Math.min(packageBudgetSun, best.rentalAlternativeSun);
   } else if (typeof process !== 'undefined' && usesDurableSwapRelay(approvalPlan) && approval && best.provisional) {
     // The Permit2 swap can't be measured exactly until Approve lands. Reserve
     // Approve first, then use only capacity already covered by the current
@@ -1214,10 +1218,23 @@ export async function executeSwap(input: {
           if (exactFee > input.feeLimitSun || !liveCostAllowed) {
             throw new SwapEnergyRequoteError(total);
           }
-          // A smaller fee_limit does not spend the unused authorization.
-          // For rented execution, the backend checks this exact capacity
-          // before the rental payment, then checks actual quota before sending.
-          executionFeeLimitSun = exactFee;
+          if (operationRelayEnabled()) {
+            // The review reserved headroom for changing execution costs.
+            // Keep it only if quota and the approved burn can still back it;
+            // the current simulation is a lower bound, not the signed cap.
+            const required = [{ estimatedEnergy: Math.ceil(input.feeLimitSun / pricing.energySun),
+              estimatedBandwidth: bandwidth }];
+            const headroom = quote ? swapRentalDeficits(required, available, RENTAL_PAYMENT_BYTES)
+              : resourceDeficits(required, available);
+            const headroomCovered = quote
+              ? headroom.energy <= quote.energyQuantity && headroom.bandwidth <= (quote.bandwidthQuantity ?? 0)
+                && headroom.paymentBurnBytes * pricing.bandwidthSun <= plan.paymentSun
+              : headroom.energy * pricing.energySun + headroom.burnBandwidth * pricing.bandwidthSun
+                <= (plan.maxExecutionBurnSun ?? 0);
+            if (!headroomCovered) throw new SwapEnergyRequoteError(total);
+          } else {
+            executionFeeLimitSun = exactFee;
+          }
         }
         let signingRevision: number | undefined = permitRevision;
         const signingGate: typeof withApprovedSigning = (action) => withApprovedSigning(revision => {

@@ -126,9 +126,12 @@ function parsePlan(value: unknown, intent: TokenSendIntent, prices: UnitPrices, 
   const rentalSun = quote ? Number(quote.amountSun) : 0;
   const maximumResourceValue = integer(energy * energyPriceSun + bandwidth * bandwidthPriceSun);
   const executionBudgetSun = feeBudgetSun - rentalSun - paymentBurnSun;
+  const mixedRental = quote && quote.energyQuantity > 0 && (quote.bandwidthQuantity ?? 0) === 0;
   if (bandwidth > MAX_RELAY_BANDWIDTH || feeLimitSun > MAX_TRANSFER_FEE_LIMIT_SUN || feeLimitSun > executionBudgetSun ||
       burnBudgetSun > executionBudgetSun || estimatedBurnSun > maximumResourceValue ||
-      (quote ? burnBudgetSun !== 0 : paymentBurnSun !== 0 || estimatedBurnSun > burnBudgetSun)) {
+      (quote ? (mixedRental ? burnBudgetSun > bandwidth * bandwidthPriceSun : burnBudgetSun !== 0) ||
+        rentalSun + paymentBurnSun + burnBudgetSun >= estimatedBurnSun
+        : paymentBurnSun !== 0 || estimatedBurnSun > burnBudgetSun)) {
     throw new Error(INVALID_PLAN);
   }
   return Object.freeze({
@@ -147,7 +150,7 @@ export async function prepareTokenSend(review: SendAssetTransferEstimate): Promi
     const response = await fetch(`${FOURTEEN_API_BASE_URL}/operation-relay/prepare`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(intent),
+      body: JSON.stringify({ ...intent, allowNetworkBandwidth: true }),
       signal: controller.signal,
     });
     if (!response.ok) throw new Error('Unable to calculate transaction fee. Please try again.');
@@ -172,7 +175,7 @@ export function assertApprovedTokenSend(review: SendAssetTransferEstimate, prepa
 export function tokenSendFeeReview(plan: TokenSendPlan): OperationFeeApproval {
   return {
     wallet: plan.wallet, purpose: plan.kind, quote: plan.quote,
-    feeSun: plan.quote ? Number(plan.quote.amountSun) + plan.paymentBurnSun : plan.estimatedBurnSun,
+    feeSun: plan.quote ? Number(plan.quote.amountSun) + plan.paymentBurnSun + plan.burnBudgetSun : plan.estimatedBurnSun,
     maxFeeSun: plan.feeBudgetSun, burnEstimateSun: plan.estimatedBurnSun, paymentSun: plan.paymentBurnSun,
   };
 }

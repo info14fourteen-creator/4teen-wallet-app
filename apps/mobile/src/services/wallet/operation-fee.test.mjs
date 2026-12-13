@@ -84,6 +84,16 @@ test('fee rows label the no-rental alternative rather than adding it to the rent
   assert.deepEqual(plain(operationFeeRows(null, 268000)), [{ title: 'Estimated network fee', fee: 268000 }]);
 });
 
+test('fee rows separate the actual rental price from the network part of a mixed quote', () => {
+  const { operationFeeRows } = load();
+  const rows = operationFeeRows({ quote: { amountSun: '4840000' }, feeSun: 5185000, burnEstimateSun: 6773500 });
+  assert.deepEqual(JSON.parse(JSON.stringify(rows)), [
+    { title: 'Resource rental', fee: 4840000 },
+    { title: 'Estimated network fee', fee: 345000 },
+    { title: 'Without rental', fee: 6773500 },
+  ]);
+});
+
 test('contract rent accounts for Bandwidth used by the rental payment', () => {
   const module = { exports: {} };
   vm.runInNewContext(ts.transpileModule(readFileSync(new URL('./transfer-fee.ts', import.meta.url), 'utf8'), {

@@ -61,7 +61,7 @@ test('one prepare request uses the exact reviewed TRC-20 intent, including a raw
   const [{ url, options }] = api.calls;
   assert.equal(url, 'https://wallet.invalid/operation-relay/prepare');
   assert.equal(options.method, 'POST');
-  assert.deepEqual(JSON.parse(options.body), { kind: 'send_transfer', wallet, token, recipient, amountRaw });
+  assert.deepEqual(JSON.parse(options.body), { kind: 'send_transfer', wallet, token, recipient, amountRaw, allowNetworkBandwidth: true });
   assert.equal(prepared.plan.feeBudgetSun, 7850000);
   assert.equal(prepared.plan.amountRaw, amountRaw);
   assert.equal(prepared.plan.quote, null);
@@ -95,6 +95,14 @@ test('a rental plan must use a relay-compatible order and cannot authorize extra
   ]) {
     await assert.rejects(load({ ...rentalPlan, ...changed }).prepareTokenSend(review), /invalid|expired/i);
   }
+});
+
+test('review shows an explicitly capped Bandwidth network fee with Energy-only rental', async () => {
+  const api = load({ ...rentalPlan, quote: { ...quote, bandwidthQuantity: 0 }, burnBudgetSun: 350_000 });
+  const { plan: prepared } = await api.prepareTokenSend(review);
+  assert.equal(api.tokenSendFeeReview(prepared).feeSun, 2_150_000);
+  await assert.rejects(load({ ...rentalPlan, quote: { ...quote, bandwidthQuantity: 0 },
+    burnBudgetSun: 350_001 }).prepareTokenSend(review), /invalid/i);
 });
 
 test('rejects an invalid reviewed intent without calling prepare', async () => {

@@ -51,6 +51,7 @@ import { getBiometricsEnabled, verifyPasscode } from '../src/security/local-auth
 import { useWalletSession } from '../src/wallet/wallet-session';
 import { getActiveWallet } from '../src/services/wallet/storage';
 import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
+import { contractOperationRelayEnabled } from '../src/services/wallet/contract-relay-selection';
 import { clearWalletRuntimeCaches, FOURTEEN_LOGO, TRX_LOGO } from '../src/services/tron/api';
 import { submitReferralAttribution } from '../src/services/referral';
 import { waitForBuyerAmbassadorBinding } from '../src/services/ambassador';
@@ -167,6 +168,7 @@ function AndroidBuyConfirmScreen() {
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
   const operationFee = useOperationFee({ wallet: review?.wallet.address, purpose: 'direct_buy',
+    contractIntent: review && review.wallet.kind !== 'watch-only' ? { callValueSun: Math.round(review.amountTrxValue * 1_000_000) } : undefined,
     burnSun: review?.resources.estimatedBurnSun, resources: review?.resources, quote: energyQuote, loading: energyQuoteLoading });
   const feeText = operationFee.plan
     ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
@@ -355,7 +357,7 @@ function AndroidBuyConfirmScreen() {
   useEffect(() => {
     let cancelled = false;
 
-    if (!review || !canRentResources || review.wallet.kind === 'watch-only') {
+    if (contractOperationRelayEnabled() || !review || !canRentResources || review.wallet.kind === 'watch-only') {
       setEnergyQuote(null);
       setEnergyQuoteLoading(false);
       return;

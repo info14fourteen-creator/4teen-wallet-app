@@ -1,5 +1,6 @@
 import { TronWeb, Trx, utils, type Types } from 'tronweb';
 import { signedTransactionBandwidth } from '../wallet/tron-fee.ts';
+import type { ContractRelayIntent, ContractRelayKind, ContractRelayOperation } from '../wallet/contract-relay-planner';
 import { SUNIO_UNIVERSAL_ROUTER_ADDRESS } from './disclosure.ts';
 import { MAX_SWAP_BANDWIDTH, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, UNIVERSAL_SWAP_SELECTOR } from './universal-route.ts';
 
@@ -29,8 +30,8 @@ export type RelayOrder = {
 };
 
 export type RelayEnvelope = {
-  kind?: 'send_transfer';
-  intent?: TokenSendIntent;
+  kind?: 'send_transfer' | ContractRelayKind;
+  intent?: TokenSendIntent | ContractRelayIntent;
   id: string;
   wallet: string;
   expiresAt: number;
@@ -86,7 +87,8 @@ const unsignedInteger = (value: unknown) => {
   return BigInt(value);
 };
 
-function checkCall(call: RelayContractCall, stage: 'approval' | 'swap', transfer?: TokenSendIntent): CheckedCall {
+function checkCall(call: RelayContractCall, stage: 'approval' | 'swap', transfer?: TokenSendIntent,
+  exactContractOperation = false): CheckedCall {
   const contract = addr(call.contractAddress);
   const maxBandwidth = call.maxBandwidth ?? MAX_SWAP_BANDWIDTH;
   if (!contract || !integer(call.feeLimitSun, 1) || !integer(call.callValue) ||
@@ -106,8 +108,8 @@ function checkCall(call: RelayContractCall, stage: 'approval' | 'swap', transfer
         addr(args[0].value) !== addr(PERMIT2_ADDRESS) || unsignedInteger(args[1].value) <= 0n) {
       throw new Error('Invalid relay token approval.');
     }
-  } else if (contract !== addr(SUNIO_UNIVERSAL_ROUTER_ADDRESS) ||
-      call.functionSelector !== UNIVERSAL_SWAP_SELECTOR || types !== 'bytes,bytes[],uint256') {
+  } else if (!exactContractOperation && (contract !== addr(SUNIO_UNIVERSAL_ROUTER_ADDRESS) ||
+      call.functionSelector !== UNIVERSAL_SWAP_SELECTOR || types !== 'bytes,bytes[],uint256')) {
     throw new Error('Invalid relay swap call.');
   }
   const parameter = utils.abi.encodeParams(args.map(p => p.type), args.map(p =>
@@ -193,8 +195,62 @@ function canonicalDraft(transaction: Types.Transaction, expiresAt: number): Type
   return draft;
 }
 
+export function normalizeContractRelayIntent(kind: ContractRelayKind, intent: unknown): ContractRelayIntent {
+  const invalid = () => new Error('Invalid contract relay intent.');
+  if (!intent || typeof intent !== 'object') throw invalid();
+  const prototype = Object.getPrototypeOf(intent);
+  if (prototype !== null && prototype !== Object.prototype) throw invalid();
+  const keys = Reflect.ownKeys(intent);
+  if (kind === 'ambassador_withdraw' || kind === 'liquidity_execute') {
+    if (keys.length === 0) return Object.freeze({});
+  } else if (kind === 'direct_buy' && keys.length === 1 && keys[0] === 'callValueSun') {
+    const callValueSun = Object.getOwnPropertyDescriptor(intent, 'callValueSun')?.value;
+    if (integer(callValueSun, 1)) return Object.freeze({ callValueSun });
+  } else if (kind === 'ambassador_registration' && keys.length === 1 && keys[0] === 'slugHash') {
+    const slugHash = Object.getOwnPropertyDescriptor(intent, 'slugHash')?.value;
+    if (typeof slugHash === 'string' && slugHash.length === 64 && /^[a-f0-9]{64}$/.test(slugHash)) return Object.freeze({ slugHash });
+  }
+  throw invalid();
+}
+
+type ContractDraftInput = Omit<PrepareRelayEnvelopeInput, 'swap' | 'approval' | 'transfer'> &
+  ContractRelayOperation & { feeLimitSun: number; maxBandwidth: number };
+type ContractTargets = Readonly<{ token: string; controller: string; liquidity: string }>;
+
+export async function prepareContractRelayEnvelope(input: ContractDraftInput, targets: ContractTargets): Promise<RelayEnvelope> {
+  const { kind, feeLimitSun, maxBandwidth } = input;
+  const intent = normalizeContractRelayIntent(kind, input.intent);
+  const limits = { feeLimitSun, maxBandwidth, callValue: 0, parameters: [] };
+  let swap: RelayContractCall;
+  switch (kind) {
+    case 'direct_buy':
+      swap = { ...limits, contractAddress: targets.token, functionSelector: 'buyTokens()',
+        callValue: (intent as { callValueSun: number }).callValueSun };
+      break;
+    case 'ambassador_registration':
+      swap = { ...limits, contractAddress: targets.controller, functionSelector: 'registerAsAmbassador(bytes32,bytes32)',
+        parameters: [
+          { type: 'bytes32', value: '0x' + (intent as { slugHash: string }).slugHash },
+          { type: 'bytes32', value: '0x' + '0'.repeat(64) },
+        ] };
+      break;
+    case 'ambassador_withdraw':
+      swap = { ...limits, contractAddress: targets.controller, functionSelector: 'withdrawRewards()' };
+      break;
+    case 'liquidity_execute':
+      swap = { ...limits, contractAddress: targets.liquidity, functionSelector: 'bootstrapAndExecute()' };
+      break;
+  }
+  return buildRelayEnvelope({ ...input, swap, approval: undefined, transfer: undefined }, { kind, intent });
+}
+
 /** Prepares one exact, owner-signed batch. Neither the drafts nor the signature are sent by this module. */
 export async function prepareRelayEnvelope(input: PrepareRelayEnvelopeInput): Promise<RelayEnvelope> {
+  return buildRelayEnvelope(input);
+}
+
+async function buildRelayEnvelope(input: PrepareRelayEnvelopeInput,
+  operation?: { kind: ContractRelayKind; intent: ContractRelayIntent }): Promise<RelayEnvelope> {
   const { tron, withApprovedSigning, sign, id, owner, feeBudgetSun, bandwidthPriceSun } = input;
   const ownerHex = addr(owner);
   const minValidity = input.minValidityMs ?? MIN_VALIDITY_MS;
@@ -220,12 +276,12 @@ export async function prepareRelayEnvelope(input: PrepareRelayEnvelopeInput): Pr
   const approval = input.approval && copyCall(input.approval);
   const transfer = input.transfer && { ...input.transfer };
   if (transfer && approval) throw new Error('Token transfer cannot contain an approval.');
-  const expectedSwap = checkCall(swap, 'swap', transfer);
+  const expectedSwap = checkCall(swap, 'swap', transfer, operation !== undefined);
   const expectedApproval = approval && checkCall(approval, 'approval');
-  const routerDeadline = transfer ? BigInt(Math.floor(input.expiresAt / 1000)) : unsignedInteger(swap.parameters[2].value);
-  const routerExpiresAt = routerDeadline * 1000n;
+  const routerDeadline = operation || transfer ? BigInt(Math.floor(input.expiresAt / 1000)) : unsignedInteger(swap.parameters[2].value);
+  const routerExpiresAt = operation ? BigInt(input.expiresAt) : routerDeadline * 1000n;
   if (routerExpiresAt <= 0n || routerExpiresAt > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Invalid relay swap expiry.');
-  const permit = transfer ? null : checkPermit(swap, ownerHex, routerDeadline);
+  const permit = operation || transfer ? null : checkPermit(swap, ownerHex, routerDeadline);
   if (approval && (!permit || addr(approval.contractAddress) !== permit.tokenHex ||
       unsignedInteger(approval.parameters[1].value) !== permit.amount)) {
     throw new Error('Relay approval does not match the exact Permit2 authorization.');
@@ -317,6 +373,6 @@ export async function prepareRelayEnvelope(input: PrepareRelayEnvelopeInput): Pr
     stillApproved(current);
     if (!steps.swap) throw new Error('Missing signed relay swap.');
     return { id, wallet: owner, expiresAt, order, feeBudgetSun, steps: { ...steps, swap: steps.swap },
-      ...(transfer && { kind: 'send_transfer' as const, intent: transfer }) };
+      ...(transfer && { kind: 'send_transfer' as const, intent: transfer }), ...operation };
   });
 }

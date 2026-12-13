@@ -315,6 +315,35 @@ test('only the exact true operation flag changes review planning', async () => {
   assert.ok(h.state.localPreviews > 0);
 });
 
+test('shared Swap signs the reviewed Energy headroom instead of one lower simulation', async () => {
+  const h = fixture({ operationRelay: 'true', buyWithUsdt: true, realBandwidth: true, permit: false,
+    sponsor: { energy: 1_000_000, walletEnergy: 70_000, walletBandwidth: 5000 },
+    swapBudget: body => swapBudgetResponse({ energy: 4_054, bandwidth: 3_000,
+      feeLimitSun: body.packageBudgetSun ? 430_000 : 405_400 }),
+  });
+  h.state.energy = 176_900;
+  const review = await h.review();
+  assert.equal(review.feeApproval.quote, null);
+  await assert.rejects(h.execute(review), receipts.ConfirmationPendingError);
+  assert.equal(h.handedOff.length, 1);
+  assert.equal(h.handedOff[0].steps.swap.raw_data.fee_limit, 430_000);
+  assert.equal(h.handedOff[0].paymentBurnSun, 0);
+  assert.deepEqual(h.rentals, []);
+});
+
+test('shared no-rental review does not convert safety headroom into unshown TRX burn', async () => {
+  const h = fixture({ operationRelay: 'true', buyWithUsdt: true, realBandwidth: true, permit: false,
+    rentalPrice: 500_000, sponsor: { energy: 1_000_000, walletEnergy: 3_000, walletBandwidth: 5000 },
+    swapBudget: body => swapBudgetResponse({ energy: 4_054, bandwidth: 3_000,
+      feeLimitSun: body.packageBudgetSun ? 430_000 : 405_400 }),
+  });
+  const review = await h.review();
+  assert.equal(review.feeApproval.quote, null);
+  assert.equal(review.feeApproval.feeSun, 105_400);
+  assert.equal(review.feeApproval.maxExecutionBurnSun, 105_400);
+  assert.equal(review.resources.swap.recommendedFeeLimitSun, 405_400);
+});
+
 test('shared budgeting leaves a previous paid rental on the legacy recovery path', async () => {
   const h = fixture({ operationRelay: 'true', relay: true, paid: true, permit: false });
   const review = await h.review();

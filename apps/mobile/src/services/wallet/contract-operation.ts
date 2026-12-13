@@ -77,6 +77,24 @@ export async function executeContractOperation(input: {
         ledger.approval.quote?.orderId !== resume.orderId || !/^[a-f0-9]{64}$/i.test(resume.paymentTxId))) {
       throw new Error('Previous rental requires reconciliation.');
     }
+    if (approval.contractRelayPlan) {
+      const plan = approval.contractRelayPlan;
+      if (plan.wallet !== input.wallet || plan.kind !== approval.purpose || plan.id !== approval.operationId ||
+          input.stage || resume || ledger || await getPendingEnergyRentalQuote(approval.purpose, input.wallet) ||
+          await getRecordedTransfer(`operation:${input.wallet}:${approval.purpose}:execute`)) {
+        throw new Error('Previous operation requires reconciliation.');
+      }
+      const exactIntent = plan.kind === 'direct_buy'
+        ? JSON.stringify(['buy', input.contractAddress, plan.intent.callValueSun])
+        : plan.kind === 'ambassador_registration'
+          ? JSON.stringify(['register', '0x' + plan.intent.slugHash])
+          : JSON.stringify([plan.kind === 'liquidity_execute' ? 'liquidity' : 'withdraw', input.contractAddress]);
+      if (input.identity !== exactIntent || (input.callValue ?? 0) !==
+          (plan.kind === 'direct_buy' ? plan.intent.callValueSun : 0)) throw new Error('Transaction changed. Review it again.');
+      const { handoffContractOperation } = await import('../swap/relay-client');
+      const accepted = await handoffContractOperation({ tron: input.tronWeb, owner: input.wallet, privateKey: input.privateKey, plan });
+      throw new ConfirmationPendingError(accepted.txId);
+    }
     if (!ledger) {
       remainingOperationFee(approval.maxFeeSun, [approval.feeSun]);
       ledger = { identity: input.identity, intentId: approval.operationId, approval, rentalReservedSun: 0, stages: {} };

@@ -3,8 +3,9 @@ import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { TronWeb, Trx, utils } from 'tronweb';
-import { prepareRelayEnvelope } from './relay-drafts.ts';
+import * as relayDrafts from './relay-drafts.ts';
 import { preparePermit, PERMIT2_TYPES } from './universal-route.ts';
+const { prepareRelayEnvelope } = relayDrafts;
 
 const router = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4';
 const permit2 = 'TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9';
@@ -75,6 +76,64 @@ function fixture() {
   };
   return { now, input, order, approval, trace, state, withPermit, key };
 }
+
+const contractTargets = {
+  token: 'TMLXiCW2ZAkvjmn79ZXa4vdHX5BE3n9x4A',
+  controller: 'TF8yhohRfMxsdVRr7fFrYLh5fxK8sAFkeZ',
+  liquidity: 'TWfUee6qFV91t7KbFdYLEfpi8nprUaJ7dc',
+};
+const selector = name => TronWeb.sha3(name).slice(2, 10);
+const contractDraftCases = [
+  ['direct_buy', { callValueSun: 500_000 }, 'token', selector('buyTokens()'), 500_000],
+  ['ambassador_registration', { slugHash: 'ab'.repeat(32) }, 'controller',
+    selector('registerAsAmbassador(bytes32,bytes32)') + 'ab'.repeat(32) + '0'.repeat(64), 0],
+  ['ambassador_withdraw', {}, 'controller', selector('withdrawRewards()'), 0],
+  ['liquidity_execute', {}, 'liquidity', selector('bootstrapAndExecute()'), 0],
+];
+
+test('contract drafts sign only the configured target, exact calldata and typed call principal', async () => {
+  assert.equal(typeof relayDrafts.prepareContractRelayEnvelope, 'function');
+  for (const [kind, intent, target, calldata, principal] of contractDraftCases) {
+    const { input, order, trace } = fixture();
+    const envelope = await relayDrafts.prepareContractRelayEnvelope({
+      ...input, kind, intent, feeLimitSun: 750_000, maxBandwidth: 600, order: principal ? order : null,
+    }, contractTargets);
+    assert.equal(envelope.kind, kind);
+    assert.deepEqual(envelope.intent, intent);
+    assert.deepEqual(Object.keys(envelope.steps), principal ? ['payment', 'swap'] : ['swap']);
+    assert.equal(value(envelope.steps.swap).data, calldata);
+    assert.equal(value(envelope.steps.swap).contract_address, hex(contractTargets[target]));
+    assert.equal(value(envelope.steps.swap).call_value ?? 0, principal);
+    assert.equal(envelope.steps.swap.raw_data.fee_limit, 750_000);
+    assert.equal(Trx.ecRecover(envelope.steps.swap), input.owner);
+    assert.deepEqual(trace, principal ? ['draft', 'draft', 'sign', 'sign'] : ['draft', 'sign']);
+  }
+});
+
+test('contract draft tampering never reaches the signer', async () => {
+  assert.equal(typeof relayDrafts.prepareContractRelayEnvelope, 'function');
+  for (const change of [
+    value => { value.contract_address = hex(router); },
+    value => { value.data = selector('withdrawRewards()'); },
+    value => { value.call_value = 500_001; },
+    value => { value.call_token_value = 1; value.token_id = 1000001; },
+    (_value, raw) => { raw.fee_limit++; },
+  ]) {
+    const { input, trace } = fixture();
+    const builder = input.tron.transactionBuilder;
+    const build = builder.triggerSmartContract.bind(builder);
+    builder.triggerSmartContract = async (...args) => {
+      const result = await build(...args);
+      change(value(result.transaction), result.transaction.raw_data);
+      recalculate(result.transaction);
+      return result;
+    };
+    await assert.rejects(relayDrafts.prepareContractRelayEnvelope({
+      ...input, kind: 'direct_buy', intent: { callValueSun: 500_000 }, feeLimitSun: 750_000, maxBandwidth: 600,
+    }, contractTargets), /draft|does not match/i);
+    assert.deepEqual(trace, ['draft']);
+  }
+});
 
 test('prepares the full signed payment, approval and swap without submitting anything', async () => {
   const { input, approval, order, trace, withPermit } = fixture();

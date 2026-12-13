@@ -34,6 +34,8 @@ import { colors, layout, radius, spacing } from '../src/theme/tokens';
 import { ui } from '../src/theme/ui';
 import { useNotice } from '../src/notice/notice-provider';
 import { operationCenter } from '../src/notice/operation-center';
+import { readContractRelayHistory, updateContractRelayHistory, type ContractRelayHistoryAction,
+  type ContractRelayHistoryItem } from '../src/notice/use-swap-relay-monitor';
 import { useWalletNotificationPanel, WalletNotificationBell, WalletNotificationPanel, WalletOperationStatus } from '../src/ui/wallet-operation-status';
 import {
   buildWalletHomeVisibleTokensStorageKey,
@@ -198,6 +200,22 @@ function PendingHistoryRow({ title, details, reference, action, onPress, cancel,
       </TouchableOpacity> : null}
     </View>
   );
+}
+
+function ContractRelayHistoryRow({ item, t, busy, onAction }: {
+  item: ContractRelayHistoryItem; t: ReturnType<typeof useI18n>['t']; busy: boolean;
+  onAction: (action: ContractRelayHistoryAction) => void;
+}) {
+  const { job, kind, paid } = item;
+  return <PendingHistoryRow title={t(operationLabels[kind])}
+    details={paid ? `${t('Transaction ID')}: ${formatShortHash(paid.paymentTxId)}` : undefined}
+    reference={job.orderId ? `${t('Resource rental')}: ${formatShortHash(job.orderId)}`
+      : `${t('Transaction ID')}: ${formatShortHash(job.txId)}`}
+    status={paid ? t('The paid rental could not be used. Check the original order.') : undefined}
+    action={t('Check status').toUpperCase()} onPress={() => onAction('check')}
+    cancel={t(paid ? 'Abandon operation' : 'Cancel operation').toUpperCase()}
+    onCancel={() => onAction(paid ? 'abandon' : 'stop')} busy={busy}
+  />;
 }
 
 function getHistoryTokenLabel(item: WalletHistoryItem) {
@@ -572,7 +590,7 @@ export default function HomeScreen() {
   const router = useRouter();
   const params = useLocalSearchParams<{ walletId?: string | string[]; walletNonce?: string | string[]; pendingBuy?: string }>();
   const notice = useNotice();
-  const { walletDataRefreshKey, walletChainRevisions, consumePendingWalletSelectionId } = useWalletSession();
+  const { walletDataRefreshKey, walletChainRevisions, consumePendingWalletSelectionId, triggerWalletDataRefresh } = useWalletSession();
   const navInsets = useNavigationInsets({ topExtra: 14 });
   const { width } = useWindowDimensions();
 
@@ -602,6 +620,7 @@ export default function HomeScreen() {
   const [activeWallet, setActiveWallet] = useState<WalletMeta | null>(null);
   const activeChainRevision = activeWallet ? walletChainRevisions[activeWallet.address] ?? 0 : 0;
   const [pendingOps, setPendingOps] = useState<{ address: string; data: Awaited<ReturnType<typeof readPendingWalletOperations>> } | null>(null);
+  const [contractRelayHistory, setContractRelayHistory] = useState<{ address: string; items: ContractRelayHistoryItem[] } | null>(null);
   const [cancelingHistory, setCancelingHistory] = useState(false);
   const cancelingHistoryRef = useRef(false);
   const pendingHistoryRevision = useRef(0);
@@ -1491,6 +1510,9 @@ export default function HomeScreen() {
         void readPendingWalletOperations(address).then(data => {
           if (alive && revision === pendingHistoryRevision.current) setPendingOps({ address, data });
         }).catch(() => {});
+        void readContractRelayHistory(address).then(items => {
+          if (alive && revision === pendingHistoryRevision.current) setContractRelayHistory({ address, items });
+        }).catch(() => {});
       };
       refresh();
       const timer = setInterval(refresh, 6000);
@@ -2109,6 +2131,59 @@ export default function HomeScreen() {
   const historyButtonLabel = contentMode === 'history' ? t('Assets') : t('History');
   const moreButtonLabel = contentMode === 'more' ? t('Assets') : t('More');
   const pending = activeWallet && pendingOps?.address === activeWallet.address ? pendingOps.data : null;
+  const pendingContractRelays = contractRelayHistory && activeWallet?.address === contractRelayHistory.address
+    ? contractRelayHistory.items : [];
+  const actOnContractRelay = (wallet: WalletMeta, item: ContractRelayHistoryItem, action: ContractRelayHistoryAction) => {
+    const { address, id } = wallet;
+    const active = () => activeWalletIdRef.current === id;
+    const pendingMessage = t('Confirmation is pending. Do not send another payment.');
+    const run = () => {
+      if (!active() || cancelingHistoryRef.current) return;
+      cancelingHistoryRef.current = true;
+      setCancelingHistory(true);
+      void (async () => {
+        if (await getActiveWalletId() !== id || !active()) return;
+        const result = await updateContractRelayHistory(address, item, action, { t, active, refresh: triggerWalletDataRefresh });
+        if (await getActiveWalletId() !== id || !active()) return;
+        if (result?.cleared || result?.paid) {
+          pendingHistoryRevision.current++;
+          setContractRelayHistory(current => current?.address === address ? {
+            address, items: current.items.flatMap(entry => {
+              if (entry.kind !== item.kind || entry.job.id !== item.job.id || entry.job.txId !== item.job.txId) return [entry];
+              return result.cleared ? [] : [{ ...entry, paid: result.paid }];
+            }),
+          } : current);
+        }
+        const paid = result?.paid ?? item.paid;
+        if (result?.abandoned) {
+          notice.showNeutralNotice(t('Operation canceled. Nothing else will be sent.'));
+        } else if (result?.state === 'confirmed' && result.message) {
+          notice.showNeutralNotice(result.message);
+        } else if (paid && action !== 'abandon') {
+          Alert.alert(t('The paid rental could not be used. Check the original order.'),
+            `${t('Resource rental')}: ${paid.orderId}\n${t('Transaction ID')}: ${paid.paymentTxId}`);
+        } else if (!result || result.pending || action === 'abandon') {
+          notice.showNeutralNotice(pendingMessage);
+        } else if (result.state === 'cancelled') {
+          notice.showNeutralNotice(t('Operation canceled. Nothing else will be sent.'));
+        } else if (result.message) {
+          notice.showNeutralNotice(result.message);
+        }
+      })().catch(() => { if (active()) notice.showNeutralNotice(pendingMessage); }).finally(() => {
+        cancelingHistoryRef.current = false;
+        setCancelingHistory(false);
+      });
+    };
+    if (action === 'check') return run();
+    const abandon = action === 'abandon';
+    const title = t(abandon ? 'Abandon operation' : 'Cancel operation');
+    Alert.alert(title, t(abandon
+      ? 'Abandon this operation? The original rental payment is not refunded. Trying again may require another payment.'
+      : 'Cancel this operation? Any confirmed token approval or rental payment will stay on the network.'), [
+      { text: t('Back'), style: 'cancel' },
+      { text: title, style: 'destructive', onPress: run },
+    ]);
+  };
   const cancelPendingHistory = (
     cancel: () => Promise<'canceled' | 'submitted' | 'pending' | 'changed'>,
     context: { purpose: EnergyResalePurpose; orderId?: string; operationId?: string; approvalTxId?: string },
@@ -2978,6 +3053,10 @@ export default function HomeScreen() {
                       }
                     }} />;
                 })() : null}
+                {activeWallet && pendingContractRelays.map(item => (
+                  <ContractRelayHistoryRow key={`relay:${item.kind}:${item.job.id}`} item={item} t={t} busy={cancelingHistory}
+                    onAction={action => actOnContractRelay(activeWallet, item, action)} />
+                ))}
                 {activeWallet && pending?.contracts.map(item => (
                   <PendingHistoryRow key={item.purpose} title={t(operationLabels[item.purpose])}
                     details={item.buyAmountSun ? `${rawToDecimalString(String(item.buyAmountSun), 6)} TRX` : undefined}

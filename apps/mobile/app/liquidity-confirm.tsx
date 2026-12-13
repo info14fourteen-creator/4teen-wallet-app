@@ -23,6 +23,7 @@ import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay'
 import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
 import { useOperationNotice } from '../src/ui/use-operation-notice';
 import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
+import { contractOperationRelayEnabled } from '../src/services/wallet/contract-relay-selection';
 import { RentalDeliveryPendingError } from '../src/services/energy-resale';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
@@ -83,6 +84,7 @@ export default function LiquidityConfirmScreen() {
   const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
   const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
   const operationFee = useOperationFee({ wallet: review?.wallet.address, purpose: 'liquidity_execute',
+    contractIntent: review && review.wallet.kind !== 'watch-only' ? {} : undefined,
     burnSun: review?.resources.estimatedBurnSun, resources: review?.resources, quote: energyQuote, loading: energyQuoteLoading });
   const feeText = operationFee.plan
     ? `${formatOperationSun(operationFee.plan.feeSun)} TRX`
@@ -115,7 +117,7 @@ export default function LiquidityConfirmScreen() {
   useEffect(() => {
     let cancelled = false;
 
-    if (!review || !canRentResources || review.wallet.kind === 'watch-only') {
+    if (contractOperationRelayEnabled() || !review || !canRentResources || review.wallet.kind === 'watch-only') {
       setEnergyQuote(null);
       setEnergyQuoteLoading(false);
       return;
