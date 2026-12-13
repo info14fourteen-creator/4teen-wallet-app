@@ -1,26 +1,26 @@
 {
-  "generatedAt": "2026-07-06T11:54:00.601Z",
+  "generatedAt": "2026-12-13T10:19:06.080Z",
   "repository": "info14fourteen-creator/4teen-wallet-app",
   "branch": "main",
   "repoName": "4teen-wallet-app",
   "lastCommit": {
-    "hash": "cb6688adbb17840ab4e0c96378f9d75b539b21a2",
-    "shortHash": "cb6688a",
-    "subject": "Restore daily blog publish config auth flow",
+    "hash": "5bd9e5146f46373c654427686e047c1e37cba5ad",
+    "shortHash": "5bd9e51",
+    "subject": "docs: track R8 optimization in Android release checklist (#8)",
     "author": "4teen Genesis",
-    "date": "2026-07-06T16:53:45+05:00"
+    "date": "2026-12-13T15:18:55+05:00"
   },
   "changedFiles": [
-    "M\tapps/api/src/services/ops/githubOidc.js"
+    "M\trelease/STORE_RELEASE_CHECKLIST.md"
   ],
   "activeFiles": [
     {
       "file": "apps/mobile/src/config/app-version.ts",
-      "count": 8
+      "count": 7
     },
     {
       "file": "apps/api/src/services/airdrop/telegramBot.js",
-      "count": 5
+      "count": 4
     },
     {
       "file": "apps/api/src/services/airdrop/telegramClaims.js",
@@ -40,6 +40,10 @@
     },
     {
       "file": "apps/api/src/routes/ops.js",
+      "count": 1
+    },
+    {
+      "file": "release/STORE_RELEASE_CHECKLIST.md",
       "count": 1
     }
   ],
