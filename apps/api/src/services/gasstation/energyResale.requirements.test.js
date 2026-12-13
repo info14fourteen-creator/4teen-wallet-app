@@ -29,9 +29,9 @@ test('omitted fields retain defaults; explicit zero bandwidth remains zero', () 
     { requiredEnergy: 100000, requiredBandwidth: 0 });
 });
 
-test('Direct Buy opens one order only when the broker confirms the restricted provider policy', async t => {
+test('wallet rentals require the restricted provider policy before any order can open', async t => {
   const env = require('../../config/env');
-  const { getEnergyResalePackage } = require('./energyResale');
+  const { getEnergyResalePackage, quoteRelaySendRental, previewWalletRental } = require('./energyResale');
   const wallet = 'TL4njPqwbSisctdtjMCRwW8vz7QacKoz4m';
   const paymentAddress = 'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT';
   const requests = [];
@@ -60,14 +60,31 @@ test('Direct Buy opens one order only when the broker confirms the restricted pr
   const previous = Object.fromEntries(Object.keys(settings).map(key => [key, env[key]]));
   t.after(() => Object.assign(env, previous));
   Object.assign(env, settings);
-  const buy = () => getEnergyResalePackage('direct_buy', { wallet, requiredEnergy: 130097, requiredBandwidth: 349 });
-  await assert.rejects(buy(), { status: 503 });
-  assert.deepEqual(requests.map(x => x.path), ['/v1/energy/quote']);
-  confirmsPolicy = true;
-  const approved = await buy();
-  assert.equal(approved.orderId, 'ord_fixture');
-  assert.equal(approved.amountSun, '4123000');
-  assert.equal(requests[1].input.walletSwap, true);
-  assert.equal(requests[1].input.walletAutoRoute, true);
-  assert.deepEqual(requests.filter(x => x.path === '/v1/energy/orders').map(x => x.input), [{ quoteId: 'quote_fixture' }]);
+  const resources = { wallet, requiredEnergy: 130097, requiredBandwidth: 349 };
+  const contractOperations = ['direct_buy', 'liquidity_execute', 'ambassador_registration', 'ambassador_withdraw'];
+  const operations = [
+    ['Swap preview', () => previewWalletRental(resources), false],
+    ...['send_transfer', ...contractOperations].map(purpose =>
+      [`Relay ${purpose}`, () => quoteRelaySendRental({ ...resources, purpose }), false]),
+    ...['swap', 'send_transfer', ...contractOperations].map(purpose =>
+      [`Compatibility ${purpose}`, () => getEnergyResalePackage(purpose, resources), true]),
+  ];
+  for (const [name, request, opensOrder] of operations) {
+    await t.test(name, async () => {
+      confirmsPolicy = false;
+      requests.length = 0;
+      await assert.rejects(request(), { status: 503 });
+      assert.ok(requests.length > 0);
+      assert.ok(requests.every(x => x.path === '/v1/energy/quote' && x.input.walletSwap === true));
+
+      confirmsPolicy = true;
+      requests.length = 0;
+      const result = await request();
+      assert.equal(result.amountSun, '4123000');
+      assert.ok(requests.filter(x => x.path === '/v1/energy/quote')
+        .every(x => x.input.walletSwap === true));
+      assert.deepEqual(requests.filter(x => x.path === '/v1/energy/orders').map(x => x.input),
+        opensOrder ? [{ quoteId: 'quote_fixture' }] : []);
+    });
+  }
 });

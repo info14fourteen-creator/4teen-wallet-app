@@ -223,9 +223,11 @@ async function createEnergyQuote({
 }
 
 async function createRealtimeEnergyQuote(request) {
-  const quote = await createEnergyQuote({ ...request, walletPrefunded: env.TRONIX_RENT_PREFUNDED_WALLET === 'true' },
+  // Despite its legacy name, walletSwap is the broker policy for every
+  // 4TEEN checkout. The broker carries it into provider replacements.
+  const quote = await createEnergyQuote({ ...request, walletPrefunded: true, walletSwap: true },
     { timeoutMs: 7_000, retryRateLimit: false });
-  if (request.walletSwap && quote?.walletSwap !== true) {
+  if (quote?.walletSwap !== true) {
     throw Object.assign(new Error('TronixRent did not confirm the required provider policy'), { status: 503 });
   }
   return quote;

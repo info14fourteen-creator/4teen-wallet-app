@@ -329,7 +329,7 @@ async function previewWalletRental({ wallet, requiredEnergy, requiredBandwidth }
     throw Object.assign(new Error('Valid wallet and resource requirements are required'), { status: 400 });
   }
   const quote = await selectWalletRentalQuote({
-    receiverAddress: wallet, walletSwap: true, ...normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth)
+    receiverAddress: wallet, ...normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth)
   }, { quote: createTronixEnergyQuote, autoRoute: true });
   const now = Date.now();
   for (const [id, preview] of managedSwapPreviews) if (Date.parse(preview.expiresAt) <= now) managedSwapPreviews.delete(id);
@@ -339,14 +339,13 @@ async function previewWalletRental({ wallet, requiredEnergy, requiredBandwidth }
     bandwidthAmount: quote.bandwidthAmount, amountSun: quote.amountSun, expiresAt: quote.expiresAt };
 }
 
-async function quoteRelaySendRental({ wallet, purpose, requiredEnergy, requiredBandwidth }) {
+async function quoteRelaySendRental({ wallet, requiredEnergy, requiredBandwidth }) {
   if (getEnergyRentalMode() !== 'tronix' || !isTronixRentEnabled() ||
       env.TRONIX_RENT_PREFUNDED_WALLET !== 'true') {
     throw Object.assign(new Error('Managed wallet rental unavailable'), { status: 503 });
   }
   return selectWalletRentalQuote({
     receiverAddress: wallet, ...normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth),
-    ...(purpose === 'direct_buy' && { walletSwap: true }),
   }, { quote: createTronixEnergyQuote, autoRoute: env.TRONIX_RENT_AUTO_ROUTE === 'true', fallbackOnPoolUnavailable: true });
 }
 
@@ -389,9 +388,6 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
     ({ quote, order } = await createWalletRentalOrder({
       receiverAddress: wallet,
       ...quoteRequirements,
-      // The broker's existing restricted policy excludes TronRental in
-      // both the initial route and any replacement. Buy needs it as well.
-      walletSwap: purpose === 'swap' || purpose === 'direct_buy'
     }, {
       quote: createTronixEnergyQuote,
       createOrder: createTronixEnergyOrder,
