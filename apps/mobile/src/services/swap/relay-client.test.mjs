@@ -95,3 +95,30 @@ test('ambiguous handoff leaves the exact intent reserved without persisting sign
   assert.equal(archived.txId, txID);
   assert.equal(archived.recovery, undefined, 'an accounting receipt cannot revive the cancelled swap');
 });
+
+test('an ambiguous token Send uses a separate typed relay and cannot send a second payment', async () => {
+  const source = readFileSync(new URL('./relay-client.ts', import.meta.url), 'utf8');
+  const exports = {}, metadata = new Map(), secrets = new Map(), posts = [];
+  vm.runInNewContext(ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
+  } }).outputText, {
+    exports, require: key => ({
+      '../../config/tron': { FOURTEEN_API_BASE_URL: 'https://relay.invalid' },
+      '../../privacy/async-storage': { getItem: async k => metadata.get(k), setItem: async (k, v) => metadata.set(k, v) },
+      '../../privacy/secure-store': { setItemAsync: async (k, v) => secrets.set(k, v) },
+    })[key],
+    fetch: async (url, request) => { posts.push(url); assert.equal(request.method, 'POST'); throw Error('lost response'); },
+    AbortController, Date, setTimeout, clearTimeout,
+  });
+  const wallet = 'fixtureWallet', txID = 'a'.repeat(64);
+  const envelope = { id: 'b'.repeat(36), wallet, kind: 'send_transfer', expiresAt: Date.now() + 5000,
+    order: { id: 'ord_fixture' }, steps: { swap: { txID, signature: ['spendable'] }, payment: { txID: 'd'.repeat(64) } } };
+  const secret = 'c'.repeat(64);
+  const first = await exports.submitTokenSend(envelope, secret, 'fixture-proof');
+  assert.equal(first.state, 'pending');
+  assert.equal((await exports.getActiveTokenSend(wallet)).txId, txID);
+  assert.equal(await exports.getActiveRelaySwap(wallet), null);
+  assert.equal([...metadata.values()].some(value => value.includes('spendable') || value.includes(secret)), false);
+  await assert.rejects(exports.submitTokenSend({ ...envelope, id: 'e'.repeat(36) }, secret, 'fixture-proof'), /progress/i);
+  assert.deepEqual(posts, ['https://relay.invalid/operation-relay/jobs']);
+});

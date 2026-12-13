@@ -1,8 +1,9 @@
-import { TronWeb } from 'tronweb';
+import { TronWeb, utils } from 'tronweb';
 import { randomUUID } from 'expo-crypto';
 
 import {
   buildTrongridHeaders,
+  FOURTEEN_API_BASE_URL,
   TRONGRID_BASE_URL,
 } from '../../config/tron';
 import {
@@ -670,6 +671,59 @@ function estimateStage(estimatedEnergy: number, estimatedBandwidth: number, opti
   };
 }
 
+type SwapBudgetRequest = {
+  wallet: string;
+  calldata: string;
+  sizedCalldata: string;
+  callValue: number;
+  usesPermit: boolean;
+  approval: { token: string; amountRaw: string } | null;
+  route: { hops: number; includesV4: boolean };
+  rental: { energyQuantity: number; amountSun: number } | null;
+  packageBudgetSun?: number;
+};
+
+const swapReviewUnavailable = () => new Error(translateNow('Unable to build swap review.'));
+const operationRelayEnabled = () => typeof process !== 'undefined' &&
+  process.env.EXPO_PUBLIC_WALLET_OPERATION_RELAY === 'true';
+
+function swapCalldata(call: ReturnType<typeof buildUniversalCall>) {
+  const selector = TronWeb.sha3(call.functionSelector).slice(2, 10);
+  const parameters = utils.abi.encodeParams(call.parameters.map(p => p.type), call.parameters.map(p => p.value));
+  return (selector + parameters.slice(2)).toLowerCase();
+}
+
+async function requestSwapBudget(request: SwapBudgetRequest, maxFeeLimitSun: number) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 15_000);
+  try {
+    const response = await fetch(`${FOURTEEN_API_BASE_URL}/operation-relay/swap-budget`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(request), signal: controller.signal,
+    });
+    if (!response.ok) throw swapReviewUnavailable();
+    const body: unknown = await response.json();
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) throw swapReviewUnavailable();
+    const data = body as Record<string, unknown>;
+    const positive = (value: unknown, upperBound: number): value is number =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= upperBound;
+    const readStage = (energy: unknown, bandwidth: unknown, feeLimitSun: unknown) => {
+      if (!positive(energy, Number.MAX_SAFE_INTEGER) || !positive(bandwidth, MAX_SWAP_BANDWIDTH) ||
+          !positive(feeLimitSun, maxFeeLimitSun)) throw swapReviewUnavailable();
+      return { energy, bandwidth, feeLimitSun };
+    };
+    const swap = readStage(data.energy, data.bandwidth, data.feeLimitSun);
+    const approval = request.approval ? readStage(data.approvalEnergy, data.approvalBandwidth, data.approvalFeeLimitSun) : null;
+    if (!approval && (data.approvalEnergy !== null || data.approvalBandwidth !== null || data.approvalFeeLimitSun !== null))
+      throw swapReviewUnavailable();
+    return { swap, approval };
+  } catch {
+    throw swapReviewUnavailable();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export class SavedSwapRentalError extends Error {
   constructor(readonly walletId: string, readonly orderId: string, readonly operationId: string,
       readonly canResume: boolean, readonly rentalExpired = false, readonly signed = false) {
@@ -684,7 +738,7 @@ export class SwapFundingError extends Error {
 }
 
 export function usesDurableSwapRelay(plan: OperationFeeApproval) {
-  return process.env.EXPO_PUBLIC_WALLET_SWAP_RELAY === 'true' &&
+  return (operationRelayEnabled() || process.env.EXPO_PUBLIC_WALLET_SWAP_RELAY === 'true') &&
     !plan.reuseRentalFromOperationId && !plan.reuseApprovalFromOperationId;
 }
 
@@ -769,13 +823,14 @@ export async function buildSwapReview(input: {
     paidRental = await readRenewablePaidSwap(owner);
     if (!paidRental) throw new Error(translateNow('Previous operation requires reconciliation.'));
   }
+  const planOnServer = operationRelayEnabled() && !paidRental && !confirmedApproval;
   const tron = createReadOnlyTronWeb();
   const deadline = Math.floor(Date.now() / 1000) + DEFAULT_DEADLINE_SECONDS;
   const [routes, balances, pricing, allowance, trxUsd, trxBalance, sponsor] = await Promise.all([
     getSwapQuotes({ amountIn, sourceToken: source, targetToken: target }),
     tron.trx.getAccountResources(owner), getResourceUnitPricing(tron),
     checkAllowance(createReadOnlyTronWeb(), owner, source, amountIn),
-    getTrxUsdPrice(), tron.trx.getBalance(owner), readContractEnergySponsor(tron, owner, ROUTER),
+    getTrxUsdPrice(), tron.trx.getBalance(owner), planOnServer ? null : readContractEnergySponsor(tron, owner, ROUTER),
   ]);
   const guardedPair = isFourteenTrxPair(source.address, target.address);
   const eligibleRoutes = guardedPair ? await verifyFourteenTrxRoutes(routes, tron, owner, slippage) : routes;
@@ -792,19 +847,21 @@ export async function buildSwapReview(input: {
   const stageOptions = { ...available, bandwidth: available.free + available.staked, owner, pricing };
   // No signing at review time. For token-in trades, use an existing Permit2
   // allowance for simulation when possible; a fresh permit is signed only after user approval.
-  const approval = allowance.hasEnoughAllowance ? null : await (async () => {
+  const needsApproval = !allowance.hasEnoughAllowance;
+  const legacyApproval = planOnServer || !needsApproval ? null : await (async () => {
     const call = approvalCall(source, amountRaw);
     const [simulated, bandwidth] = await Promise.all([
       simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, call, sizingFeeLimit),
     ]);
     return estimateStage(readSimulatedEnergy(simulated), bandwidth, stageOptions);
   })();
-  if ((paidRental?.stages.approval || confirmedApproval) && approval) {
+  if ((paidRental?.stages.approval || confirmedApproval) && needsApproval) {
     throw new Error(translateNow('Previous operation requires reconciliation.'));
   }
   const tokenIn = !isNativeSwapToken(source);
+  // Relay confirmation uses a fresh permit for first-use approval; size that same shape in review.
   const permit = tokenIn ? await permitMessage(tron, owner, source.address, amountRaw,
-    deadline + Math.ceil(REVIEW_TTL_MS / 1000), true) : null;
+    deadline + Math.ceil(REVIEW_TTL_MS / 1000), !(planOnServer && needsApproval)) : null;
   const previewPermit = permit ? { ...permit.message, signature: ('0x' + '11'.repeat(64) + '1b') as `0x${string}` } : undefined;
   const rentalPrices = new Map<string, ReturnType<typeof priceSwapRental>>();
   const priced = [];
@@ -814,7 +871,7 @@ export async function buildSwapReview(input: {
   const getPermitEnergy = (route: SunioRoute) => {
     // A fresh token approval changes what must execute before the swap can
     // be simulated again. Don't size an upfront rental from the old sample.
-    if (!previewPermit || approval) return undefined;
+    if (planOnServer || !previewPermit || legacyApproval) return undefined;
     const measured = permitEnergyMeasurements.get(swapMeasureKey(owner, amountRaw, slippage, route));
     return measured && measured.expiresAt > Date.now() ? measured.units : undefined;
   };
@@ -832,22 +889,37 @@ export async function buildSwapReview(input: {
       // the unsigned transaction. Never simulate or sign that placeholder.
       const sizedCall = previewPermit ? { ...buildUniversalCall(route.apiRoute, slippage, deadline, previewPermit),
         contractAddress: ROUTER } : call;
-      const [simulated, bandwidth] = await Promise.all([
-        simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, sizedCall, sizingFeeLimit),
-      ]);
-      const failed = !simulationSucceeded(simulated);
-      if (failed && (!permit || !missingPermitAllowance(simulated))) throw new Error('Unable to simulate swap.');
-      const energyWithoutPermit = failed ? Math.max(Number(simulated.energy_used ?? 0),
-        (route.poolVersion.includes('v4') ? 270_000 : 115_000) + 45_000 * (route.path.length - 2))
-        : readSimulatedEnergy(simulated);
-      const measured = getPermitEnergy(route);
-      const provisional = Boolean(previewPermit) && measured === undefined;
-      // The full authorized measurement already includes Permit2. Without one
-      // a permit-bearing preview is still provisional; derive every fee from
-      // the same estimate used to size the rental.
-      const totalEnergy = measured ?? (energyWithoutPermit + (previewPermit ? 32_000 : 0));
-      const estimatedEnergy = callerEnergyForContract(totalEnergy, sponsor);
-      const swap = estimateStage(estimatedEnergy, bandwidth, stageOptions);
+      let budgetRequest: SwapBudgetRequest | null = null;
+      let approval = legacyApproval;
+      let swap: ContractCallResourceEstimate;
+      let provisional: boolean;
+      if (planOnServer) {
+        const calldata = swapCalldata(call);
+        budgetRequest = { wallet: owner, calldata, sizedCalldata: previewPermit ? swapCalldata(sizedCall) : calldata,
+          callValue: call.callValue, usesPermit: Boolean(previewPermit),
+          approval: needsApproval ? { token: source.address, amountRaw } : null,
+          route: { hops: route.path.length - 1, includesV4: route.poolVersion.includes('v4') }, rental: null };
+        const plan = await requestSwapBudget(budgetRequest, sizingFeeLimit);
+        const stage = (budget: typeof plan.swap) => ({ ...estimateStage(budget.energy, budget.bandwidth, stageOptions),
+          recommendedFeeLimitSun: budget.feeLimitSun });
+        swap = stage(plan.swap);
+        approval = plan.approval ? stage(plan.approval) : null;
+        provisional = Boolean(previewPermit);
+      } else {
+        const [simulated, bandwidth] = await Promise.all([
+          simulateSwapCall(tron, owner, call), measureSwapBandwidth(tron, owner, sizedCall, sizingFeeLimit),
+        ]);
+        const failed = !simulationSucceeded(simulated);
+        if (failed && (!permit || !missingPermitAllowance(simulated))) throw new Error('Unable to simulate swap.');
+        const energyWithoutPermit = failed ? Math.max(Number(simulated.energy_used ?? 0),
+          (route.poolVersion.includes('v4') ? 270_000 : 115_000) + 45_000 * (route.path.length - 2))
+          : readSimulatedEnergy(simulated);
+        const measured = getPermitEnergy(route);
+        provisional = Boolean(previewPermit) && measured === undefined;
+        // An authorized measurement includes Permit2; the preview does not.
+        const totalEnergy = measured ?? (energyWithoutPermit + (previewPermit ? 32_000 : 0));
+        swap = estimateStage(callerEnergyForContract(totalEnergy, sponsor), bandwidth, stageOptions);
+      }
       const stages = approval ? [approval, swap] : [swap];
       const bare = resourceDeficits(stages, available);
       const burnSun = bare.energy * pricing.energySun + bare.burnBandwidth * pricing.bandwidthSun;
@@ -877,7 +949,7 @@ export async function buildSwapReview(input: {
       const maxFeeSun = (rentalPrice?.amountSun ?? 0) + paymentSun + stages.reduce((sum, stage) =>
         sum + Math.ceil(stage.estimatedEnergy * pricing.energySun * 1.15) + MAX_SWAP_BANDWIDTH * pricing.bandwidthSun, 0);
       const minOutRaw = BigInt(route.expectedOutRaw) * (10000n - slippage) / 10000n;
-      return { route, swap, provisional, required, burnSun, rentalPrice, rentalAlternativeSun, paymentSun, feeSun, maxFeeSun, minOutRaw,
+      return { route, swap, approval, budgetRequest, provisional, required, burnSun, rentalPrice, rentalAlternativeSun, paymentSun, feeSun, maxFeeSun, minOutRaw,
         minOutUsd: route.outUsd * Number(10000n - slippage) / 10000 };
     }));
     for (const result of batch) if (result.status === 'fulfilled') priced.push(result.value);
@@ -895,9 +967,10 @@ export async function buildSwapReview(input: {
     }
     if (requiredSun !== null && requiredSun > trxBalance) throw new SwapFundingError(requiredSun, trxBalance);
     if (missingFirstUseRental) throw new Error(translateNow('Resources do not cover both swap steps. Approval was not sent.'));
-    throw new Error(translateNow('Unable to build swap review.'));
+    throw swapReviewUnavailable();
   }
   const now = Date.now();
+  const { approval, swap } = best;
   const offer = best.rentalPrice ? await lockSwapRental(owner, best.required.energy, best.required.bandwidth, best.rentalPrice) : null;
   const quote = paidRental?.approval.quote ?? (offer && (approval || Number(offer.amountSun) + best.paymentSun < best.burnSun) ? offer : null);
   const selectedFee = quote && !paidRental ? Number(quote.amountSun) + best.paymentSun : best.burnSun;
@@ -914,8 +987,25 @@ export async function buildSwapReview(input: {
     paymentSun: paidRental?.approval.paymentSun ?? (quote ? best.paymentSun : 0), quote,
     reuseRentalFromOperationId: paidRental?.approval.operationId,
     reuseApprovalFromOperationId: confirmedApproval?.approval.operationId };
-  const swap = best.swap;
-  if (typeof process !== 'undefined' && usesDurableSwapRelay(approvalPlan) && approval && best.provisional) {
+  if (best.budgetRequest) {
+    const packageBudgetSun = approvalPlan.maxFeeSun;
+    const rental = quote ? { energyQuantity: quote.energyQuantity, amountSun: Number(quote.amountSun) } : null;
+    if (!Number.isSafeInteger(packageBudgetSun) || packageBudgetSun <= 0) throw swapReviewUnavailable();
+    // Reuse the original stage sizes and lock; the second call only sets signed fee limits.
+    const selected = await requestSwapBudget({ ...best.budgetRequest, rental, packageBudgetSun }, sizingFeeLimit);
+    const bandwidth = selected.swap.bandwidth + (selected.approval?.bandwidth ?? 0) + (quote ? RENTAL_PAYMENT_BYTES : 0);
+    const contractFeeLimitSun = selected.swap.feeLimitSun + (selected.approval?.feeLimitSun ?? 0);
+    const packageSun = (rental?.amountSun ?? 0) + contractFeeLimitSun + bandwidth * pricing.bandwidthSun;
+    // A changed preview must not silently increase the requirements of the locked rental.
+    if (selected.swap.energy > swap.estimatedEnergy || selected.swap.bandwidth > swap.estimatedBandwidth ||
+        (approval && selected.approval && (selected.approval.energy > approval.estimatedEnergy ||
+          selected.approval.bandwidth > approval.estimatedBandwidth)) ||
+        (rental && contractFeeLimitSun > (available.energy + rental.energyQuantity) * pricing.energySun) ||
+        !Number.isSafeInteger(packageSun) || packageSun > packageBudgetSun) throw swapReviewUnavailable();
+    swap.recommendedFeeLimitSun = selected.swap.feeLimitSun;
+    if (approval && selected.approval) approval.recommendedFeeLimitSun = selected.approval.feeLimitSun;
+    if (!quote && !approval) approvalPlan.maxExecutionBurnSun = Math.min(packageBudgetSun, best.rentalAlternativeSun);
+  } else if (typeof process !== 'undefined' && usesDurableSwapRelay(approvalPlan) && approval && best.provisional) {
     // The Permit2 swap can't be measured exactly until Approve lands. Reserve
     // Approve first, then use only capacity already covered by the current
     // package and the reviewed ceiling; never buy extra quota for the cap.
@@ -1073,7 +1163,8 @@ export async function executeSwap(input: {
         const { digestStringAsync, CryptoDigestAlgorithm, getRandomBytes } = await import('expo-crypto');
         const pricing = await getResourceUnitPricing(tronWeb);
         const needed = !isNativeSwapToken(sourceToken) && !(await checkAllowance(tronWeb, owner, sourceToken, input.amountIn)).hasEnoughAllowance;
-        if (needed && !input.approvalFeeLimitSun || !input.feeLimitSun || !plan.operationId)
+        if (needed && !input.approvalFeeLimitSun || !input.feeLimitSun || !plan.operationId ||
+            (operationRelayEnabled() && needed !== Boolean(input.approvalFeeLimitSun)))
           throw new Error(translateNow('Transaction fee expired. Refresh before approval.'));
         beforeRentalPayment();
         const deadlineSeconds = Math.min(Math.floor(Date.now() / 1000) + DEFAULT_DEADLINE_SECONDS, acceptedUntil);

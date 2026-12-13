@@ -3,9 +3,13 @@ import storage from '../../privacy/async-storage';
 import * as secure from '../../privacy/secure-store';
 import type { RelayEnvelope } from './relay-drafts';
 import type { OperationFeeApproval } from '../wallet/operation-fee';
+import type { TronWeb } from 'tronweb';
+import type { TokenSendPlan } from '../wallet/send-planner';
 
-const origin = `${FOURTEEN_API_BASE_URL}/swap-relay`;
-const key = (wallet: string) => `swap-relay:v1:${wallet}`;
+type RelayKind = 'swap' | 'send_transfer';
+const origin = (kind: RelayKind) => `${FOURTEEN_API_BASE_URL}/${kind === 'swap' ? 'swap-relay' : 'operation-relay'}`;
+const key = (wallet: string, kind: RelayKind) =>
+  `${kind === 'swap' ? 'swap-relay:v1' : 'operation-relay:send:v2'}:${wallet}`;
 const secretKey = (id: string) => `swap-relay.access.${id}`;
 // Wallet deletion matches colon-delimited address segments in AsyncStorage.
 const cancelledReceiptKey = (wallet: string, id: string) => `swap-relay:cancelled-receipt:v1:${wallet}:${id}`;
@@ -24,10 +28,10 @@ export type RelayStatus = { state: RelayState; stage?: string; included?: true; 
 const locks = new Set<string>();
 const clearLocks = new Map<string, Promise<void>>();
 
-async function relayFetch(path: string, options: RequestInit = {}, timeoutMs = 3500) {
+async function relayFetch(path: string, options: RequestInit = {}, timeoutMs = 3500, kind: RelayKind = 'swap') {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try { return await fetch(`${origin}${path}`, { ...options, signal: controller.signal }); }
+  try { return await fetch(`${origin(kind)}${path}`, { ...options, signal: controller.signal }); }
   finally { clearTimeout(timer); }
 }
 
@@ -37,7 +41,13 @@ export async function relayAvailable() {
   return response?.ok === true && (await response.json().catch(() => null))?.version === 1;
 }
 export async function getActiveRelaySwap(wallet: string): Promise<LocalRelay | null> {
-  const raw = await storage.getItem(key(wallet));
+  return getActive(wallet, 'swap');
+}
+export async function getActiveTokenSend(wallet: string): Promise<LocalRelay | null> {
+  return getActive(wallet, 'send_transfer');
+}
+async function getActive(wallet: string, kind: RelayKind): Promise<LocalRelay | null> {
+  const raw = await storage.getItem(key(wallet, kind));
   if (!raw) return null;
   const job = JSON.parse(raw) as LocalRelay;
   if (!/^[a-f0-9-]{36}$/.test(job.id) || !hash.test(job.txId) || !Number.isSafeInteger(job.expiresAt) ||
@@ -49,11 +59,13 @@ export async function getRelaySwapForHistory(wallet: string, id: string): Promis
   const job = await getActiveRelaySwap(wallet);
   return job?.id === id ? job : null;
 }
-function parseResponse(value: unknown, job: LocalRelay): RelayStatus | null {
+function parseResponse(value: unknown, job: LocalRelay, kind: RelayKind): RelayStatus | null {
   const data = value as { id?: unknown; txId?: unknown; state?: unknown; stage?: unknown; paymentAttempted?: unknown;
+    kind?: unknown;
     paymentTxId?: unknown; orderId?: unknown; included?: unknown; stopRequested?: unknown;
     paymentOutcome?: RelayStatus['paymentOutcome']; approvalOutcome?: RelayStatus['approvalOutcome'] } | null;
-  return data?.id === job.id && data.txId === job.txId && states.includes(data.state as RelayState)
+  return data?.id === job.id && data.txId === job.txId && (kind === 'swap' || data.kind === kind) &&
+    states.includes(data.state as RelayState)
     ? { state: data.state as RelayState, paymentAttempted: data.paymentAttempted === true,
       ...(data.stopRequested === true ? { stopRequested: true as const } : {}),
       ...(data.paymentOutcome && paymentOutcomes.includes(data.paymentOutcome) ? { paymentOutcome: data.paymentOutcome } : {}),
@@ -66,15 +78,79 @@ function parseResponse(value: unknown, job: LocalRelay): RelayStatus | null {
 }
 export async function handoffSwap(envelope: RelayEnvelope, secret: string, proof: string,
   recovery?: LocalRelay['recovery']): Promise<LocalRelay & RelayStatus> {
+  return submit('swap', envelope, secret, proof, recovery);
+}
+export async function submitTokenSend(envelope: RelayEnvelope, secret: string, proof: string): Promise<LocalRelay & RelayStatus> {
+  if (envelope.kind !== 'send_transfer') throw new Error('Invalid token transfer.');
+  return submit('send_transfer', envelope, secret, proof);
+}
+export async function handoffTokenSend(input: {
+  tron: TronWeb; owner: string; privateKey: string; plan: TokenSendPlan; token: string; recipient: string; amountRaw: string;
+}) {
+  const { tron, owner, privateKey, token, recipient, amountRaw } = input;
+  const plan = structuredClonePlan(input.plan);
+  if (plan.kind !== 'send_transfer' || plan.wallet !== owner || plan.token !== token || plan.recipient !== recipient ||
+      plan.amountRaw !== amountRaw || !/^[a-f0-9-]{36}$/.test(plan.id) ||
+      ![plan.bandwidthPriceSun, plan.feeLimitSun, plan.bandwidth, plan.feeBudgetSun].every(n => Number.isSafeInteger(n) && n > 0) ||
+      ![plan.burnBudgetSun, plan.paymentBurnSun].every(n => Number.isSafeInteger(n) && n >= 0 && n <= plan.feeBudgetSun))
+    throw new Error('Unable to verify the transfer.');
+  if (await getActiveTokenSend(owner)) throw new Error('Another operation is in progress.');
+  const { prepareRelayEnvelope } = await import('./relay-drafts');
+  const { withApprovedSigning } = await import('../wallet/approved-operation');
+  const { digestStringAsync, CryptoDigestAlgorithm, getRandomBytes } = await import('expo-crypto');
+  const quote = plan.quote;
+  if (quote && (quote.wallet !== owner || quote.purpose !== 'send_transfer' || quote.mode !== 'tronix' ||
+      !quote.orderId || !/^ord_[a-f0-9-]{36}$/i.test(quote.orderId) ||
+      !/^[1-9]\d{0,15}$/.test(quote.amountSun) || plan.burnBudgetSun !== 0))
+    throw new Error('Unable to verify the transfer.');
+  let revision: number | undefined;
+  const signingGate: typeof withApprovedSigning = action => withApprovedSigning(current => {
+    revision ??= current;
+    if (revision !== current) throw new Error('Transaction fee expired. Refresh before approval.');
+    return action(current);
+  });
+  const envelope = await prepareRelayEnvelope({
+    id: plan.id, owner, tron, expiresAt: plan.expiresAt, extendExecutionExpiry: true,
+    order: quote ? { id: quote.orderId!, paymentAddress: quote.paymentAddress, amountSun: Number(quote.amountSun),
+      expiresAt: Date.parse(quote.expiresAt ?? ''), energy: quote.energyQuantity, bandwidth: quote.bandwidthQuantity ?? 0 } : null,
+    feeBudgetSun: plan.feeBudgetSun, bandwidthPriceSun: plan.bandwidthPriceSun,
+    transfer: { token, recipient, amountRaw },
+    swap: { contractAddress: token, functionSelector: 'transfer(address,uint256)',
+      parameters: [{ type: 'address', value: recipient }, { type: 'uint256', value: amountRaw }],
+      callValue: 0, feeLimitSun: plan.feeLimitSun, maxBandwidth: plan.bandwidth },
+    verifyFunding: async maximum => {
+      if (await tron.trx.getBalance(owner) < maximum) throw new Error('Insufficient TRX balance.');
+    },
+    withApprovedSigning: signingGate, sign: tx => tron.trx.sign(tx, privateKey),
+  });
+  envelope.burnBudgetSun = plan.burnBudgetSun;
+  envelope.paymentBurnSun = plan.paymentBurnSun;
+  const secret = Array.from(getRandomBytes(32), byte => byte.toString(16).padStart(2, '0')).join('');
+  const digest = await digestStringAsync(CryptoDigestAlgorithm.SHA256, secret);
+  const order = envelope.order;
+  const message = ['4TEEN Operation Relay v2', 'send_transfer', token, recipient, amountRaw,
+    envelope.id, digest, String(envelope.expiresAt), String(envelope.feeBudgetSun),
+    String(envelope.burnBudgetSun), String(envelope.paymentBurnSun),
+    ...(order ? [order.id, order.paymentAddress, order.amountSun, order.expiresAt, order.energy, order.bandwidth] : ['-']),
+    envelope.steps.payment?.txID ?? '-', '-', envelope.steps.swap.txID].join('\n');
+  const proof = await signingGate(() => tron.trx.signMessageV2(message, privateKey));
+  return submitTokenSend(envelope, secret, proof);
+}
+function structuredClonePlan(plan: TokenSendPlan): TokenSendPlan {
+  return { ...plan, quote: plan.quote ? { ...plan.quote } : null };
+}
+async function submit(kind: RelayKind, envelope: RelayEnvelope, secret: string, proof: string,
+  recovery?: LocalRelay['recovery']): Promise<LocalRelay & RelayStatus> {
   const { wallet, id, expiresAt, order } = envelope;
-  if (locks.has(wallet) || clearLocks.has(wallet)) throw new Error('Another operation is still processing.');
-  locks.add(wallet);
+  const operationKey = key(wallet, kind);
+  if (locks.has(operationKey) || clearLocks.has(operationKey)) throw new Error('Another operation is still processing.');
+  locks.add(operationKey);
   try {
-    if (await getActiveRelaySwap(wallet)) throw new Error('Another operation is in progress.');
+    if (await getActive(wallet, kind)) throw new Error('Another operation is in progress.');
     const job: LocalRelay = { id, txId: envelope.steps.swap.txID, expiresAt, orderId: order?.id,
       paymentTxId: envelope.steps.payment?.txID, recovery };
     await secure.setItemAsync(secretKey(id), secret);
-    try { await storage.setItem(key(wallet), JSON.stringify(job)); }
+    try { await storage.setItem(operationKey, JSON.stringify(job)); }
     catch (error) {
       await secure.deleteItemAsync(secretKey(id)).catch(() => {});
       throw error;
@@ -83,42 +159,56 @@ export async function handoffSwap(envelope: RelayEnvelope, secret: string, proof
     try {
       response = await relayFetch('/jobs', { method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}` },
-        body: JSON.stringify({ envelope, proof }) }, 7000);
+        body: JSON.stringify({ envelope, proof }) }, 7000, kind);
     } catch { /* Ambiguous: only consult the same job; never use local broadcast. */ }
-    const result = response?.ok ? parseResponse(await response.json().catch(() => null), job) : null;
+    const result = response?.ok ? parseResponse(await response.json().catch(() => null), job, kind) : null;
     if (result) {
       return { ...job, ...result };
     }
-    if (response && [400, 401, 403].includes(response.status)) {
-      await clearRelaySwap(wallet, job);
-      throw new Error('Unable to build swap review.');
+    if (response && ([400, 401, 403].includes(response.status) || kind === 'send_transfer' && response.status === 409)) {
+      await clear(wallet, job, kind);
+      if (response.status === 409) throw new Error('Another operation is in progress.');
+      throw new Error(kind === 'swap' ? 'Unable to build swap review.' : 'Unable to verify the transfer.');
     }
     return { ...job, state: 'pending' };
-  } finally { locks.delete(wallet); }
+  } finally { locks.delete(operationKey); }
 }
 export async function getRelaySwapStatus(wallet: string, job: LocalRelay, cancel = false): Promise<RelayStatus | null> {
-  if (locks.has(wallet) || clearLocks.has(wallet)) return null;
+  return getStatus(wallet, job, cancel, 'swap');
+}
+export async function getTokenSendStatus(wallet: string, job: LocalRelay, cancel = false): Promise<RelayStatus | null> {
+  return getStatus(wallet, job, cancel, 'send_transfer');
+}
+async function getStatus(wallet: string, job: LocalRelay, cancel: boolean, kind: RelayKind): Promise<RelayStatus | null> {
+  if (locks.has(key(wallet, kind)) || clearLocks.has(key(wallet, kind))) return null;
   const secret = await secure.getItemAsync(secretKey(job.id));
   if (!secret) return null;
   const response = await relayFetch(`/jobs/${job.id}`, {
     method: cancel ? 'DELETE' : 'GET', headers: { Authorization: `Bearer ${secret}` },
-  }).catch(() => null);
+  }, 3500, kind).catch(() => null);
   // Neither an expired local clock nor a missing API row proves that a
   // previously handed-off transaction was not dispatched or included.
   if (!response?.ok) return null;
-  return parseResponse(await response.json().catch(() => null), job);
+  return parseResponse(await response.json().catch(() => null), job, kind);
 }
 export function clearRelaySwap(wallet: string, job: LocalRelay) {
-  if (clearLocks.has(wallet)) return clearLocks.get(wallet)!;
+  return clear(wallet, job, 'swap');
+}
+export function clearTokenSend(wallet: string, job: LocalRelay) {
+  return clear(wallet, job, 'send_transfer');
+}
+function clear(wallet: string, job: LocalRelay, kind: RelayKind) {
+  const operationKey = key(wallet, kind);
+  if (clearLocks.has(operationKey)) return clearLocks.get(operationKey)!;
   const finish = (async () => {
-    if ((await getActiveRelaySwap(wallet))?.id !== job.id) return;
+    if ((await getActive(wallet, kind))?.id !== job.id) return;
     // Remove only this job's pointer. A partial failure before this point
     // leaves its secret intact so the same outcome can be fetched again.
-    await storage.removeItem(key(wallet));
+    await storage.removeItem(operationKey);
     await secure.deleteItemAsync(secretKey(job.id)).catch(() => {});
   })();
-  clearLocks.set(wallet, finish);
-  void finish.finally(() => clearLocks.delete(wallet)).catch(() => {});
+  clearLocks.set(operationKey, finish);
+  void finish.finally(() => clearLocks.delete(operationKey)).catch(() => {});
   return finish;
 }
 

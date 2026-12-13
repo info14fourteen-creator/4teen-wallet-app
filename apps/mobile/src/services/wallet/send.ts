@@ -37,6 +37,7 @@ import { notifyReceiptBroadcastAcknowledged } from '../../notice/receipt-monitor
 import { withApprovedSigning } from './approved-operation';
 import type { EnergyResalePurpose } from '../energy-resale';
 import { bandwidthCost, simulateContractEnergy } from './tron-fee';
+import { assertApprovedTokenSend, type PreparedTokenSend } from './send-planner';
 
 const DEFAULT_TRC20_FEE_LIMIT_SUN = 100_000_000;
 const DEFAULT_TRC20_EXECUTION_FEE_LIMIT_SUN = 150_000_000;
@@ -276,9 +277,46 @@ async function getSigningContext(input: SendAssetTransferInput): Promise<{
   };
 }
 
+async function submitPreparedTokenSend(review: SendAssetTransferEstimate, prepared: PreparedTokenSend) {
+  assertApprovedTokenSend(review, prepared);
+  const { walletId, intent, plan } = prepared;
+  const requireActiveWallet = async () => {
+    const active = await getActiveWallet();
+    if (active?.id !== walletId || active.address !== intent.wallet || active.kind === 'watch-only') {
+      throw new Error('Active wallet changed. Reopen the transfer.');
+    }
+  };
+  await requireActiveWallet();
+  const token = await getTokenDetails(intent.wallet, intent.token, false, walletId);
+  assertResolvedTokenId(intent.token, token.tokenId);
+  if (token.address !== intent.token || token.decimals !== review.token.decimals) {
+    throw new Error('Selected token changed before approval. Go back and rebuild the transfer.');
+  }
+  assertTokenTransferWithinSpendableBalance(intent.token, token.symbol, intent.amountRaw, token.balanceRaw);
+  const { privateKey } = await getSigningContext({
+    expectedWalletAddress: intent.wallet, expectedWalletId: walletId,
+    tokenId: intent.token, toAddress: intent.recipient, amount: review.token.amount,
+  });
+  if (TronWeb.address.fromPrivateKey(privateKey) !== intent.wallet) {
+    throw new Error('Private key does not belong to the approved wallet.');
+  }
+  const { handoffTokenSend } = await import('../swap/relay-client');
+  await requireActiveWallet();
+  assertApprovedTokenSend(review, prepared);
+  return handoffTokenSend({
+    tron: createTronWeb(privateKey), owner: intent.wallet, privateKey, plan,
+    token: intent.token, recipient: intent.recipient, amountRaw: intent.amountRaw,
+  });
+}
+
+type RelayTokenSendInput = { mode: 'relay'; review: SendAssetTransferEstimate; prepared: PreparedTokenSend };
+
+export function sendAssetTransfer(input: RelayTokenSendInput): ReturnType<typeof submitPreparedTokenSend>;
+export function sendAssetTransfer(input: SendAssetTransferInput): Promise<SendAssetTransferResult>;
 export async function sendAssetTransfer(
-  input: SendAssetTransferInput
-): Promise<SendAssetTransferResult> {
+  input: SendAssetTransferInput | RelayTokenSendInput,
+): Promise<SendAssetTransferResult | Awaited<ReturnType<typeof submitPreparedTokenSend>>> {
+  if ('mode' in input) return submitPreparedTokenSend(input.review, input.prepared);
   const tokenId = String(input.tokenId || '').trim() || TRX_TOKEN_ID;
   const toAddress = normalizeAddress(input.toAddress);
   const amount = normalizeAmountInput(input.amount);

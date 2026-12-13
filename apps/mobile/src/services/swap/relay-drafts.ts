@@ -6,6 +6,8 @@ import { MAX_SWAP_BANDWIDTH, PERMIT2_ADDRESS, PERMIT2_TYPES, preparePermit, UNIV
 const MIN_VALIDITY_MS = 15_000;
 const MAX_VALIDITY_MS = 8 * 60 * 1000;
 const APPROVE = 'approve(address,uint256)';
+const TRANSFER = 'transfer(address,uint256)';
+export type TokenSendIntent = { token: string; recipient: string; amountRaw: string };
 
 export type RelayContractCall = {
   contractAddress: string;
@@ -27,6 +29,8 @@ export type RelayOrder = {
 };
 
 export type RelayEnvelope = {
+  kind?: 'send_transfer';
+  intent?: TokenSendIntent;
   id: string;
   wallet: string;
   expiresAt: number;
@@ -53,6 +57,7 @@ export type PrepareRelayEnvelopeInput = {
   extendExecutionExpiry?: boolean;
   approval?: RelayContractCall;
   swap: RelayContractCall;
+  transfer?: TokenSendIntent;
   minValidityMs?: number;
   /** Called after measuring the exact package and before signing any transaction. */
   verifyFunding?: (maximumCostSun: number) => Promise<void>;
@@ -81,7 +86,7 @@ const unsignedInteger = (value: unknown) => {
   return BigInt(value);
 };
 
-function checkCall(call: RelayContractCall, stage: 'approval' | 'swap'): CheckedCall {
+function checkCall(call: RelayContractCall, stage: 'approval' | 'swap', transfer?: TokenSendIntent): CheckedCall {
   const contract = addr(call.contractAddress);
   const maxBandwidth = call.maxBandwidth ?? MAX_SWAP_BANDWIDTH;
   if (!contract || !integer(call.feeLimitSun, 1) || !integer(call.callValue) ||
@@ -89,7 +94,14 @@ function checkCall(call: RelayContractCall, stage: 'approval' | 'swap'): Checked
   const args = call.parameters;
   if (!Array.isArray(args)) throw new Error('Invalid relay call parameters.');
   const types = args.map(p => p.type).join(',');
-  if (stage === 'approval') {
+  if (transfer) {
+    if (call.functionSelector !== TRANSFER || types !== 'address,uint256' || call.callValue !== 0 ||
+        contract !== addr(transfer.token) || !addr(transfer.recipient) || addr(args[0].value) !== addr(transfer.recipient) ||
+        !/^[1-9]\d{0,77}$/.test(transfer.amountRaw) || BigInt(transfer.amountRaw) >= 2n ** 256n ||
+        unsignedInteger(args[1].value) !== BigInt(transfer.amountRaw) ||
+        [addr(PERMIT2_ADDRESS), addr(SUNIO_UNIVERSAL_ROUTER_ADDRESS)].includes(contract))
+      throw new Error('Invalid relay token transfer.');
+  } else if (stage === 'approval') {
     if (call.functionSelector !== APPROVE || call.callValue !== 0 || types !== 'address,uint256' ||
         addr(args[0].value) !== addr(PERMIT2_ADDRESS) || unsignedInteger(args[1].value) <= 0n) {
       throw new Error('Invalid relay token approval.');
@@ -206,12 +218,14 @@ export async function prepareRelayEnvelope(input: PrepareRelayEnvelopeInput): Pr
   })) });
   const swap = copyCall(input.swap);
   const approval = input.approval && copyCall(input.approval);
-  const expectedSwap = checkCall(swap, 'swap');
+  const transfer = input.transfer && { ...input.transfer };
+  if (transfer && approval) throw new Error('Token transfer cannot contain an approval.');
+  const expectedSwap = checkCall(swap, 'swap', transfer);
   const expectedApproval = approval && checkCall(approval, 'approval');
-  const routerDeadline = unsignedInteger(swap.parameters[2].value);
+  const routerDeadline = transfer ? BigInt(Math.floor(input.expiresAt / 1000)) : unsignedInteger(swap.parameters[2].value);
   const routerExpiresAt = routerDeadline * 1000n;
   if (routerExpiresAt <= 0n || routerExpiresAt > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Invalid relay swap expiry.');
-  const permit = checkPermit(swap, ownerHex, routerDeadline);
+  const permit = transfer ? null : checkPermit(swap, ownerHex, routerDeadline);
   if (approval && (!permit || addr(approval.contractAddress) !== permit.tokenHex ||
       unsignedInteger(approval.parameters[1].value) !== permit.amount)) {
     throw new Error('Relay approval does not match the exact Permit2 authorization.');
@@ -302,6 +316,7 @@ export async function prepareRelayEnvelope(input: PrepareRelayEnvelopeInput): Pr
   return withApprovedSigning(current => {
     stillApproved(current);
     if (!steps.swap) throw new Error('Missing signed relay swap.');
-    return { id, wallet: owner, expiresAt, order, feeBudgetSun, steps: { ...steps, swap: steps.swap } };
+    return { id, wallet: owner, expiresAt, order, feeBudgetSun, steps: { ...steps, swap: steps.swap },
+      ...(transfer && { kind: 'send_transfer' as const, intent: transfer }) };
   });
 }

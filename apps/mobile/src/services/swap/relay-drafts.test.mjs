@@ -115,6 +115,23 @@ test('keeps a shorter node deadline and does not invent optional steps', async (
   assert.deepEqual(Object.keys(output.steps), ['swap']);
 });
 
+test('builds only the exact token transfer and optional rental under the one device approval', async () => {
+  const { input, order, trace } = fixture();
+  const intent = { token: usdt, recipient: paymentAddress, amountRaw: '1250000' };
+  const call = { contractAddress: usdt, functionSelector: 'transfer(address,uint256)',
+    parameters: [{ type: 'address', value: paymentAddress }, { type: 'uint256', value: '1250000' }],
+    callValue: 0, feeLimitSun: 3_600_000 };
+  const result = await prepareRelayEnvelope({ ...input, order, swap: call, transfer: intent });
+  assert.deepEqual(trace, ['draft', 'draft', 'sign', 'sign']);
+  assert.equal(result.kind, 'send_transfer');
+  assert.deepEqual(result.intent, intent);
+  assert.equal(value(result.steps.swap).contract_address, hex(usdt));
+  assert.equal(value(result.steps.swap).data, 'a9059cbb' + coder.encode(['address', 'uint256'],
+    ['0x' + hex(paymentAddress).slice(2), 1_250_000]).slice(2));
+  assert.equal(result.steps.approval, undefined);
+  await assert.rejects(prepareRelayEnvelope({ ...input, order, swap: call, transfer: { ...intent, amountRaw: '1250001' } }));
+});
+
 test('refuses an unpaired existing order without drafting a second payment', async () => {
   const { input, order, trace, now } = fixture();
   const expiredQuote = { ...order, expiresAt: now - 1_000 };

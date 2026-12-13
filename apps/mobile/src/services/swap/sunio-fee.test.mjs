@@ -38,12 +38,15 @@ const missingPermit = { result: { result: true }, transaction: { ret: [{ ret: 'F
 // Run the real review and requote path with local node/provider responses.
 // The executor can only return a simulated requote error; it cannot sign or send.
 function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFourteen = false, buyWithUsdt = false,
-  relay = false, rentalPrice, sponsor, balanceSun = 100_000_000, realBandwidth = false } = {}) {
-  let now = relay ? Date.now() : Date.parse('2026-12-10T00:00:00Z');
+  relay = false, rentalPrice, sponsor, balanceSun = 100_000_000, realBandwidth = false,
+  operationRelay, swapBudget, paid = false, relayReady = true } = {}) {
+  const signing = relay || operationRelay === 'true';
+  let now = signing ? Date.now() : Date.parse('2026-12-10T00:00:00Z');
   const state = { permit, energy, balanceSun, tokenAllowance: '50000000', requoteEnergy: null, exactEnergy: null,
-    exactSimulation: null, confirmedSimulation: null, confirmedCalls: 0 };
+    exactSimulation: null, confirmedSimulation: null, confirmedCalls: 0, localPreviews: 0 };
   const rentals = [];
   const handedOff = [];
+  const budgetRequests = [];
   const reviewed = sellFourteen ? {
     ...input,
     sourceToken: { tokenId: fourteen, address: fourteen, symbol: '4TEEN', decimals: 6, amountRaw: '340713716', balance: 340.7 },
@@ -71,12 +74,17 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
   const syntheticKey = 'a'.repeat(64);
   const signingTron = new TronWeb({ fullHost: 'https://no-network.invalid' });
   signingTron.fullNode.request = unexpected;
-  const activeWallet = relay ? { ...wallet, address: TronWeb.address.fromPrivateKey(syntheticKey) } : wallet;
+  const activeWallet = signing ? { ...wallet, address: TronWeb.address.fromPrivateKey(syntheticKey) } : wallet;
+  const paidQuote = { wallet: activeWallet.address, purpose: 'swap', mode: 'tronix', orderId: 'paid-order',
+    amountSun: '1000000', energyQuantity: 64_000, bandwidthQuantity: 0, expiresAt: '2099-01-01T00:00:00Z' };
+  const paidLedger = { identity: 'paid-intent', approval: { operationId: 'paid-operation', quote: paidQuote,
+    paymentSun: 0 }, rentalReservedSun: 1_000_000, stages: { approval: { feeSun: 0 } } };
   signingTron.trx.getCurrentRefBlockParams = async () => ({
     ref_block_bytes: '1234', ref_block_hash: '0011223344556677', timestamp: now, expiration: now + 30_000,
   });
   class LocalTronWeb {
     static isAddress = TronWeb.isAddress;
+    static sha3 = TronWeb.sha3;
     address = TronWeb.address;
     trx = {
       getContract: async () => sponsor ? { contract_address: TronWeb.address.toHex(router),
@@ -86,9 +94,9 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
         ? { EnergyLimit: sponsor.energy, EnergyUsed: 0 }
         : { EnergyLimit: sponsor?.walletEnergy ?? 200_000, EnergyUsed: 0, NetLimit: sponsor?.walletBandwidth ?? 5000, NetUsed: 0 },
       getBalance: async () => state.balanceSun,
-      sign: relay ? signingTron.trx.sign.bind(signingTron.trx) : unexpected,
-      _signTypedData: relay ? signingTron.trx._signTypedData.bind(signingTron.trx) : unexpected,
-      signMessageV2: relay ? signingTron.trx.signMessageV2.bind(signingTron.trx) : unexpected,
+      sign: signing ? signingTron.trx.sign.bind(signingTron.trx) : unexpected,
+      _signTypedData: signing ? signingTron.trx._signTypedData.bind(signingTron.trx) : unexpected,
+      signMessageV2: signing ? signingTron.trx.signMessageV2.bind(signingTron.trx) : unexpected,
       sendRawTransaction: unexpected,
     };
     contract = async () => ({ allowance: () => ({ call: async () => state.tokenAllowance }) });
@@ -123,6 +131,7 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
         if (body.function_selector.startsWith('quoteExactInputSingle')) return buyFourteen ? {
           result: { result: true }, constant_result: [(95_351_917).toString(16).padStart(64, '0') + '0'.repeat(64)],
         } : { result: { result: false } };
+        state.localPreviews++;
         if (body.contract_address === reviewed.sourceToken.address && body.function_selector === 'approve(address,uint256)') {
           if (sellFourteen) assert.fail('The first approval must not even be sized after a rejected pool quote');
           return success(41_000);
@@ -133,7 +142,7 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
         const [commands] = utils.abi.decodeParams([], ['bytes', 'bytes[]', 'uint256'],
           '0x' + body.parameter);
         if (commands.startsWith('0x0a')) {
-          assert.ok(relay && state.exactEnergy !== null, 'Never simulate a placeholder permit');
+          assert.ok(signing && state.exactEnergy !== null, 'Never simulate a placeholder permit');
           return state.exactSimulation ?? success(state.exactEnergy);
         }
         return !buyFourteen && state.permit ? missingPermit : success(state.energy);
@@ -144,11 +153,12 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
     constructor(energyUsed) { super('Simulated execution must requote'); this.energyUsed = energyUsed; }
   }
   const deps = {
-    tronweb: { TronWeb: LocalTronWeb },
+    tronweb: { TronWeb: LocalTronWeb, utils },
     'expo-crypto': { randomUUID: () => 'fixture-operation',
       getRandomBytes: n => new Uint8Array(n).fill(27), CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
       digestStringAsync: async () => 'd'.repeat(64) },
-    '../../config/tron': { TRONGRID_BASE_URL: 'https://rpc.invalid', buildTrongridHeaders: () => ({}) },
+    '../../config/tron': { FOURTEEN_API_BASE_URL: 'https://wallet.invalid',
+      TRONGRID_BASE_URL: 'https://rpc.invalid', buildTrongridHeaders: () => ({}) },
     '../tron/api': { TRX_TOKEN_ID: 'trx', USDT_CONTRACT: usdt, FOURTEEN_CONTRACT: fourteen, getTrxUsdPrice: async () => 0.25 },
     '../wallet/storage': {
       getActiveWallet: async () => activeWallet,
@@ -173,9 +183,14 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
         return order;
       },
     },
-    '../energy-resale': { getPendingEnergyRentalQuote: async () => null,
+    '../energy-resale': { getPendingEnergyRentalQuote: async () => paid ? paidQuote : null,
+      releaseAbsentRentalIntent: async () => false, readRecordedRental: async () => paid,
+      reconcilePaidRental: async () => assert.ok(paid),
       RentalDeliveryPendingError: class extends Error {}, RentalDeliveryFailedError: class extends Error {} },
-    '../wallet/operation-ledger': { clearUnstartedOperationLedger: async () => {}, readOperationLedger: async () => null },
+    '../wallet/operation-ledger': { clearUnstartedOperationLedger: async () => {},
+      readOperationLedger: async () => paid ? paidLedger : null,
+      matchesPaidSwapIntent: identity => paid && identity === 'paid-intent',
+      readRenewablePaidSwap: async () => paid ? paidLedger : null },
     '../wallet/contract-operation': {
       SwapEnergyRequoteError,
       executeContractOperation: async ({ stage }) => {
@@ -184,14 +199,14 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
       },
     },
     '../wallet/recorded-transfer': { getRecordedTransfer: async () => null },
-    '../wallet/approved-operation': { withApprovedSigning: relay ? async fn => fn(7) : unexpected },
+    '../wallet/approved-operation': { withApprovedSigning: signing ? async fn => fn(7) : unexpected },
     '../wallet/operation-fee': fees,
     '../wallet/tron-fee': tronFees,
     './indicative-quote': indicative,
     '../wallet/confirmation-poll': receipts,
     './submission': { isSwapSubmissionActive: () => false, getSwapSubmissionErrorKey: () => undefined,
       SwapSubmissionPendingError: class extends Error {} },
-    './relay-client': { getActiveRelaySwap: async () => null, relayAvailable: async () => true,
+    './relay-client': { getActiveRelaySwap: async () => null, relayAvailable: async () => relayReady,
       handoffSwap: async envelope => {
         handedOff.push(envelope);
         return { txId: envelope.steps.swap.txID };
@@ -202,16 +217,27 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
   vm.runInNewContext(source, {
     exports,
     require: id => { assert.ok(id in deps, id); return deps[id]; },
-    fetch: async url => {
+    fetch: async (url, init) => {
+      if (url === 'https://wallet.invalid/operation-relay/swap-budget') {
+        assert.equal(init.method, 'POST');
+        assert.equal(init.headers['Content-Type'], 'application/json');
+        const body = JSON.parse(init.body);
+        budgetRequests.push(body);
+        assert.ok(swapBudget, 'No swap-budget requests expected');
+        return swapBudget(body);
+      }
       assert.equal(new URL(url).searchParams.get('amountIn'), buyWithUsdt ? '25000000' : '10000000');
       return { ok: true, json: async () => ({ code: 0, data: [quoted] }) };
     },
     Date: class extends Date { static now() { return now; } }, Error, Buffer, Uint8Array,
-    ...(relay ? { process: { env: { EXPO_PUBLIC_WALLET_SWAP_RELAY: 'true' } } } : {}),
+    ...(relay || operationRelay !== undefined ? { process: { env: {
+      EXPO_PUBLIC_WALLET_SWAP_RELAY: relay ? 'true' : undefined,
+      EXPO_PUBLIC_WALLET_OPERATION_RELAY: operationRelay,
+    } } } : {}),
     URLSearchParams, AbortController, setTimeout, clearTimeout,
   });
   return {
-    state, rentals, handedOff, advance: ms => { now += ms; },
+    state, rentals, handedOff, budgetRequests, wallet: activeWallet, advance: ms => { now += ms; },
     review: () => exports.buildSwapReview(reviewed),
     execute(review) {
       return exports.executeSwap({ ...review, sourceToken: review.inputToken,
@@ -225,6 +251,139 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
     },
   };
 }
+
+const swapBudgetResponse = (limits = {}) => ({ ok: true, json: async () => ({
+  energy: 150_000, bandwidth: 850, approvalEnergy: null, approvalBandwidth: null,
+  feeLimitSun: 15_000_000, approvalFeeLimitSun: null, ...limits,
+}) });
+
+test('shared swap budgeting sizes an unsigned Permit2 preview and gets fee caps for the one locked rental', async () => {
+  const h = fixture({ operationRelay: 'true', relay: true, buyWithUsdt: true, permit: false,
+    sponsor: { energy: 1_000_000, walletEnergy: 0, walletBandwidth: 0 },
+    swapBudget: body => swapBudgetResponse({ energy: 6_200, bandwidth: 1_600, approvalEnergy: 41_000,
+      approvalBandwidth: 400, feeLimitSun: body.rental ? 1_800_000 : 620_000, approvalFeeLimitSun: 4_100_000 }),
+  });
+  h.state.tokenAllowance = '0';
+  const review = await h.review();
+  assert.equal(h.state.localPreviews, 0);
+  assert.equal(h.budgetRequests.length, 2);
+  const [base, locked] = h.budgetRequests;
+  const { calldata, sizedCalldata } = base;
+  assert.match(calldata, /^3593564c[0-9a-f]+$/);
+  assert.match(sizedCalldata, /^3593564c[0-9a-f]+$/);
+  const [plainOps] = utils.abi.decodeParams([], ['bytes', 'bytes[]', 'uint256'], '0x' + calldata.slice(8));
+  const [sizedOps] = utils.abi.decodeParams([], ['bytes', 'bytes[]', 'uint256'], '0x' + sizedCalldata.slice(8));
+  assert.equal(sizedOps, '0x0a' + plainOps.slice(2));
+  assert.ok(sizedCalldata.length > calldata.length);
+  assert.deepEqual(base, { wallet: h.wallet.address, calldata, sizedCalldata, callValue: 0, usesPermit: true,
+    approval: { token: usdt, amountRaw: '25000000' }, route: { hops: 2, includesV4: true }, rental: null });
+  assert.deepEqual(locked, { ...base, rental: { energyQuantity: 64_000, amountSun: 500_000 },
+    packageBudgetSun: review.feeApproval.maxFeeSun });
+  assert.equal(h.rentals.length, 1);
+  assert.equal(review.feeApproval.quote.bandwidthQuantity, 2_000);
+  assert.equal(review.resources.swap.estimatedEnergy, 6_200);
+  assert.equal(review.resources.swap.estimatedBandwidth, 1_600);
+  assert.equal(review.resources.swap.recommendedFeeLimitSun, 1_800_000);
+  assert.equal(review.resources.approval.estimatedEnergy, 41_000);
+  assert.equal(review.resources.approval.estimatedBandwidth, 400);
+  assert.equal(review.resources.approval.recommendedFeeLimitSun, 4_100_000);
+  assert.equal(review.approvalRequired, true);
+});
+
+test('shared budgeting preserves the native 4TEEN route guard and sends the same calldata when no Permit2 is needed', async () => {
+  const h = fixture({ operationRelay: 'true', buyFourteen: true, swapBudget: () => swapBudgetResponse() });
+  const review = await h.review();
+  assert.equal(review.expectedOut, '95.351917');
+  assert.equal(review.resources.approval, null);
+  assert.equal(review.feeApproval.quote, null);
+  assert.equal(h.budgetRequests.length, 2);
+  const [base, selected] = h.budgetRequests;
+  assert.equal(base.callValue, 10_000_000);
+  assert.equal(base.calldata, base.sizedCalldata);
+  assert.equal(base.usesPermit, false);
+  assert.equal(base.approval, null);
+  assert.deepEqual(selected, { ...base, packageBudgetSun: review.feeApproval.maxFeeSun });
+  const badSell = fixture({ operationRelay: 'true', sellFourteen: true });
+  await assert.rejects(badSell.review(), /No routes available right now/);
+  assert.equal(badSell.budgetRequests.length, 0);
+});
+
+test('only the exact true operation flag changes review planning', async () => {
+  const h = fixture({ operationRelay: 'TRUE' });
+  assert.equal((await h.review()).resources.swap.estimatedEnergy, 302_000);
+  assert.equal(h.budgetRequests.length, 0);
+  assert.ok(h.state.localPreviews > 0);
+});
+
+test('shared budgeting leaves a previous paid rental on the legacy recovery path', async () => {
+  const h = fixture({ operationRelay: 'true', relay: true, paid: true, permit: false });
+  const review = await h.review();
+  assert.equal(h.budgetRequests.length, 0);
+  assert.equal(h.rentals.length, 0);
+  assert.equal(review.feeApproval.quote.orderId, 'paid-order');
+  assert.equal(review.feeApproval.reuseRentalFromOperationId, 'paid-operation');
+  assert.equal(review.feeApproval.feeSun, 1_000_000);
+  assert.equal(review.resources.swap.estimatedEnergy, 120_000);
+});
+
+test('the new flag alone requires relay at execution; an unavailable relay cannot use the old sender', async () => {
+  const h = fixture({ operationRelay: 'true', relayReady: false, swapBudget: () => swapBudgetResponse() });
+  const review = await h.review();
+  await assert.rejects(h.execute(review), /Unable to build swap review/);
+  assert.equal(h.handedOff.length, 0);
+  assert.equal(h.state.localPreviews, 0);
+});
+
+test('shared budgeting rejects failed and malformed responses without a heuristic, rental or handoff', async t => {
+  for (const [name, swapBudget] of Object.entries({
+    'unreachable': () => { throw new Error('offline'); },
+    'HTTP failure': () => ({ ok: false, status: 503 }),
+    'invalid JSON': () => ({ ok: true, json: async () => { throw new SyntaxError(); } }),
+    'non-numeric Energy': () => swapBudgetResponse({ energy: '150000' }),
+    'fractional Bandwidth': () => swapBudgetResponse({ bandwidth: 850.5 }),
+    'oversized Bandwidth': () => swapBudgetResponse({ bandwidth: 4097 }),
+    'fee over the network maximum': () => swapBudgetResponse({ feeLimitSun: 1_000_000_001 }),
+    'unexpected Approval': () => swapBudgetResponse({ approvalEnergy: 41_000, approvalBandwidth: 300,
+      approvalFeeLimitSun: 4_100_000 }),
+  })) await t.test(name, async () => {
+    const h = fixture({ operationRelay: 'true', swapBudget });
+    await assert.rejects(h.review(), /Unable to build swap review/);
+    assert.equal(h.budgetRequests.length, 1);
+    assert.equal(h.state.localPreviews, 0);
+    assert.equal(h.rentals.length, 0);
+    assert.equal(h.handedOff.length, 0);
+  });
+});
+
+test('the final shared fee caps cannot exceed the approved package total', async () => {
+  const h = fixture({ operationRelay: 'true', swapBudget: body => swapBudgetResponse({
+    feeLimitSun: body.packageBudgetSun ?? 15_000_000,
+  }) });
+  await assert.rejects(h.review(), /Unable to build swap review/);
+  assert.equal(h.budgetRequests.length, 2);
+  assert.equal(h.state.localPreviews, 0);
+  assert.equal(h.handedOff.length, 0);
+});
+
+test('updated stage needs cannot resize the rental after it is locked', async () => {
+  const h = fixture({ operationRelay: 'true', sponsor: { energy: 1_000_000, walletEnergy: 0, walletBandwidth: 0 },
+    swapBudget: body => swapBudgetResponse({ energy: body.rental ? 151_000 : 150_000 }),
+  });
+  await assert.rejects(h.review(), /Unable to build swap review/);
+  assert.equal(h.budgetRequests.length, 2);
+  assert.equal(h.rentals.length, 1);
+  assert.equal(h.handedOff.length, 0);
+});
+
+test('a rented swap fee limit cannot authorize capacity beyond the wallet and the locked rental', async () => {
+  const h = fixture({ operationRelay: 'true', sponsor: { energy: 1_000_000, walletEnergy: 0, walletBandwidth: 0 },
+    swapBudget: body => swapBudgetResponse({ feeLimitSun: body.rental ? 16_000_000 : 15_000_000 }),
+  });
+  await assert.rejects(h.review(), /Unable to build swap review/);
+  assert.equal(h.budgetRequests.length, 2);
+  assert.equal(h.rentals[0].energyQuantity, 150_000);
+  assert.equal(h.handedOff.length, 0);
+});
 
 test('an unfillable first 4TEEN sale cannot create a rental or advance to Approval', async () => {
   const h = fixture({ sellFourteen: true });

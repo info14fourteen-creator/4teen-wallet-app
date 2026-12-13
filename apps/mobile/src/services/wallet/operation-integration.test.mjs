@@ -10,12 +10,27 @@ test('iOS liquidity opens the shared rental-aware confirmation route', () => {
   assert.doesNotMatch(controller, /Platform\.OS/);
 });
 const screens = [
-  '../../../app/send-confirm.tsx',
   '../../../app/buy-confirm.tsx',
   '../../../app/liquidity-confirm.tsx',
   '../../../app/ambassador-confirm.tsx',
   '../../../app/ambassador-withdraw-confirm.tsx',
 ];
+test('token Send takes its displayed fee and approved handoff from the same server plan', () => {
+  const source = read('../../../app/send-confirm.tsx');
+  assert.match(source, /tokenSendFeeReview\(preparedTokenSend\.plan\)/);
+  assert.match(source, /kind: 'relay', prepared: preparedTokenSend/);
+  assert.match(source, /sendAssetTransfer\(\{ mode: 'relay', review: estimate, prepared: request\.prepared \}\)/);
+  assert.doesNotMatch(source, /getEnergyResaleQuote\(|useOperationFee\(/);
+});
+test('accepted token Send leaves the debit pending and bypasses legacy broadcast and success history', () => {
+  const source = read('../../../app/send-confirm.tsx');
+  assert.match(source, /getActiveTokenSend\(wallet\.address\)/);
+  const relay = source.slice(source.indexOf("if (request.kind === 'relay')"), source.indexOf('const result = await sendWithResources'));
+  assert.match(relay, /waitForReceipt\(result\.txId\)/);
+  assert.match(relay, /sendToBackground\(\);\s*return;/);
+  assert.match(relay, /if \(isBackground\(\)\) notice\.showNeutralNotice\(message\)/);
+  assert.doesNotMatch(relay, /confirmedNotice|prepend.*HistoryCacheItem|debit\?\.complete/);
+});
 for (const path of screens) {
   test(`${path} separates the expected fee from the rental and ceiling`, () => {
     const source = read(path);

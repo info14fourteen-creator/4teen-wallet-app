@@ -5,7 +5,8 @@ import { useWalletSession } from '../wallet/wallet-session';
 import { listWallets } from '../services/wallet/storage';
 import { pendingDebits } from '../services/wallet/pending-debit';
 import { clearWalletRuntimeCaches } from '../services/tron/api';
-import { clearRelaySwap, finalizeCancelledRelay, getActiveRelaySwap, getRelaySwapStatus, relayStatusUnresolved, retainPaidRelay } from '../services/swap/relay-client';
+import { clearRelaySwap, clearTokenSend, finalizeCancelledRelay, getActiveRelaySwap, getActiveTokenSend, getRelaySwapStatus,
+  getTokenSendStatus, relayStatusUnresolved, retainPaidRelay } from '../services/swap/relay-client';
 import storage from '../privacy/async-storage';
 import { useNotice } from './notice-provider';
 import { operationCenter } from './operation-center';
@@ -18,12 +19,39 @@ export function useSwapRelayMonitor(enabled: boolean) {
     if (!enabled) return;
     let live = true, running = false;
     const active = () => live && AppState.currentState === 'active';
+    async function scanSend(wallet: string) {
+      const job = await getActiveTokenSend(wallet);
+      if (!job || !active()) return;
+      const status = await getTokenSendStatus(wallet, job);
+      if (!active() || !status || relayStatusUnresolved(job, status) || (await getActiveTokenSend(wallet))?.id !== job.id) return;
+      const confirmed = status.state === 'confirmed';
+      const operation = t('Operation: Send');
+      const paid = status.paymentOutcome === 'paid' && !confirmed;
+      if (paid) {
+        // Keep the original payment available for support. This is a receipt,
+        // not an executable intent or permission for another rental charge.
+        if (!job.orderId || !status.paymentTxId) return;
+        await storage.setItem(`operation-relay:paid:v2:${wallet}:${job.id}`, JSON.stringify({
+          orderId: job.orderId, paymentTxId: status.paymentTxId, txId: job.txId, state: status.state,
+        }));
+      }
+      if (!active()) return;
+      await operationCenter.record(wallet, { key: job.txId, timestamp: Date.now(), type: confirmed ? 'success' : 'error',
+        message: t(confirmed ? '{{operation}} confirmed on TRON.' : paid
+          ? '{{operation}} was not sent. Check the original rental order.' : '{{operation}} failed on TRON.', { operation }) }, active);
+      if (!active()) return;
+      pendingDebits.settleReceipt(wallet, 'send_transfer', job.txId, confirmed ? 'confirmed' : 'failed');
+      clearWalletRuntimeCaches(wallet);
+      triggerWalletDataRefresh(wallet);
+      await clearTokenSend(wallet, job);
+    }
     async function scan() {
       if (!active() || running) return;
       running = true;
       try {
         for (const wallet of await listWallets()) {
           if (!active()) return;
+          await scanSend(wallet.address).catch(() => {});
           const job = await getActiveRelaySwap(wallet.address);
           if (!job) continue;
           const status = await getRelaySwapStatus(wallet.address, job);

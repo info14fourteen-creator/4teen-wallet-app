@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { TronWeb as RealTronWeb } from 'tronweb';
 import { pollTransactionReceipt } from './confirmation-poll.ts';
 import * as feeSimulation from './tron-fee.ts';
 
@@ -14,6 +15,7 @@ function load() {
   const txId = 'a'.repeat(64);
   class TronWeb {
     static isAddress(value) { return [SENDER, RECEIVER].includes(value); }
+    static address = RealTronWeb.address;
     constructor() {
       this.transactionBuilder = {
         sendTrx: async () => ({ txID: txId, raw_data_hex: 'aa'.repeat(200) }),
@@ -39,6 +41,11 @@ function load() {
     }
   }
   const deps = {
+    '../swap/relay-client': { handoffTokenSend: async input => {
+      state.handoffs = [...(state.handoffs ?? []), input];
+      if (state.handoffError) throw state.handoffError;
+      return { txId, acceptance: 'ambiguous' };
+    } },
     './approved-operation': { withApprovedSigning: action => {
       state.gateCalls = (state.gateCalls ?? 0) + 1;
       state.beforeGate?.(state);
@@ -52,13 +59,17 @@ function load() {
     '../tron/api': {
       FOURTEEN_CONTRACT: 'fourteen', TRX_TOKEN_ID: 'trx',
       getAccountResources: async () => ({ energyLimit: 100000, energyUsed: 0, bandwidthLimit: 1000, bandwidthUsed: 0 }),
-      getTokenDetails: async (_wallet, tokenId) => ({ tokenId, address: tokenId, decimals: 6, balanceRaw: '1000000000', symbol: tokenId }),
+      getTokenDetails: async (_wallet, tokenId) => ({ tokenId, address: state.tokenAddress ?? tokenId,
+        decimals: 6, balanceRaw: state.tokenBalance ?? '1000000000', symbol: tokenId }),
     },
     './portfolio': { getWalletPortfolio: async () => ({}) },
     './storage': {
       getActiveWallet: async () => ({ address: state.activeAddress ?? SENDER, id: 'id', kind: 'private-key' }),
-      getWalletById: async id => id === 'id' && !state.walletRemoved ? { address: SENDER, id, kind: 'private-key' } : null,
-      getWalletSecret: async () => ({ privateKey: '1'.repeat(64) }),
+      getWalletById: async id => id === 'id' && !state.walletRemoved ? { address: state.originalAddress ?? SENDER, id, kind: 'private-key' } : null,
+      getWalletSecret: async () => {
+        state.onReadSecret?.();
+        return { privateKey: state.privateKey ?? '1'.repeat(64) };
+      },
     },
     './tron-fee': feeSimulation,
     '../../settings/display-currency': { getDisplayCurrency: async () => 'USD' },
@@ -73,6 +84,13 @@ function load() {
   }).outputText;
   vm.runInNewContext(sharedCode, { module: resources, exports: resources.exports, require: requireMock });
   deps['./resources'] = resources.exports;
+  const planner = { exports: {} };
+  const plannerCode = ts.transpileModule(readFileSync(new URL('./send-planner.ts', import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  vm.runInNewContext(plannerCode, { module: planner, exports: planner.exports,
+    require: name => name === 'tronweb' ? { TronWeb: RealTronWeb } : requireMock(name) });
+  deps['./send-planner'] = planner.exports;
   const code = ts.transpileModule(readFileSync(new URL('./send.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
@@ -82,6 +100,78 @@ function load() {
     beforeBroadcast: async hash => { assert.equal(hash, txId); state.saved = true; },
   } };
 }
+
+function relaySend(h) {
+  const privateKey = '1'.padStart(64, '0');
+  const owner = 'TMVQGm1qAQYVdetCeGRRkTWYYrLXuHK2HC';
+  const token = 'TDvSsdrNM5eeXNL3czpa6AxLDHZA9nwe9K';
+  const recipient = 'TKTX96CBxr5kvhjsDHcqoiPWZageGxoTW3';
+  const amountRaw = '2500000';
+  h.state.privateKey = privateKey;
+  h.state.activeAddress = owner;
+  h.state.originalAddress = owner;
+  const review = { wallet: { address: owner, id: 'id', kind: 'private-key' }, requestedTokenId: token,
+    recipientAddress: recipient, token: { tokenId: token, isNative: false, amountRaw, amount: '2.5', decimals: 6 },
+    resources: { energyPriceSun: 100, bandwidthPriceSun: 1000 } };
+  const intent = { kind: 'send_transfer', wallet: owner, token, recipient, amountRaw };
+  const plan = { ...intent, id: 'a45d7eed-280a-4b20-8644-43801f82cb7d',
+    energy: 65000, bandwidth: 350, energyPriceSun: 100, bandwidthPriceSun: 1000, feeLimitSun: 7500000,
+    estimatedBurnSun: 6850000, burnBudgetSun: 6850000, paymentBurnSun: 0, feeBudgetSun: 7850000,
+    expiresAt: Date.now() + 60_000, quote: null };
+  return { review, prepared: { walletId: 'id', intent, plan }, privateKey };
+}
+
+test('hands the confirmed intent and exact cap off once without broadcasting or treating ambiguity as chain success', async () => {
+  const h = load();
+  const { review, prepared, privateKey } = relaySend(h);
+  assert.deepEqual(await h.sendAssetTransfer({ mode: 'relay', review, prepared }), { txId: h.txId, acceptance: 'ambiguous' });
+  assert.equal(h.state.handoffs.length, 1);
+  const [input] = h.state.handoffs;
+  assert.equal(input.owner, prepared.intent.wallet);
+  assert.equal(input.token, prepared.intent.token);
+  assert.equal(input.recipient, prepared.intent.recipient);
+  assert.equal(input.amountRaw, '2500000');
+  assert.equal(input.plan, prepared.plan);
+  assert.equal(input.privateKey, privateKey);
+  assert.equal(h.state.broadcasts, 0);
+});
+
+test('rejects mismatched keys or a changed active wallet before handoff', async () => {
+  for (const change of [
+    h => { h.state.privateKey = '2'.padStart(64, '0'); },
+    h => { h.state.onReadSecret = () => { h.state.activeAddress = RECEIVER; }; },
+  ]) {
+    const h = load();
+    const { review, prepared } = relaySend(h);
+    change(h);
+    await assert.rejects(h.sendAssetTransfer({ mode: 'relay', review, prepared }), /wallet changed|key does not belong/i);
+    assert.equal(h.state.handoffs, undefined);
+    assert.equal(h.state.broadcasts, 0);
+  }
+});
+
+test('a handoff failure does not fall back to a local transfer or repeat the submission', async () => {
+  const h = load();
+  const { review, prepared } = relaySend(h);
+  h.state.handoffError = new Error('relay unavailable');
+  await assert.rejects(h.sendAssetTransfer({ mode: 'relay', review, prepared }), /relay unavailable/);
+  assert.equal(h.state.handoffs.length, 1);
+  assert.equal(h.state.broadcasts, 0);
+});
+
+test('a changed token contract or no longer spendable principal stops the approved token Send', async () => {
+  for (const [state, error] of [
+    [{ tokenAddress: RECEIVER }, /selected token changed/i],
+    [{ tokenBalance: '2499999' }, /insufficient/i],
+  ]) {
+    const h = load();
+    const { review, prepared } = relaySend(h);
+    Object.assign(h.state, state);
+    await assert.rejects(h.sendAssetTransfer({ mode: 'relay', review, prepared }), error);
+    assert.equal(h.state.handoffs, undefined);
+    assert.equal(h.state.broadcasts, 0);
+  }
+});
 
 test('an approved send stays bound to the original wallet after navigation selects a second wallet', async () => {
   const h = load();
