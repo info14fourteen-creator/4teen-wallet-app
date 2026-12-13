@@ -258,6 +258,19 @@ function mergeDictionaryParts(...parts: Record<string, string>[]) {
 
 export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string>>> = {
   ru: {
+    'Liquidity reserve': 'Резерв ликвидности',
+    'JustMoney pair': 'Пара JustMoney',
+    'SunSwap V4 Pool Manager': 'Менеджер пулов SunSwap V4',
+    'Manages the 4TEEN / TRX pool': 'Управляет пулом 4TEEN / TRX',
+    '4TEEN inventory for both routes': 'Запас 4TEEN для обеих веток',
+    'Legacy controller': 'Старый контроллер',
+    'Transfers old TRX to the new reserve': 'Переводит старые TRX в новый резерв',
+    'MIGRATED TRX': 'ПЕРЕНЕСЁННЫЕ TRX',
+    '90% goes to FourteenLiquidityReserve, 7% goes to FourteenController, and 3% goes to AirdropVault.':
+      '90% поступает в FourteenLiquidityReserve, 7% — в FourteenController и 3% — в AirdropVault.',
+    'Allocates the daily budget across two independent routes': 'Распределяет дневной бюджет между двумя независимыми ветками',
+    'The executor retains custody of the V4 position': 'Позиция V4 хранится у контракта-исполнителя',
+    'The executor retains custody of the JustMoney LP tokens': 'LP-токены JustMoney хранятся у контракта-исполнителя',
     ...FINAL_LOCALIZATION_SLICE_RU,
     ...PROTOCOL_MAP_SLICE_RU,
     ...FEEDBACK_SLICE_RU,
@@ -361,8 +374,8 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Use this screen to prepare a direct 4TEEN purchase with the selected signing wallet. Enter the TRX amount and the app shows the estimated 4TEEN you will receive before anything is signed.\n\nDirect buy is not a swap. FourteenToken mints 4TEEN by contract rules, locks the purchased batch for 14 days, and routes the incoming TRX across liquidity, controller-side accounting, and the airdrop rail.\n\nContinue opens the confirmation step. That is where the app builds the real transaction, checks resources, and only then asks for passcode or biometrics.':
       'На этом экране готовится прямая покупка 4TEEN выбранным кошельком с правом подписи. Введите сумму в TRX, и приложение заранее покажет, сколько 4TEEN вы примерно получите до подтверждения.\n\nПрямая покупка — это не обмен. FourteenToken выпускает 4TEEN по правилам контракта, блокирует купленную партию на 14 дней и распределяет входящий TRX между ликвидностью, учетом в контроллере и веткой эйрдропа.\n\nДальше откроется шаг подтверждения. Там приложение собирает реальную транзакцию, проверяет ресурсы и только потом просит код-пароль или биометрию.',
     'How liquidity routing works': 'Как устроена ликвидность',
-    'Direct 4TEEN buys send 90% of purchase TRX into the FourteenLiquidityController. That controller holds the liquidity-side TRX and enforces the release rules on-chain.\n\nLiquidity can execute once per UTC day when the controller balance is at least 100 TRX. The released amount is 6.43% of the controller balance, split 50/50 between the JustMoney executor and the Sun.io V3 executor.\n\nThe LiquidityBootstrapper prepares executor token balances from FourteenVault before calling the controller. Automation may trigger the flow, but the schedule, threshold, percentage, and split are enforced by contracts.':
-      'Прямые покупки 4TEEN отправляют 90% TRX от покупки в FourteenLiquidityController. Этот контроллер держит TRX на стороне ликвидности и применяет правила релиза прямо в сети.\n\nЛиквидность может запускаться один раз в UTC-день, когда баланс контроллера не меньше 100 TRX. Выпускаемая сумма составляет 6.43% баланса контроллера и делится 50/50 между исполнителем JustMoney и исполнителем Sun.io V3.\n\nLiquidityBootstrapper подготавливает токены для исполнителей из FourteenVault перед вызовом контроллера. Автоматизация может запускать этот сценарий, но расписание, порог, процент и деление закреплены в контрактах.',
+    'Direct 4TEEN buys send 90% of purchase TRX into the FourteenLiquidityReserve. That controller holds the liquidity-side TRX and enforces the release rules on-chain.\n\nLiquidity can execute once per UTC day when the controller balance is at least 100 TRX. The released amount is 6.43% of the controller balance, split 50/50 between the JustMoney executor and the SunSwap V4 executor.\n\nThe LiquidityBootstrapper prepares executor token balances from FourteenVault before calling the controller. Automation may trigger the flow, but the schedule, threshold, percentage, and split are enforced by contracts.':
+      'Прямые покупки 4TEEN отправляют 90% TRX от покупки в FourteenLiquidityReserve. Этот контроллер держит TRX на стороне ликвидности и применяет правила релиза прямо в сети.\n\nЛиквидность может запускаться один раз в UTC-день, когда баланс контроллера не меньше 100 TRX. Выпускаемая сумма составляет 6.43% баланса контроллера и делится 50/50 между исполнителем JustMoney и исполнителем SunSwap V4.\n\nLiquidityBootstrapper подготавливает токены для исполнителей из FourteenVault перед вызовом контроллера. Автоматизация может запускать этот сценарий, но расписание, порог, процент и деление закреплены в контрактах.',
     'How unlock timeline works': 'Как работает график разблокировки',
     'Every direct 4TEEN buy mints tokens immediately and then locks that batch for 14 days. This view tracks only direct buys tied to the selected wallet, not generic swap history.\n\nEach row shows the amount, UTC unlock time, live countdown, current lock state, and the Tronscan transaction behind the event. You can verify the buyer, amount, block time, and event path on-chain.\n\nWhen the countdown hits zero, the batch moves to Unlocked automatically and becomes free to move or swap. Use this as your release map: what is locked, what becomes liquid next, and when.':
       'Каждая прямая покупка 4TEEN сразу выпускает токены, а затем блокирует эту партию на 14 дней. Этот экран показывает только прямые покупки выбранного кошелька, а не всю историю обменов.\n\nВ каждой строке видны сумма, UTC-время разблокировки, текущий отсчет, статус блокировки и транзакция Tronscan, из которой пришло событие. Вы можете проверить покупателя, сумму, время блока и сам путь события в сети.\n\nКогда отсчет доходит до нуля, партия автоматически переходит в состояние «Разблокировано» и становится доступной для перевода или обмена. Используйте этот экран как карту разблокировки: что еще заблокировано, что откроется следующим и когда.',
@@ -982,7 +995,7 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'once per UTC day': 'один раз в сутки по UTC',
     'contract-enforced': 'правило контракта',
     'TARGET SPLIT': 'ДЕЛЕНИЕ ПО ИСПОЛНИТЕЛЯМ',
-    'JustMoney · Sun.io V3': 'JustMoney · Sun.io V3',
+    'JustMoney · SunSwap V4': 'JustMoney · SunSwap V4',
     'BOOTSTRAPPER': 'БУТСТРАППЕР',
     'DATE': 'ДАТА',
     'JUSTMONEY': 'JUSTMONEY',
@@ -996,16 +1009,16 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Token admin and referrals': 'Управление токеном и рефералами',
     'Controls token admin functions and stores ambassador state, buyer binding, reward accounting, and processed purchase IDs.':
       'Управляет функциями токена и хранит состояние амбассадоров, привязку покупателей, учет наград и уже обработанные ID покупок.',
-    'FourteenLiquidityController': 'FourteenLiquidityController',
+    'FourteenLiquidityReserve': 'FourteenLiquidityReserve',
     'Liquidity-side TRX router': 'TRX-контур ликвидности',
     'Receives the liquidity share, checks execution conditions, releases 6.43% of balance, then splits the release between DEX executors.':
       'Получает долю ликвидности, проверяет условия запуска, высвобождает 6.43% баланса и затем делит эту сумму между DEX-исполнителями.',
-    'LiquidityController holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.':
+    'Liquidity reserve holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.':
       'LiquidityController держит TRX на стороне ликвидности и жестко применяет в сети минимальный баланс, суточный ритм и правило релиза 6.43%.',
     'LiquidityBootstrapper prepares executor token balances from FourteenVault before triggering controller execution.':
       'LiquidityBootstrapper готовит токены для исполнительных контуров из FourteenVault перед запуском контроллера.',
-    'JustMoney Executor and Sun.io V3 Executor receive the split TRX release and perform the DEX-specific liquidity calls.':
-      'JustMoney Executor и Sun.io V3 Executor получают свою долю релиза TRX и выполняют вызовы ликвидности для своих DEX-маршрутов.',
+    'JustMoney Executor and SunSwap V4 Executor receive the split TRX release and perform the DEX-specific liquidity calls.':
+      'JustMoney Executor и SunSwap V4 Executor получают свою долю релиза TRX и выполняют вызовы ликвидности для своих DEX-маршрутов.',
     'Buyer sends TRX into FourteenToken': 'Покупатель отправляет TRX в FourteenToken',
     'The contract uses its primary token price to calculate how much 4TEEN should be minted.':
       'Контракт берет свою цену прямой покупки и рассчитывает, сколько 4TEEN нужно выпустить.',
@@ -1295,7 +1308,7 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'vault top-up + trigger': 'пополнение хранилища + запуск',
     'JustMoney executor': 'исполнитель JustMoney',
     'AMM liquidity path': 'путь AMM-ликвидности',
-    'Sun.io V3 executor': 'исполнитель Sun.io V3',
+    'SunSwap V4 executor': 'исполнитель SunSwap V4',
     'concentrated liquidity path': 'путь концентрированной ликвидности',
     'Open controller events': 'Открыть события контроллера',
     'Not set': 'Не задано',
@@ -1536,8 +1549,8 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'No emergency unlock function': 'Нет аварийной функции разблокировки',
     'No privileged role with lock-control power': 'Нет привилегированной роли с правом управлять блокировками',
     'Every direct buy routes value atomically by rule': 'Каждая прямая покупка распределяет стоимость одним атомарным действием по заданному правилу',
-    'Forwarded to FourteenLiquidityController for scheduled release and DEX execution flow.':
-      'Направляется в FourteenLiquidityController для планового релиза и исполнения на DEX.',
+    'Forwarded to FourteenLiquidityReserve for scheduled release and DEX execution flow.':
+      'Направляется в FourteenLiquidityReserve для планового релиза и исполнения на DEX.',
     'Forwarded to FourteenController for control, attribution, reward accounting, and ambassador settlement logic.':
       'Направляется в FourteenController для контроля, атрибуции, учета наград и логики расчетов амбассадоров.',
     'Forwarded to AirdropVault for staged ecosystem distribution and campaign infrastructure.':
@@ -1548,23 +1561,23 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'Routes 90% to the liquidity system': 'Направляет 90% в систему ликвидности',
     'Does not store liquidity funds long-term': 'Не хранит средства ликвидности долгосрочно',
     'Does not interact with DEXes directly': 'Не взаимодействует с DEX напрямую',
-    'Layer Two — FourteenLiquidityController': 'Второй слой — FourteenLiquidityController',
+    'Layer Two — FourteenLiquidityReserve': 'Второй слой — FourteenLiquidityReserve',
     'Accumulates TRX forwarded by the token contract': 'Накапливает TRX, который приходит из контракта токена',
     'Releases liquidity at most once per UTC day': 'Выпускает ликвидность максимум один раз за UTC день',
     'Calculates release amount from current balance': 'Рассчитывает объем релиза из текущего баланса',
     'Dispatches funds to DEX executors': 'Распределяет средства по DEX-исполнителям',
     'Daily release with hard conditions': 'Ежедневный выпуск по жестким условиям',
-    'Execution has not already occurred for the current UTC day': 'Исполнение еще не происходило в текущий UTC день',
+    'Each route can execute at most once per UTC day': 'Исполнение еще не происходило в текущий UTC день',
     'Controller balance meets the minimum threshold of 100 TRX': 'Баланс контроллера достигает минимального порога в 100 TRX',
     'A valid on-chain execution call is made': 'Выполняется корректный вызов в сети',
     'Daily release amount:': 'Ежедневный релиз:',
     '6.43% of the controller’s current TRX balance': '6.43% от текущего TRX-баланса контроллера',
     'Exchange-specific execution, isolated from core logic': 'Исполнение для конкретной биржи, изолированное от ядра логики',
-    'LiquidityExecutorSunV3': 'LiquidityExecutorSunV3',
-    'Reads current pool price from Sun.io V3': 'Читает текущую цену пула из Sun.io V3',
+    'SunV4LiquidityExecutor': 'SunV4LiquidityExecutor',
+    'Reads current pool price from SunSwap V4': 'Читает текущую цену пула из SunSwap V4',
     'Calculates token amount dynamically': 'Динамически рассчитывает количество токенов',
     'Adds liquidity in a concentrated-liquidity format': 'Добавляет ликвидность в формате concentrated liquidity',
-    'LiquidityExecutorJustMoney': 'LiquidityExecutorJustMoney',
+    'FourteenJustMoneyExecutor': 'FourteenJustMoneyExecutor',
     'Reads reserve balances from the pool': 'Читает резервы пула',
     'Calculates proportional token amount': 'Рассчитывает пропорциональное количество токенов',
     'Adds liquidity through the AMM router': 'Добавляет ликвидность через AMM-маршрутизатор',
@@ -2171,7 +2184,7 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'LiquidityController': 'LiquidityController',
     'LiquidityBootstrapper': 'LiquidityBootstrapper',
     'JustMoney Executor': 'JustMoney Executor',
-    'Sun.io V3 Executor': 'Sun.io V3 Executor',
+    'SunSwap V4 Executor': 'SunSwap V4 Executor',
     'FourteenVault': 'FourteenVault',
     'AirdropVault': 'AirdropVault',
     'TeamLockVault': 'TeamLockVault',
@@ -2196,9 +2209,9 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'The contracts and their jobs': 'Контракты и их роли',
     'token admin layer, ambassador/referral accounting': 'слой управления токеном и учета амбассадоров',
     '100 TRX threshold, once-per-day 6.43% release': 'порог 100 TRX и суточный релиз 6.43%',
-    'prepares executor token balances, then triggers controller': 'готовит токены для исполнительных контуров, а затем запускает контроллер',
+    'prepares token balances and attempts both routes independently': 'готовит токены для исполнительных контуров, а затем запускает контроллер',
     'JustMoney liquidity execution path': 'путь исполнения ликвидности через JustMoney',
-    'Sun.io V3 liquidity execution path': 'путь исполнения ликвидности через Sun.io V3',
+    'SunSwap V4 liquidity execution path': 'путь исполнения ликвидности через SunSwap V4',
     'liquidity reserve tokens': 'резерв токенов ликвидности',
     'community distribution reserve': 'резерв распределения сообщества',
     'team allocation lock vault': 'хранилище блокировки командной аллокации',
@@ -2490,8 +2503,8 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'How send works': 'Yuborish qanday ishlaydi',
     'How direct buy works': 'To‘g‘ridan-to‘g‘ri xarid qanday ishlaydi',
     'How liquidity routing works': 'Likvidlik yo‘nalishi qanday ishlaydi',
-    'Direct 4TEEN buys send 90% of purchase TRX into the FourteenLiquidityController. That controller holds the liquidity-side TRX and enforces the release rules on-chain.\n\nLiquidity can execute once per UTC day when the controller balance is at least 100 TRX. The released amount is 6.43% of the controller balance, split 50/50 between the JustMoney executor and the Sun.io V3 executor.\n\nThe LiquidityBootstrapper prepares executor token balances from FourteenVault before calling the controller. Automation may trigger the flow, but the schedule, threshold, percentage, and split are enforced by contracts.':
-      'To‘g‘ridan-to‘g‘ri 4TEEN buy’lari purchase TRX’ning 90% qismini FourteenLiquidityController ichiga yuboradi. Shu controller liquidity tarafidagi TRX’ni ushlab turadi va release qoidalarini on-chain majbur qiladi.\n\nLiquidity UTC bo‘yicha kuniga bir marta execute bo‘lishi mumkin, agar controller balansi kamida 100 TRX bo‘lsa. Release miqdori controller balansining 6.43% ini tashkil qiladi va JustMoney executor hamda Sun.io V3 executor o‘rtasida 50/50 bo‘linadi.\n\nLiquidityBootstrapper controller’ni chaqirishdan oldin FourteenVault’dan executor token balanslarini tayyorlaydi. Automation oqimni ishga tushirishi mumkin, lekin jadval, threshold, foiz va split kontraktlar bilan majbur qilingan.',
+    'Direct 4TEEN buys send 90% of purchase TRX into the FourteenLiquidityReserve. That controller holds the liquidity-side TRX and enforces the release rules on-chain.\n\nLiquidity can execute once per UTC day when the controller balance is at least 100 TRX. The released amount is 6.43% of the controller balance, split 50/50 between the JustMoney executor and the SunSwap V4 executor.\n\nThe LiquidityBootstrapper prepares executor token balances from FourteenVault before calling the controller. Automation may trigger the flow, but the schedule, threshold, percentage, and split are enforced by contracts.':
+      'To‘g‘ridan-to‘g‘ri 4TEEN buy’lari purchase TRX’ning 90% qismini FourteenLiquidityReserve ichiga yuboradi. Shu controller liquidity tarafidagi TRX’ni ushlab turadi va release qoidalarini on-chain majbur qiladi.\n\nLiquidity UTC bo‘yicha kuniga bir marta execute bo‘lishi mumkin, agar controller balansi kamida 100 TRX bo‘lsa. Release miqdori controller balansining 6.43% ini tashkil qiladi va JustMoney executor hamda SunSwap V4 executor o‘rtasida 50/50 bo‘linadi.\n\nLiquidityBootstrapper controller’ni chaqirishdan oldin FourteenVault’dan executor token balanslarini tayyorlaydi. Automation oqimni ishga tushirishi mumkin, lekin jadval, threshold, foiz va split kontraktlar bilan majbur qilingan.',
     'How unlock timeline works': 'Qulf ochilish jadvali qanday ishlaydi',
     'How ambassador registration works': 'Ambassador ro‘yxatdan o‘tishi qanday ishlaydi',
     'How ambassador cabinet works': 'Ambassador kabineti qanday ishlaydi',
@@ -2802,8 +2815,8 @@ export const dictionaries: Partial<Record<AppLanguageCode, Record<string, string
     'How send works': 'Gönderim nasıl çalışır',
     'How direct buy works': 'Doğrudan alım nasıl çalışır',
     'How liquidity routing works': 'Likidite yönlendirmesi nasıl çalışır',
-    'Direct 4TEEN buys send 90% of purchase TRX into the FourteenLiquidityController. That controller holds the liquidity-side TRX and enforces the release rules on-chain.\n\nLiquidity can execute once per UTC day when the controller balance is at least 100 TRX. The released amount is 6.43% of the controller balance, split 50/50 between the JustMoney executor and the Sun.io V3 executor.\n\nThe LiquidityBootstrapper prepares executor token balances from FourteenVault before calling the controller. Automation may trigger the flow, but the schedule, threshold, percentage, and split are enforced by contracts.':
-      'Doğrudan 4TEEN buy işlemleri purchase TRX’in %90’ını FourteenLiquidityController içine gönderir. Bu controller likidite tarafındaki TRX’i tutar ve release kurallarını on-chain olarak uygular.\n\nLikidite, controller bakiyesi en az 100 TRX olduğunda UTC gün başına bir kez execute olabilir. Release edilen miktar controller bakiyesinin %6.43’üdür ve JustMoney executor ile Sun.io V3 executor arasında 50/50 bölünür.\n\nLiquidityBootstrapper, controller çağrılmadan önce FourteenVault içinden executor token bakiyelerini hazırlar. Automation akışı tetikleyebilir, ancak takvim, eşik, yüzde ve split kontratlar tarafından uygulanır.',
+    'Direct 4TEEN buys send 90% of purchase TRX into the FourteenLiquidityReserve. That controller holds the liquidity-side TRX and enforces the release rules on-chain.\n\nLiquidity can execute once per UTC day when the controller balance is at least 100 TRX. The released amount is 6.43% of the controller balance, split 50/50 between the JustMoney executor and the SunSwap V4 executor.\n\nThe LiquidityBootstrapper prepares executor token balances from FourteenVault before calling the controller. Automation may trigger the flow, but the schedule, threshold, percentage, and split are enforced by contracts.':
+      'Doğrudan 4TEEN buy işlemleri purchase TRX’in %90’ını FourteenLiquidityReserve içine gönderir. Bu controller likidite tarafındaki TRX’i tutar ve release kurallarını on-chain olarak uygular.\n\nLikidite, controller bakiyesi en az 100 TRX olduğunda UTC gün başına bir kez execute olabilir. Release edilen miktar controller bakiyesinin %6.43’üdür ve JustMoney executor ile SunSwap V4 executor arasında 50/50 bölünür.\n\nLiquidityBootstrapper, controller çağrılmadan önce FourteenVault içinden executor token bakiyelerini hazırlar. Automation akışı tetikleyebilir, ancak takvim, eşik, yüzde ve split kontratlar tarafından uygulanır.',
     'How unlock timeline works': 'Kilit açılış takvimi nasıl çalışır',
     'How ambassador registration works': 'Ambassador kaydı nasıl çalışır',
     'How ambassador cabinet works': 'Ambassador paneli nasıl çalışır',

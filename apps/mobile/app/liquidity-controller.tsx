@@ -15,13 +15,22 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useI18n } from '../src/i18n';
 import { useNotice } from '../src/notice/notice-provider';
 import {
+  LEGACY_LIQUIDITY_CONTROLLER_ADDRESS,
+  LEGACY_LIQUIDITY_CONTROLLER_URL,
   LIQUIDITY_BOOTSTRAPPER_CONTRACT_URL,
+  LIQUIDITY_FOURTEEN_VAULT_ADDRESS,
+  LIQUIDITY_FOURTEEN_VAULT_URL,
+  LIQUIDITY_JUSTMONEY_PAIR_ADDRESS,
+  LIQUIDITY_JUSTMONEY_PAIR_URL,
+  LIQUIDITY_SUN_V4_POOL_ID,
+  LIQUIDITY_SUN_V4_POOL_MANAGER_ADDRESS,
+  LIQUIDITY_SUN_V4_POOL_MANAGER_URL,
   LIQUIDITY_CONTRACT_EVENTS_URL,
   LIQUIDITY_CONTROLLER_CONTRACT_URL,
   LIQUIDITY_INFO_TEXT,
   LIQUIDITY_INFO_TITLE,
   LIQUIDITY_JUSTMONEY_EXECUTOR_CONTRACT_URL,
-  LIQUIDITY_SUN_V3_EXECUTOR_CONTRACT_URL,
+  LIQUIDITY_SUN_V4_EXECUTOR_CONTRACT_URL,
   formatLiquidityDate,
   formatLiquidityTrx,
   loadLiquidityControllerSnapshot,
@@ -196,7 +205,7 @@ export default function LiquidityControllerScreen() {
   const contractLinks = useMemo(
     () => [
       {
-        label: t('Controller'),
+        label: t('Liquidity reserve'),
         address: snapshot?.controllerAddress || '',
         body: t('release rules'),
         url: LIQUIDITY_CONTROLLER_CONTRACT_URL,
@@ -214,17 +223,41 @@ export default function LiquidityControllerScreen() {
         url: LIQUIDITY_JUSTMONEY_EXECUTOR_CONTRACT_URL,
       },
       {
-        label: t('Sun.io V3 executor'),
-        address: snapshot?.sunV3ExecutorAddress || '',
+        label: t('SunSwap V4 executor'),
+        address: snapshot?.sunV4ExecutorAddress || '',
         body: t('concentrated liquidity path'),
-        url: LIQUIDITY_SUN_V3_EXECUTOR_CONTRACT_URL,
+        url: LIQUIDITY_SUN_V4_EXECUTOR_CONTRACT_URL,
+      },
+      {
+        label: t('JustMoney pair'),
+        address: LIQUIDITY_JUSTMONEY_PAIR_ADDRESS,
+        body: '4TEEN / TRX',
+        url: LIQUIDITY_JUSTMONEY_PAIR_URL,
+      },
+      {
+        label: t('SunSwap V4 Pool Manager'),
+        address: LIQUIDITY_SUN_V4_POOL_MANAGER_ADDRESS,
+        body: t('Manages the 4TEEN / TRX pool'),
+        url: LIQUIDITY_SUN_V4_POOL_MANAGER_URL,
+      },
+      {
+        label: 'FourteenVault',
+        address: LIQUIDITY_FOURTEEN_VAULT_ADDRESS,
+        body: t('4TEEN inventory for both routes'),
+        url: LIQUIDITY_FOURTEEN_VAULT_URL,
+      },
+      {
+        label: t('Legacy controller'),
+        address: LEGACY_LIQUIDITY_CONTROLLER_ADDRESS,
+        body: t('Transfers old TRX to the new reserve'),
+        url: LEGACY_LIQUIDITY_CONTROLLER_URL,
       },
     ],
     [
       snapshot?.bootstrapperAddress,
       snapshot?.controllerAddress,
       snapshot?.justMoneyExecutorAddress,
-      snapshot?.sunV3ExecutorAddress,
+      snapshot?.sunV4ExecutorAddress,
       t,
     ]
   );
@@ -378,7 +411,7 @@ export default function LiquidityControllerScreen() {
           <View style={styles.detailCard}>
             <Text style={styles.detailLabel}>{t('TARGET SPLIT')}</Text>
             <Text style={styles.detailValueSmall}>50 / 50</Text>
-            <Text style={styles.detailSubvalue}>{t('JustMoney · Sun.io V3')}</Text>
+            <Text style={styles.detailSubvalue}>{t('JustMoney · SunSwap V4')}</Text>
           </View>
 
           <View style={styles.detailCard}>
@@ -413,6 +446,12 @@ export default function LiquidityControllerScreen() {
                 </View>
               </TouchableOpacity>
             ))}
+          </View>
+          <View style={styles.contractCard}>
+            <Text style={styles.contractLabel}>SunSwap V4 Pool ID</Text>
+            <Text selectable style={styles.contractAddress}>
+              {LIQUIDITY_SUN_V4_POOL_ID}
+            </Text>
           </View>
         </View>
 
@@ -478,7 +517,7 @@ export default function LiquidityControllerScreen() {
                   </View>
 
                   <View style={styles.historyMetricCard}>
-                    <Text style={styles.historyMetricLabel}>{t('SUN.IO')}</Text>
+                    <Text style={styles.historyMetricLabel}>SunSwap V4</Text>
                     <Text style={styles.historyMetricPrimary}>
                       {formatLiquidityTrx(event.sunIoTrx)}
                     </Text>
@@ -499,7 +538,7 @@ export default function LiquidityControllerScreen() {
 
         <View style={styles.historyHead}>
           <View>
-            <Text style={styles.historyEyebrow}>{t('TRX RECEIVED')}</Text>
+            <Text style={styles.historyEyebrow}>{t('MIGRATED TRX')}</Text>
           </View>
         </View>
 

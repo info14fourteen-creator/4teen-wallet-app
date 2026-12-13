@@ -27,10 +27,10 @@ const AIRDROP_VAULT_CONTRACT = env.AIRDROP_VAULT_CONTRACT || 'TV6eXKWCsZ15c3Svz3
 const FOURTEEN_CONTROLLER_CONTRACT =
   env.FOURTEEN_CONTROLLER_CONTRACT || 'TF8yhohRfMxsdVRr7fFrYLh5fxK8sAFkeZ';
 const FOURTEEN_TOKEN_CONTRACT = env.FOURTEEN_TOKEN_CONTRACT || 'TMLXiCW2ZAkvjmn79ZXa4vdHX5BE3n9x4A';
-const LIQUIDITY_CONTROLLER_CONTRACT = env.LIQUIDITY_CONTROLLER_CONTRACT || 'TVKBLwg222skKnZ3F3boTiH35KC7nvYEuZ';
-const LIQUIDITY_BOOTSTRAPPER_CONTRACT = env.LIQUIDITY_BOOTSTRAPPER_CONTRACT || 'TWfUee6qFV91t7KbFdYLEfpi8nprUaJ7dc';
-const JUSTMONEY_EXECUTOR_CONTRACT = env.JUSTMONEY_EXECUTOR_CONTRACT || 'TWrz68MRTf1m9vv8xpcdMD4z9kjBxiHw7F';
-const SUN_V3_EXECUTOR_CONTRACT = env.SUN_V3_EXECUTOR_CONTRACT || 'TU8EwEWg4K594zwThvhTZxqzEuEYuR46xh';
+const LIQUIDITY_CONTROLLER_CONTRACT = env.LIQUIDITY_RESERVE_CONTRACT || 'TMFqgRByEUNRXdnoj5pH1wtJwb5TwwMhtV';
+const LIQUIDITY_BOOTSTRAPPER_CONTRACT = env.LIQUIDITY_V2_BOOTSTRAPPER_CONTRACT || 'TF1HfU8fwr4h8pm3nKnf9id7y3FEpaUvWa';
+const JUSTMONEY_EXECUTOR_CONTRACT = env.JUSTMONEY_V2_EXECUTOR_CONTRACT || 'TZ5RrjwqqEgJg1eSq16k7j43eofGeokrok';
+const SUN_V4_EXECUTOR_CONTRACT = env.SUN_V4_EXECUTOR_CONTRACT || 'TVMRkwNwYw7mPgyeb5kJih3WrnQ2Bo6jgr';
 const FOURTEEN_VAULT_CONTRACT = env.FOURTEEN_VAULT_CONTRACT || 'TNwkuHA727RZGtpbowH7q5B1yZWk2JEZTq';
 const TEAM_LOCK_VAULT_CONTRACT = env.TEAM_LOCK_VAULT_CONTRACT || 'TYBfbgvMW6awPdZfSSwWoEX3nJjrKWZS3h';
 
@@ -958,24 +958,28 @@ async function buildLiquiditySnapshot() {
     targetBHex,
     minBalanceHex,
     dailyPercentHex,
-    percentDividerHex
+    executedLanesHex,
+    laneAPreviewHex,
+    laneBPreviewHex
   ] = await Promise.all([
-    fetchContractEvents(LIQUIDITY_CONTROLLER_CONTRACT, 'LiquidityExecuted', LIQUIDITY_MAX_EXECUTION_ROWS),
-    fetchContractEvents(LIQUIDITY_CONTROLLER_CONTRACT, 'TRXReceived', 1),
+    fetchContractEvents(LIQUIDITY_BOOTSTRAPPER_CONTRACT, 'LaneExecuted', LIQUIDITY_MAX_EXECUTION_ROWS),
+    fetchContractEvents(LIQUIDITY_CONTROLLER_CONTRACT, 'LegacyTrancheReceived', 2),
     fetchAccountBalanceSun(LIQUIDITY_CONTROLLER_CONTRACT),
-    triggerConstant('lastExecutionDay()', LIQUIDITY_CONTROLLER_CONTRACT),
-    triggerConstant('targetA()', LIQUIDITY_CONTROLLER_CONTRACT),
-    triggerConstant('targetB()', LIQUIDITY_CONTROLLER_CONTRACT),
+    triggerConstant('budgetDay()', LIQUIDITY_CONTROLLER_CONTRACT),
+    triggerConstant('executors(uint256)', LIQUIDITY_BOOTSTRAPPER_CONTRACT, '0'.repeat(64)),
+    triggerConstant('executors(uint256)', LIQUIDITY_BOOTSTRAPPER_CONTRACT, '1'.padStart(64, '0')),
     triggerConstant('MIN_BALANCE()', LIQUIDITY_CONTROLLER_CONTRACT),
-    triggerConstant('DAILY_PERCENT()', LIQUIDITY_CONTROLLER_CONTRACT),
-    triggerConstant('PERCENT_DIVIDER()', LIQUIDITY_CONTROLLER_CONTRACT)
+    triggerConstant('DAILY_BPS()', LIQUIDITY_CONTROLLER_CONTRACT),
+    triggerConstant('executedLanes()', LIQUIDITY_CONTROLLER_CONTRACT),
+    triggerConstant('preview(uint8)', LIQUIDITY_CONTROLLER_CONTRACT, '0'.repeat(64)),
+    triggerConstant('preview(uint8)', LIQUIDITY_CONTROLLER_CONTRACT, '1'.padStart(64, '0'))
   ]);
 
   const targetAAddress = normalizeHex(targetAHex) ? tronHexToBase58(targetAHex) : JUSTMONEY_EXECUTOR_CONTRACT;
-  const targetBAddress = normalizeHex(targetBHex) ? tronHexToBase58(targetBHex) : SUN_V3_EXECUTOR_CONTRACT;
+  const targetBAddress = normalizeHex(targetBHex) ? tronHexToBase58(targetBHex) : SUN_V4_EXECUTOR_CONTRACT;
   const minBalanceRaw = hexToBigInt(minBalanceHex);
   const dailyPercentRaw = hexToBigInt(dailyPercentHex);
-  const percentDividerRaw = hexToBigInt(percentDividerHex);
+  const percentDividerRaw = 10_000n;
   const lastExecutionDayRaw = hexToBigInt(lastExecutionDayHex);
 
   const [fourteenVaultBalanceRaw, targetABalanceRaw, targetBBalanceRaw] = await Promise.all([
@@ -984,43 +988,52 @@ async function buildLiquiditySnapshot() {
     readTokenBalance(targetBAddress)
   ]);
 
-  const operations = (executionPayload.data || [])
-    .map((row) => {
-      const result = row?.result || {};
-      const txId = String(row?.transaction_id || '').trim();
-      const happenedAt = normalizeTimestamp(row?.block_timestamp);
-      const totalRaw = BigInt(String(result.totalAmount ?? result['1'] ?? '0'));
-      const amountARaw = BigInt(String(result.amountA ?? result['2'] ?? '0'));
-      const amountBRaw = BigInt(String(result.amountB ?? result['3'] ?? '0'));
-      const day = Number(result.day ?? result['0'] ?? 0);
-
-      if (!txId || happenedAt <= 0 || totalRaw <= BigInt(0)) return null;
-
-      return {
-        day: Number.isFinite(day) ? day : 0,
-        happenedAt,
-        justMoneyTrxDisplay: formatSunAmount(amountARaw),
-        sunV3TrxDisplay: formatSunAmount(amountBRaw),
-        totalTrxDisplay: formatSunAmount(totalRaw),
-        txId,
-        txUrl: `https://tronscan.org/#/transaction/${txId}`
-      };
-    })
-    .filter(Boolean)
-    .slice(0, LIQUIDITY_MAX_EXECUTION_ROWS);
+  const executionsByTransaction = new Map();
+  for (const row of executionPayload.data || []) {
+    const result = row?.result || {};
+    const txId = String(row?.transaction_id || '').trim();
+    const happenedAt = normalizeTimestamp(row?.block_timestamp);
+    const amount = BigInt(String(result.amount ?? result['2'] ?? '0'));
+    const lane = Number(result.lane ?? result['0']);
+    if (!txId || happenedAt <= 0 || amount <= 0n || (lane !== 0 && lane !== 1)) continue;
+    const execution = executionsByTransaction.get(txId) || {
+      txId,
+      happenedAt,
+      day: Math.floor(happenedAt / DAY_MS),
+      amounts: [0n, 0n]
+    };
+    execution.amounts[lane] += amount;
+    executionsByTransaction.set(txId, execution);
+  }
+  const operations = [...executionsByTransaction.values()]
+    .slice(0, LIQUIDITY_MAX_EXECUTION_ROWS)
+    .map(({ txId, happenedAt, day, amounts: [justMoney, sunV4] }) => ({
+      day,
+      happenedAt,
+      justMoneyTrxDisplay: formatSunAmount(justMoney),
+      sunV4TrxDisplay: formatSunAmount(sunV4),
+      sunV3TrxDisplay: formatSunAmount(sunV4),
+      totalTrxDisplay: formatSunAmount(justMoney + sunV4),
+      txId,
+      txUrl: `https://tronscan.org/#/transaction/${txId}`
+    }));
 
   const latestFundingRow = fundingPayload.data?.[0];
-  const latestFundingRaw = BigInt(String(latestFundingRow?.result?.amount ?? latestFundingRow?.result?.['1'] ?? '0'));
+  const latestFundingRaw = (fundingPayload.data || [])
+    .filter((row) => row.transaction_id === latestFundingRow?.transaction_id)
+    .reduce((total, row) => total + BigInt(String(row.result?.amount ?? row.result?.['0'] ?? '0')), 0n);
   const latestFundingAt = normalizeTimestamp(latestFundingRow?.block_timestamp);
-  const nextReleaseRaw =
-    controllerBalanceRaw >= minBalanceRaw && percentDividerRaw > BigInt(0)
-      ? (controllerBalanceRaw * dailyPercentRaw) / percentDividerRaw
-      : BigInt(0);
-  const windowState = describeLiquidityWindowState({
-    balanceRaw: controllerBalanceRaw,
-    minBalanceRaw,
-    lastExecutionDay: lastExecutionDayRaw
-  });
+  const nextReleaseRaw = hexToBigInt(laneAPreviewHex) + hexToBigInt(laneBPreviewHex);
+  const today = BigInt(Math.floor(Date.now() / DAY_MS));
+  const windowState = nextReleaseRaw > 0n
+    ? { state: 'ready', nextWindowAt: Number(today) * DAY_MS }
+    : describeLiquidityWindowState({
+      balanceRaw: controllerBalanceRaw,
+      minBalanceRaw,
+      lastExecutionDay: lastExecutionDayRaw === today && hexToBigInt(executedLanesHex) === 3n
+        ? today
+        : 0n
+    });
 
   return {
     controllerAddress: LIQUIDITY_CONTROLLER_CONTRACT,
@@ -1067,7 +1080,7 @@ async function buildLiquiditySnapshot() {
         balanceRaw: targetBBalanceRaw.toString(),
         href: `https://tronscan.org/#/contract/${targetBAddress}`,
         role: 'Executor-side 4TEEN buffer for the Sun.io V3 path.',
-        title: 'Sun.io V3 Executor'
+        title: 'SunSwap V4 Executor'
       }
     ],
     splitLabel: '50 / 50'
@@ -1099,7 +1112,7 @@ async function buildVerificationSnapshot() {
     triggerConstant('getFourteenLiquidityPool()', FOURTEEN_CONTROLLER_CONTRACT),
     triggerConstant('getFourteenAirdropAddress()', FOURTEEN_CONTROLLER_CONTRACT),
     triggerConstant('owner()', FOURTEEN_CONTROLLER_CONTRACT),
-    triggerConstant('owner()', LIQUIDITY_CONTROLLER_CONTRACT)
+    triggerConstant('administrator()', LIQUIDITY_CONTROLLER_CONTRACT)
   ]);
 
   const [
@@ -1188,8 +1201,8 @@ async function buildVerificationSnapshot() {
         : '',
     liquidityPoolAddress:
       liquidityPoolResult.status === 'fulfilled'
-        ? toAddress(liquidityPoolResult.value) || LIQUIDITY_BOOTSTRAPPER_CONTRACT
-        : LIQUIDITY_BOOTSTRAPPER_CONTRACT,
+        ? toAddress(liquidityPoolResult.value) || LIQUIDITY_CONTROLLER_CONTRACT
+        : LIQUIDITY_CONTROLLER_CONTRACT,
     airdropAddress:
       airdropAddressResult.status === 'fulfilled'
         ? toAddress(airdropAddressResult.value) || AIRDROP_VAULT_CONTRACT
@@ -1197,9 +1210,10 @@ async function buildVerificationSnapshot() {
     justMoneyExecutorAddress:
       liquidity.reserves.find((item) => item.title === 'JustMoney Executor')?.address ||
       JUSTMONEY_EXECUTOR_CONTRACT,
+    sunV4ExecutorAddress: SUN_V4_EXECUTOR_CONTRACT,
     sunV3ExecutorAddress:
-      liquidity.reserves.find((item) => item.title === 'Sun.io V3 Executor')?.address ||
-      SUN_V3_EXECUTOR_CONTRACT,
+      liquidity.reserves.find((item) => item.title === 'SunSwap V4 Executor')?.address ||
+      SUN_V4_EXECUTOR_CONTRACT,
     ambassadorsCount: ambassador.system.ambassadorsCount,
     activeAmbassadorsCount: ambassador.system.activeAmbassadorsCount,
     boundBuyersCount: ambassador.system.boundBuyersCount,
