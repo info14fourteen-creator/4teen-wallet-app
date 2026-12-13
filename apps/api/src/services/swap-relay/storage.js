@@ -33,7 +33,11 @@ const publicColumns = `id, state, stage, expires_at, swap_hash, order_id, paymen
 // acknowledge a stop or allow another dispatch while this marker is live.
 const noLiveDispatch = `(NOT (journal ? 'dispatching') OR
   (journal #>> '{dispatching,expiration}')::bigint <= extract(epoch FROM clock_timestamp()) * 1000)`;
-function createStore(pool, codec, { outgoingPush = () => false } = {}) {
+const siblingRows = async (db, wallet, id = '') => (await db.query(`SELECT id, reservation,
+    COALESCE(journal->>'kind','swap') AS kind, journal ? 'payment' AS payment_attempted
+    FROM wallet_swap_relay WHERE wallet=$1 AND state='pending' AND id<>$2`, [wallet, id])).rows;
+const walletLockSql = 'hashtextextended($1, 406072)';
+function createStore(pool, codec, { outgoingPush = () => false, reserve } = {}) {
   const retainSql = `DELETE FROM wallet_swap_relay WHERE state <> 'pending' AND updated_at < now() - interval '30 days'`;
   async function status(id, secret) {
     const result = await pool.query(`SELECT ${publicColumns} FROM wallet_swap_relay
@@ -42,6 +46,7 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
   }
   return {
     status,
+    async reservations(wallet) { return reserve ? siblingRows(pool, wallet) : []; },
     async accept(envelope, secret) {
       const { id, wallet, order, steps, expiresAt, feeBudgetSun } = envelope;
       const kind = envelope.kind ?? 'swap';
@@ -53,22 +58,45 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
           const tx = steps[name];
           return tx ? [tx.txID, tx.signature] : null;
         })]));
-      const result = await pool.query(`INSERT INTO wallet_swap_relay
-        (id,wallet,access_digest,fingerprint,order_id,payment_hash,swap_hash,expires_at,payload,stage,journal)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb)
+      const access = digest(secret);
+      const lookup = async db => (await db.query(`SELECT ${publicColumns} FROM wallet_swap_relay
+        WHERE id = $1 AND access_digest = $2 AND fingerprint = $3`, [id, access, fingerprint])).rows[0] ?? null;
+      const insert = async (db, reservation) => (await db.query(`INSERT INTO wallet_swap_relay
+        (id,wallet,access_digest,fingerprint,order_id,payment_hash,swap_hash,expires_at,payload,stage,journal${reserve ? ',reservation' : ''})
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb${reserve ? ',$12::jsonb' : ''})
         ON CONFLICT DO NOTHING RETURNING ${publicColumns}`,
-      [id, wallet, digest(secret), fingerprint, order?.id ?? null, steps.payment?.txID ?? null,
+      [id, wallet, access, fingerprint, order?.id ?? null, steps.payment?.txID ?? null,
         steps.swap.txID, new Date(expiresAt), codec.seal(id, envelope),
         steps.payment ? 'payment' : steps.approval ? 'approval' : 'swap',
-        JSON.stringify(send ? { kind, transfer: { ...envelope.intent, wallet } } : typed ? { kind } : {})]);
-      if (result.rows[0]) return result.rows[0];
-      const existing = await pool.query(`SELECT ${publicColumns} FROM wallet_swap_relay
-        WHERE id = $1 AND access_digest = $2 AND fingerprint = $3`, [id, digest(secret), fingerprint]);
-      return existing.rows[0] ?? null;
+        JSON.stringify(send ? { kind, transfer: { ...envelope.intent, wallet } } : typed ? { kind } : {}),
+        ...(reserve ? [JSON.stringify(reservation)] : [])])).rows[0] ?? lookup(db);
+      if (!reserve) return insert(pool);
+      const db = await pool.connect();
+      let broken = false;
+      try {
+        await db.query('BEGIN');
+        await db.query(`SELECT pg_advisory_xact_lock(${walletLockSql})`, [wallet]);
+        let row = await lookup(db);
+        if (!row) {
+          const siblings = await siblingRows(db, wallet);
+          // Pre-migration jobs remain recoverable, but their unknown spend is
+          // never shared with a newly accepted operation.
+          if (!siblings.some(pending => pending.kind === kind || !pending.reservation)) {
+            const reservation = await reserve(envelope, siblings);
+            if (reservation) row = await insert(db, reservation);
+          }
+        }
+        await db.query('COMMIT');
+        return row;
+      } catch (error) {
+        try { await db.query('ROLLBACK'); } catch { broken = true; }
+        throw error;
+      } finally { db.release(broken); }
     },
     async cancel(id, secret) {
       const result = await pool.query(`UPDATE wallet_swap_relay SET
           state = CASE WHEN journal ?| ARRAY['payment', 'approval'] THEN 'pending' ELSE 'cancelled' END,
+          ${reserve ? "reservation = CASE WHEN journal ?| ARRAY['payment', 'approval'] THEN reservation ELSE NULL END," : ''}
           journal = journal || '{"stopRequested":true}'::jsonb,
           payload = NULL, next_run_at = now(), updated_at = now()
         WHERE id = $1 AND access_digest = $2 AND state = 'pending'
@@ -84,12 +112,13 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
     async withJob(id, run) {
       const db = await pool.connect();
       let locked = false;
+      let broken = false;
       try {
         // Session lock covers readiness, durable claim and dispatch. An
         // abandoned process releases it with its PostgreSQL connection.
         const lock = await db.query('SELECT pg_try_advisory_lock(hashtextextended($1, 406071)) AS ok', [id]);
         if (!(locked = lock.rows[0].ok)) return;
-        const { rows: [row] } = await db.query(`SELECT payload,journal,stage,swap_hash,expires_at FROM wallet_swap_relay
+        const { rows: [row] } = await db.query(`SELECT wallet,payload,journal,stage,swap_hash,expires_at FROM wallet_swap_relay
           WHERE id = $1 AND state = 'pending' AND next_run_at <= now()`, [id]);
         if (!row) return;
         const claim = async (stage, tx, now, dispatch) => {
@@ -111,11 +140,22 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
           return true;
         };
         const envelope = row.payload ? codec.open(id, row.payload) : null;
-        const outcome = await run(envelope, row.journal, claim, row);
+        const withWallet = async work => {
+          if (!reserve) return work([]);
+          const lock = await db.query(`SELECT pg_try_advisory_lock(${walletLockSql}) AS ok`, [row.wallet]);
+          if (!lock.rows[0].ok) return false;
+          try { return await work(await siblingRows(db, row.wallet, id)); }
+          finally {
+            try { await db.query(`SELECT pg_advisory_unlock(${walletLockSql})`, [row.wallet]); }
+            catch { broken = true; }
+          }
+        };
+        const outcome = await run(envelope, row.journal, claim, row, withWallet);
         if (!outcome) return;
         const patch = Object.fromEntries(['paymentOutcome', 'approvalOutcome', 'reconcileOnly']
           .filter(key => Object.hasOwn(outcome, key)).map(key => [key, outcome[key]]));
         const update = `UPDATE wallet_swap_relay SET state = $2, stage = $3,
+          ${reserve ? "reservation = CASE WHEN $2 = 'pending' THEN reservation ELSE NULL END," : ''}
           payload = CASE WHEN $2 <> 'pending' OR expires_at <= now() OR $6::jsonb ? 'reconcileOnly' THEN NULL ELSE payload END,
           next_run_at = now() + make_interval(secs => $4), updated_at = now(),
           journal = ((CASE WHEN $5::boolean THEN jsonb_set(journal, '{swapIncluded}', 'true'::jsonb)
@@ -145,7 +185,6 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
           WHERE d.outgoing AND d.expires_at>now() AND d.start_ms<=$9 AND d.outgoing_start_ms<=$9`,
         [...args, outcome.state === 'confirmed' ? 'success' : 'error', outcome.timestamp]);
       } finally {
-        let broken = false;
         if (locked) {
           try { await db.query('SELECT pg_advisory_unlock(hashtextextended($1, 406071))', [id]); }
           catch { broken = true; }

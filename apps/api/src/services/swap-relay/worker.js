@@ -40,15 +40,18 @@ async function advanceActive(job, journal, io) {
       return { state: (status === 'absent' || !journal[stage]) ? 'expired' : 'pending',
         stage: journal.approval && stage === 'payment' ? 'approval' : stage };
     if (journal[stage] && now < journal[stage].attemptedAt + RETRY_DELAY_MS) return { state: 'pending', stage };
-    if (!await io.readiness(stage, tx)) return { state: 'pending', stage };
-    const dispatchAt = io.now();
-    if (dispatchAt + DISPATCH_MARGIN_MS >= expiresAt) return { state: 'pending', stage };
-    // Storage brackets the network call with a durable dispatch marker. A
-    // cancelled or ambiguous job must never acquire a new send authorization.
-    await io.claimDispatch(stage, tx, dispatchAt, async () => {
-      if (io.now() + DISPATCH_MARGIN_MS >= expiresAt) return;
-      try { await io.submit(stage, tx); } catch { /* transport result is not finality */ }
-    });
+    const dispatch = async (siblings = []) => {
+      if (!await io.readiness(stage, tx, siblings)) return;
+      const dispatchAt = io.now();
+      if (dispatchAt + DISPATCH_MARGIN_MS >= expiresAt) return;
+      // Storage brackets the network call with a durable dispatch marker. A
+      // cancelled or ambiguous job must never acquire a new send authorization.
+      await io.claimDispatch(stage, tx, dispatchAt, async () => {
+        if (io.now() + DISPATCH_MARGIN_MS >= expiresAt) return;
+        try { await io.submit(stage, tx); } catch { /* transport result is not finality */ }
+      });
+    };
+    if (io.withWallet) await io.withWallet(dispatch); else await dispatch();
     return { state: 'pending', stage };
   }
   return { state: 'pending', stage: 'swap' };

@@ -27,10 +27,10 @@ const AIRDROP_VAULT_CONTRACT = env.AIRDROP_VAULT_CONTRACT || 'TV6eXKWCsZ15c3Svz3
 const FOURTEEN_CONTROLLER_CONTRACT =
   env.FOURTEEN_CONTROLLER_CONTRACT || 'TF8yhohRfMxsdVRr7fFrYLh5fxK8sAFkeZ';
 const FOURTEEN_TOKEN_CONTRACT = env.FOURTEEN_TOKEN_CONTRACT || 'TMLXiCW2ZAkvjmn79ZXa4vdHX5BE3n9x4A';
-const LIQUIDITY_CONTROLLER_CONTRACT = env.LIQUIDITY_RESERVE_CONTRACT || 'TMFqgRByEUNRXdnoj5pH1wtJwb5TwwMhtV';
-const LIQUIDITY_BOOTSTRAPPER_CONTRACT = env.LIQUIDITY_V2_BOOTSTRAPPER_CONTRACT || 'TF1HfU8fwr4h8pm3nKnf9id7y3FEpaUvWa';
-const JUSTMONEY_EXECUTOR_CONTRACT = env.JUSTMONEY_V2_EXECUTOR_CONTRACT || 'TZ5RrjwqqEgJg1eSq16k7j43eofGeokrok';
-const SUN_V4_EXECUTOR_CONTRACT = env.SUN_V4_EXECUTOR_CONTRACT || 'TVMRkwNwYw7mPgyeb5kJih3WrnQ2Bo6jgr';
+const LIQUIDITY_CONTROLLER_CONTRACT = env.LIQUIDITY_RESERVE_CONTRACT;
+const LIQUIDITY_BOOTSTRAPPER_CONTRACT = env.LIQUIDITY_V2_BOOTSTRAPPER_CONTRACT;
+const JUSTMONEY_EXECUTOR_CONTRACT = env.JUSTMONEY_V2_EXECUTOR_CONTRACT;
+const SUN_V4_EXECUTOR_CONTRACT = env.SUN_V4_EXECUTOR_CONTRACT;
 const FOURTEEN_VAULT_CONTRACT = env.FOURTEEN_VAULT_CONTRACT || 'TNwkuHA727RZGtpbowH7q5B1yZWk2JEZTq';
 const TEAM_LOCK_VAULT_CONTRACT = env.TEAM_LOCK_VAULT_CONTRACT || 'TYBfbgvMW6awPdZfSSwWoEX3nJjrKWZS3h';
 
@@ -1079,7 +1079,7 @@ async function buildLiquiditySnapshot() {
         balanceDisplay: formatTokenAmount(targetBBalanceRaw),
         balanceRaw: targetBBalanceRaw.toString(),
         href: `https://tronscan.org/#/contract/${targetBAddress}`,
-        role: 'Executor-side 4TEEN buffer for the Sun.io V3 path.',
+        role: 'Executor-side 4TEEN buffer for the SunSwap V4 path.',
         title: 'SunSwap V4 Executor'
       }
     ],

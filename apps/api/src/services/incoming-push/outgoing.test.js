@@ -71,3 +71,60 @@ test('token Send reports success only for the matching solid Transfer of a revie
   spoof.raw_data.contract[0].parameter.value.contract_address = router;
   assert.equal(check({ ...info, log: [{ ...entry, address: TronWeb.address.toHex(router).slice(2) }] }, spoof), null);
 });
+
+test('independent Swap, Send and Buy receipts classify only their own terminal chain evidence', async () => {
+  const { classifyOutgoingReceipt } = require('./outgoing');
+  const { FOURTEEN_TOKEN_CONTRACT } = require('../../config/env');
+  const make = (letter, purpose, type, value) => {
+    const key = letter.repeat(64);
+    return {
+      watch: { ...watch, tx_id: key, purpose },
+      tx: { ...tx, txID: key, raw_data: { contract: [{ type, parameter: { value: { owner_address: wallet, ...value } } }] } },
+      info: { ...info, id: key },
+    };
+  };
+  const swap = { watch, tx, info };
+  const send = make('b', 'send_transfer', 'TransferContract', { to_address: router, amount: 15 });
+  const buy = make('c', 'direct_buy', 'TriggerSmartContract', {
+    contract_address: FOURTEEN_TOKEN_CONTRACT, data: TronWeb.sha3('buyTokens()').slice(2, 10), call_value: 15000000,
+  });
+  const check = item => classifyOutgoingReceipt(item.watch, item.tx, item.info, timestamp);
+  assert.deepEqual((await Promise.all([swap, send, buy].map(async item => check(item)))).map(event => [event.key, event.purpose, event.type]),
+    [[swap.watch.tx_id, 'swap', 'success'], [send.watch.tx_id, 'send_transfer', 'success'], [buy.watch.tx_id, 'direct_buy', 'success']]);
+  assert.equal(check({ ...buy, watch: { ...buy.watch, tx_id: send.watch.tx_id } }), null);
+  assert.equal(check({ ...swap, info: { ...info, receipt: { result: 'UNKNOWN' } } }), null);
+  assert.equal(check({ ...buy, info: { ...buy.info, blockNumber: 0 } }), null);
+  assert.equal(check({ ...buy, info: { ...buy.info, id: 123 } }), null);
+  for (const patch of [{ call_value: 0 }, { call_value: 2 ** 53 }, { data: buy.tx.raw_data.contract[0].parameter.value.data + 'ff' }]) {
+    const changed = structuredClone(buy);
+    Object.assign(changed.tx.raw_data.contract[0].parameter.value, patch);
+    assert.equal(check(changed), null);
+  }
+});
+
+test('outgoing terminal push copy has distinct success and failure text for all 15 translations plus English', async () => {
+  const { deliver } = require('./transport');
+  const locales = ['en', 'ru', 'uz', 'tr', 'de', 'fr', 'es', 'it', 'pt', 'nl', 'pl', 'ar', 'hi', 'ja', 'zh-CN', 'ko'];
+  for (const locale of locales) {
+    const send = async type => {
+      let message;
+      await deliver({ ticket() {} }, { tag: 'locale-test', token: 'ExpoPushToken[locale_test]', locale,
+        data: { purpose: 'direct_buy', type } }, async (path, body) => {
+        assert.equal(path, 'send');
+        assert.equal(body.data.kind, 'outgoing-operation');
+        message = body.body;
+        return { data: { status: 'ok', id: 'fixture-ticket' } };
+      });
+      assert.ok(message?.trim(), `${locale}: ${type}`);
+      assert.doesNotMatch(message, /{{|undefined/);
+      return message;
+    };
+    const [confirmed, failed] = await Promise.all([send('success'), send('error')]);
+    assert.notEqual(confirmed, failed, locale);
+    if (locale === 'en') assert.deepEqual([confirmed, failed], ['Operation confirmed.', 'Operation failed.']);
+    else {
+      assert.notEqual(confirmed, 'Operation confirmed.', locale);
+      assert.notEqual(failed, 'Operation failed.', locale);
+    }
+  }
+});

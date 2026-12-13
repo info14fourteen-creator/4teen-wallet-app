@@ -3,6 +3,7 @@ const { TronWeb, utils } = require('tronweb');
 const { normalizeTransferIntent } = require('./validate');
 const { normalizeTronixQuoteRequirements } = require('../tronixRent/quoteRequirements');
 const { readTransferSimulation } = require('./token-transfer-output');
+const { remainingResources, remainingTrx } = require('./reservations');
 
 const KIND = 'send_transfer';
 const MAX_TTL_MS = 8 * 60_000;
@@ -145,7 +146,7 @@ function checkedOffer(offer, request, asOf) {
  * exact eligible offer (no replacement) and returns the EnergyResaleQuote.
  * This module does not pay, sign or broadcast either transaction.
  */
-async function prepareOperation(input, { tron, quoteRental, openRental, now = Date.now }) {
+async function prepareOperation(input, { tron, quoteRental, openRental, reservations = async () => [], now = Date.now }) {
   const kind = input?.kind;
   const transfer = kind === KIND;
   const typed = transfer ? null : require('./contract-intent');
@@ -172,14 +173,18 @@ async function prepareOperation(input, { tron, quoteRental, openRental, now = Da
       BigInt(intent.amountRaw).toString(16).padStart(64, '0') : call.data,
     ...(callValue && { call_value: callValue }),
   };
-  const [total, params, snapshot, balance] = await Promise.all([
+  const [total, params, snapshot, actualBalance, siblings] = await Promise.all([
     simulate(tron, trigger, transfer),
     read(() => tron.trx.getChainParameters(), 'Send chain fees are unavailable'),
     read(() => tron.trx.getAccountResources(wallet), 'Send account resources are unavailable'),
     read(() => tron.trx.getBalance(wallet), 'Send wallet balance is unavailable'),
+    reservations(wallet),
   ]);
+  if (siblings.some(row => row.kind === kind || !row.reservation))
+    fail('An operation of this type or a legacy operation is in progress', 409);
+  const balance = remainingTrx(actualBalance, siblings);
   if (!uint(balance)) fail('Invalid Send wallet balance');
-  const pools = resourcePools(snapshot);
+  const pools = resourcePools(remainingResources(snapshot, siblings));
   const energyPriceSun = price(params, 'getEnergyFee');
   const bandwidthPriceSun = price(params, 'getTransactionFee');
   const maxFeeLimit = price(params, 'getMaxFeeLimit');

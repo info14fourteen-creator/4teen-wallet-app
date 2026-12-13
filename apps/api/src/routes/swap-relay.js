@@ -64,7 +64,8 @@ if (version === 2) {
     if (!runtime.workerReady()) return res.sendStatus(503);
     try {
       const { prepareSwapBudget } = require('../services/swap-relay/prepare-swap');
-      return res.json(await prepareSwapBudget(req.body, { tron: runtime.getRelayTron() }));
+      return res.json(await prepareSwapBudget(req.body, { tron: runtime.getRelayTron(),
+        reservations: wallet => runtime.getStore().reservations(wallet) }));
     } catch (error) {
       const status = [400, 409, 422].includes(error?.status) ? error.status : 503;
       return res.status(status).json({ ok: false });
@@ -76,6 +77,7 @@ if (version === 2) {
       const { prepareOperation } = require('../services/swap-relay/prepare-send');
       const { quoteRelaySendRental, openRelaySendRental } = require('../services/gasstation/energyResale');
       const plan = await prepareOperation(req.body, { tron: runtime.getRelayTron(),
+        reservations: wallet => runtime.getStore().reservations(wallet),
         quoteRental: quoteRelaySendRental, openRental: openRelaySendRental });
       return res.json({ plan });
     } catch (error) {

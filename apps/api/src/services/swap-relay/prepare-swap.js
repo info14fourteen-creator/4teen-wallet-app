@@ -49,7 +49,7 @@ async function simulate(tron, tx) {
   return full;
 }
 
-async function prepareSwapBudget(input, { tron, now = Date.now }) {
+async function prepareSwapBudget(input, { tron, reservations = async () => [], now = Date.now }) {
   const time = now();
   const { wallet, calldata, sizedCalldata, callValue, usesPermit, approval, route } = input ?? {};
   if (typeof wallet !== 'string' || !TronWeb.isAddress(wallet) || !integer(callValue) || typeof usesPermit !== 'boolean' ||
@@ -104,7 +104,8 @@ async function prepareSwapBudget(input, { tron, now = Date.now }) {
       (bandwidth + (approvalBandwidth ?? 0) + (rental ? 350 : 0)) * bandwidthPriceSun;
     if (!integer(remaining, feeLimitSun)) throw error('Insufficient swap fee ceiling');
     if (rental || approvalTx) {
-      const available = await tron.trx.getAccountResources(owner);
+      const [live, siblings] = await Promise.all([tron.trx.getAccountResources(owner), reservations(owner)]);
+      const available = require('./reservations').remainingResources(live, siblings);
       if (!available || available.Error || ![available.EnergyLimit ?? 0, available.EnergyUsed ?? 0].every(value => integer(value)))
         throw error('Unavailable swap resources', 503);
       const covered = (Math.max(0, (available.EnergyLimit ?? 0) - (available.EnergyUsed ?? 0) +

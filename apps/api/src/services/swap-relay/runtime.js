@@ -18,6 +18,7 @@ function getStore() {
   if (!enabled()) throw new Error('Swap relay disabled');
   return store ??= createStore(pool, createCodec(process.env.WALLET_SWAP_RELAY_KEY), {
     outgoingPush: () => env.INCOMING_PUSH_ENABLED === 'true' && env.OUTGOING_PUSH_ENABLED === 'true',
+    reserve: (job, siblings) => makeChain(getRelayTron(), {}).reserve(job, siblings),
   });
 }
 
@@ -61,13 +62,13 @@ function startSwapRelayWorker() {
       const ids = await db.due();
       lastQueueRead = Date.now();
       for (let i = 0; i < ids.length; i += 4) {
-        await Promise.allSettled(ids.slice(i, i + 4).map(id => db.withJob(id, async (job, journal, claim, row) => {
+        await Promise.allSettled(ids.slice(i, i + 4).map(id => db.withJob(id, async (job, journal, claim, row, withWallet) => {
           let timestamp;
           const outcome = await advance(job, journal, { now: Date.now, stage: row.stage,
             receipt: (tx, proof) => chain.receipt(tx, proof, time => {
               if (tx.txID === row.swap_hash) timestamp = time;
             }, tx.txID === row.swap_hash ? journal.transfer : undefined, tx.txID === row.swap_hash ? journal.kind : undefined),
-            readiness: (stage, tx) => chain.readiness(job, stage, tx),
+            readiness: (stage, tx, siblings) => chain.readiness(job, stage, tx, siblings), withWallet,
             claimDispatch: claim, submit: (_stage, tx) => chain.submit(tx) });
           if (outcome.state !== 'pending') {
             const lastBlocker = readinessBlockers.get(id);

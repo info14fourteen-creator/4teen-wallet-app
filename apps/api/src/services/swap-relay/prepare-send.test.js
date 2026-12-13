@@ -63,6 +63,19 @@ function prepare(deps, payload = input) {
   return require('./prepare-send').prepareSend(payload, deps);
 }
 
+test('a covered Send quotes only the real deficit once an independent Swap reserves Energy', async () => {
+  const { deps, calls } = setup({ live: { EnergyLimit: 75_000, NetLimit: 2_000, freeNetLimit: 600 } });
+  deps.reservations = async address => {
+    assert.equal(address, wallet);
+    return [{ kind: 'swap', reservation: { energy: 30_000, bandwidth: 500, trxSun: 4_000_000,
+      rentalEnergy: 0, rentalBandwidth: 0, paymentBytes: 0 } }];
+  };
+  const plan = await prepare(deps);
+  assert.equal(plan.estimatedBurnSun, 2_000_000);
+  assert.deepEqual(calls.quotes, [{ wallet, purpose: 'send_transfer', requiredEnergy: 20_000, requiredBandwidth: 0 }]);
+  assert.equal(calls.opens.length, 1);
+});
+
 test('simulates the exact uint256 transfer for the originating wallet and recipient; owns no rental when covered', async () => {
   const amountRaw = (2n ** 256n - 1n).toString(10);
   const { deps, calls } = setup();

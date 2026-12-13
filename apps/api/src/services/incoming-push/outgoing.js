@@ -8,7 +8,7 @@ const methods = {
   direct_buy: [env.FOURTEEN_TOKEN_CONTRACT, selector('buyTokens()')],
   ambassador_registration: [env.FOURTEEN_CONTROLLER_CONTRACT, selector('registerAsAmbassador(bytes32,bytes32)')],
   ambassador_withdraw: [env.FOURTEEN_CONTROLLER_CONTRACT, selector('withdrawRewards()')],
-  liquidity_execute: ['TF1HfU8fwr4h8pm3nKnf9id7y3FEpaUvWa', selector('bootstrapAndExecute()')],
+  liquidity_execute: [env.LIQUIDITY_V2_BOOTSTRAPPER_CONTRACT, selector('bootstrapAndExecute()')],
 };
 const isOutgoingPurpose = value => typeof value === 'string' && Object.hasOwn(methods, value);
 const txHash = /^[a-f\d]{64}$/;
@@ -18,7 +18,7 @@ const hexString = value => typeof value === 'string' ? value.toLowerCase().repla
 const finalFailure = new Set([
   'FAILED', 'REVERT', 'BAD_JUMP_DESTINATION', 'OUT_OF_MEMORY', 'PRECOMPILED_CONTRACT',
   'STACK_TOO_SMALL', 'STACK_TOO_LARGE', 'ILLEGAL_OPERATION', 'STACK_OVERFLOW',
-  'OUT_OF_ENERGY', 'OUT_OF_TIME', 'JVM_STACK_OVER_FLOW', 'UNKNOWN', 'TRANSFER_FAILED', 'INVALID_CODE',
+  'OUT_OF_ENERGY', 'OUT_OF_TIME', 'JVM_STACK_OVER_FLOW', 'TRANSFER_FAILED', 'INVALID_CODE',
 ]);
 
 function normalize(value) {
@@ -31,13 +31,15 @@ function normalize(value) {
 
 function classifyOutgoingReceipt(watch, tx, info, now = Date.now()) {
   const { wallet, tx_id: hash, purpose, start_ms: startMs } = watch;
-  if (!isOutgoingPurpose(purpose) || !txHash.test(hash) || tx?.txID?.toLowerCase() !== hash ||
-      info?.id?.toLowerCase() !== hash || !Number.isSafeInteger(info.blockNumber) || info.blockNumber <= 0) return null;
+  if (!isOutgoingPurpose(purpose) || typeof hash !== 'string' || hash.length !== 64 || !txHash.test(hash) ||
+      typeof tx?.txID !== 'string' || tx.txID.toLowerCase() !== hash ||
+      typeof info?.id !== 'string' || info.id.toLowerCase() !== hash ||
+      !Number.isSafeInteger(info.blockNumber) || info.blockNumber <= 0) return null;
   const timestamp = info.blockTimeStamp;
   if (!Number.isSafeInteger(timestamp) || !Number.isSafeInteger(Number(startMs)) ||
       timestamp < Number(startMs) || timestamp > now + 30_000) return null;
   const contracts = tx.raw_data?.contract;
-  const c = contracts?.length === 1 ? contracts[0] : null;
+  const c = Array.isArray(contracts) && contracts.length === 1 ? contracts[0] : null;
   const args = c?.parameter?.value;
   if (!args || normalize(args.owner_address) !== wallet) return null;
   const native = purpose === 'send_transfer' && c.type === 'TransferContract';
@@ -52,6 +54,9 @@ function classifyOutgoingReceipt(watch, tx, info, now = Date.now()) {
     if (c.type !== 'TriggerSmartContract' || !address || (expectedAddress && address !== expectedAddress) ||
         (purpose !== 'send_transfer' && !expectedAddress) ||
         typeof args.data !== 'string' || args.data.replace(/^0x/i, '').slice(0, 8).toLowerCase() !== expectedMethod) return null;
+    if (purpose === 'direct_buy' && (hexString(args.data) !== expectedMethod ||
+        !Number.isSafeInteger(args.call_value) || args.call_value <= 0 ||
+        (args.call_token_value ?? 0) !== 0 || (args.token_id ?? 0) !== 0)) return null;
     if (purpose === 'send_transfer') {
       const encoded = hexString(args.data);
       if (!verifiedSendTokens.has(address) || !/^[a-f0-9]{136}$/.test(encoded) ||

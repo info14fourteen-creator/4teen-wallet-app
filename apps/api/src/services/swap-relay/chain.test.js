@@ -28,6 +28,38 @@ test('Bandwidth buckets are not additive and Approve consumes from the funded bu
   assert.equal(chain.coversQuota({ ...live, EnergyLimit: 0 }, [{ energy: 40, bytes: 100 }]), false);
 });
 
+test('a network-fee sibling does not hold the Energy or Bandwidth of a newly delivered rental', async () => {
+  const wallet = 'TPnBjYQEMo4Yd4866KCzXdi4a169KGd63n';
+  const contract = '41' + '3'.repeat(40);
+  const tx = { raw_data_hex: '00', raw_data: { fee_limit: 12_000,
+    contract: [{ parameter: { value: { contract_address: contract, call_value: 1_000_000, owner_address: wallet } } }] } };
+  const buy = { wallet, kind: 'direct_buy', feeBudgetSun: 300_000, burnBudgetSun: 300_000, steps: { swap: tx } };
+  const connected = chain.makeChain({ trx: {
+    getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
+    getAccountResources: async () => ({ EnergyLimit: 10, NetLimit: 0, freeNetLimit: 10 }),
+    getBalance: async () => 100_000_000,
+  } }, {});
+  const reservation = await connected.reserve(buy, []);
+  const delivered = { EnergyLimit: 130, NetLimit: 135, freeNetLimit: 10 };
+  const { remainingResources } = require('./reservations');
+  const available = remainingResources(delivered, [{ reservation }]);
+  assert.equal(chain.coversQuota(available, [{ energy: 120, bytes: 134 }]), true);
+  assert.equal(available.EnergyLimit, 120, 'the sibling keeps only its pre-existing Energy');
+  assert.equal(available.NetLimit, 135, 'the sibling was going to pay Bandwidth in TRX');
+});
+
+test('a second paid rental cannot borrow against resources not yet delivered to a staged swap', async () => {
+  const swap = { kind: 'swap', feeBudgetSun: 1000 };
+  const reasons = [];
+  const connected = chain.makeChain({ trx: { getChainParameters: async () => [] } }, {
+    onReadinessBlocked: ({ reason }) => reasons.push(reason),
+  });
+  assert.equal(await connected.readiness(swap, 'payment', {}, [{
+    payment_attempted: true, reservation: { rentalEnergy: 30_000, rentalBandwidth: 300 },
+  }]), false);
+  assert.deepEqual(reasons, ['rental_delivery_reserved']);
+});
+
 test('a successful RPC envelope with a VM error cannot mark a swap ready', async () => {
   const tx = { raw_data_hex: '00', raw_data: { fee_limit: 12000,
     contract: [{ parameter: { value: { contract_address: 'router', owner_address: 'wallet', data: '00' } } }] } };

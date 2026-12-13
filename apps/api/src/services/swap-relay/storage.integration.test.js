@@ -8,6 +8,76 @@ const { advance } = require('./worker');
 const { createRepository } = require('../incoming-push/repository');
 const { TronWeb } = require('tronweb');
 
+test('different purposes reserve independently and concurrent admissions cannot overbook or reuse a rental', {
+  skip: !process.env.SWAP_RELAY_TEST_DATABASE_URL,
+}, async () => {
+  const connectionString = process.env.SWAP_RELAY_TEST_DATABASE_URL;
+  assert.match(connectionString, /^postgres(?:ql)?:\/\/[^/]*@127\.0\.0\.1:\d+\/swap_relay_test$/);
+  const schema = 'parallel_' + randomUUID().replaceAll('-', '');
+  const admin = new Pool({ connectionString });
+  const db = new Pool({ connectionString, options: '-c search_path=' + schema });
+  const expiresAt = Date.now() + 120_000;
+  const id = () => randomUUID();
+  const step = () => ({ txID: id().replaceAll('-', '').repeat(2), raw_data: { expiration: expiresAt } });
+  const wallet = id(), capability = 'bc'.repeat(32);
+  const job = kind => ({ id: id(), kind, wallet, expiresAt, feeBudgetSun: 40,
+    intent: kind === 'send_transfer' ? { token: 'qa', recipient: 'qa', amountRaw: '10' } : {},
+    steps: { swap: step() } });
+  const swap = job('swap'), send = job('send_transfer'), buy = job('direct_buy');
+  swap.steps.payment = step();
+  swap.order = { id: id() };
+  const reserve = async (candidate, siblings) => {
+    const used = siblings.reduce((sum, row) => sum + row.reservation.trxSun, 0);
+    return used + candidate.feeBudgetSun <= 100 ? { trxSun: candidate.feeBudgetSun } : null;
+  };
+  const store = createStore(db, createCodec('b1'.repeat(32)), { reserve, outgoingPush: () => true });
+  const legacy = createStore(db, createCodec('b1'.repeat(32)));
+  try {
+    await admin.query('CREATE SCHEMA ' + schema);
+    for (const file of ['20261210_wallet_swap_relay.sql', '20261213_wallet_relay_reservations.sql',
+      '20261213_wallet_relay_reservations_enable.sql',
+      '20261209_incoming_push.sql', '20261210_outgoing_push.sql', '20261211_incoming_push_revocation_fence.sql'])
+      await db.query(fs.readFileSync(require.resolve('../../db/migrations/' + file), 'utf8'));
+    const stamp = Date.now();
+    await db.query("INSERT INTO incoming_push_wallets(wallet,cursor) VALUES ($1, '{}')", [wallet]);
+    await db.query(`INSERT INTO incoming_push_devices(wallet,token,secret_hash,locale,expires_at,start_ms,outgoing,outgoing_start_ms)
+      VALUES ($1,$2,$3,'en',now() + interval '1 hour',$4,true,$4)`,
+      [wallet, 'ExpoPushToken[parallel-fixture]', 'ac'.repeat(32), stamp - 5_000]);
+    assert.equal((await store.accept(swap, capability)).id, swap.id);
+    assert.equal((await store.accept(swap, capability)).id, swap.id);
+    assert.equal((await legacy.accept(swap, capability)).id, swap.id, 'old dynos can recover the identical job');
+    assert.equal(await legacy.accept(job('ambassador_withdraw'), capability), null,
+      'old dynos cannot write a second, unreserved operation on a reserved wallet');
+    const [a,b] = await Promise.all([store.accept(send, capability), store.accept(buy, capability)]);
+    assert.equal([a,b].filter(Boolean).length, 1);
+    const accepted = a ? send : buy;
+    const declined = a ? buy : send;
+    assert.equal(await store.accept({ ...job('liquidity_execute'), order: swap.order }, capability), null);
+    assert.equal((await store.cancel(accepted.id, capability)).state, 'cancelled');
+    assert.equal(await store.accept({ ...declined, order: swap.order }, capability), null, 'cannot reuse a paid-capable order');
+    assert.equal((await store.accept(declined, capability)).id, declined.id);
+    assert.equal((await store.status(swap.id, capability)).state, 'pending');
+    const old = { ...job('direct_buy'), wallet: id() };
+    assert.equal((await legacy.accept(old, capability)).id, old.id);
+    assert.equal(await store.accept({ ...job('send_transfer'), wallet: old.wallet }, capability), null,
+      'a previously accepted legacy operation must settle before the wallet can mix kinds');
+    const terminal = async (operation, state) => store.withJob(operation.id,
+      async () => ({ state, stage: 'swap', timestamp: stamp }));
+    await Promise.all([terminal(swap, 'confirmed'), terminal(declined, 'failed')]);
+    await Promise.all([terminal(swap, 'confirmed'), terminal(declined, 'failed')]);
+    const { rows } = await db.query(`SELECT data FROM incoming_push_events WHERE wallet=$1 ORDER BY data->>'type'`, [wallet]);
+    assert.deepEqual(rows.map(row => row.data), [
+      { key: declined.steps.swap.txID, purpose: declined.kind, type: 'error', timestamp: stamp },
+      { key: swap.steps.swap.txID, purpose: 'swap', type: 'success', timestamp: stamp },
+    ]);
+    assert.equal(Number((await db.query('SELECT count(*) FROM incoming_push_jobs')).rows[0].count), 2);
+  } finally {
+    await db.end();
+    await admin.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
+    await admin.end();
+  }
+});
+
 test('Postgres restart, idempotent acceptance, exclusive worker claim and cancellation', {
   skip: !process.env.SWAP_RELAY_TEST_DATABASE_URL,
 }, async () => {

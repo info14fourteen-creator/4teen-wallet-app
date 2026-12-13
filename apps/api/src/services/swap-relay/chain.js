@@ -1,5 +1,6 @@
 const { TronWeb } = require('tronweb');
 const { readTransferSimulation } = require('./token-transfer-output');
+const { remainingResources, remainingTrx, checkTokenFunds, tokenBalance, bandwidthRoom, energyRoom } = require('./reservations');
 const MAX_EXECUTION_MARGIN_MS = 4_000;
 const transferTopic = TronWeb.sha3('Transfer(address,address,uint256)').slice(2).toLowerCase();
 const hexString = value => typeof value === 'string' ? value.toLowerCase().replace(/^0x/, '') : '';
@@ -94,6 +95,17 @@ function rentedQuotaBlocker(job, resources, stages, netSun, energySun) {
   return quotaBlocker(resources, [{ energy: Math.max(energy, stages[0].energy), bytes: 0 }]) ||
     (stages[0].bytes * netSun <= (job.burnBudgetSun ?? 0) ? null : reason);
 }
+function useBandwidth(resources, bytes) {
+  if ((resources.NetLimit ?? 0) - (resources.NetUsed ?? 0) >= bytes) {
+    resources.NetUsed = (resources.NetUsed ?? 0) + bytes;
+    return true;
+  }
+  if ((resources.freeNetLimit ?? 0) - (resources.freeNetUsed ?? 0) >= bytes) {
+    resources.freeNetUsed = (resources.freeNetUsed ?? 0) + bytes;
+    return true;
+  }
+  return false;
+}
 function signedBytes(tx) {
   const raw = tx.raw_data_hex.length / 2;
   const lengthBytes = raw >= 128 ? 2 : 1;
@@ -176,6 +188,16 @@ async function verifyAbsence(proof, readSolidHead, readBlocks, readCount, readSo
 }
 
 function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadinessBlocked }) {
+  const spend = job => job.kind === 'send_transfer' ? { [job.intent.token]: job.intent.amountRaw } :
+    !job.kind || job.kind === 'swap' ? require('./swap-spend').swapTokenSpend(job) : {};
+  const funds = (job, siblings) => checkTokenFunds(spend(job), siblings, token => tokenBalance(tron, job.wallet, token));
+  const rates = async () => {
+    const params = await tron.trx.getChainParameters();
+    const unit = name => Number(params.find(item => item.key === name)?.value);
+    return { netSun: unit('getTransactionFee'), energySun: unit('getEnergyFee') };
+  };
+  const valueOf = job => job.steps.swap.raw_data.contract[0].parameter.value.call_value ?? 0;
+  const energyCap = (step, energySun) => Math.floor((step.raw_data.fee_limit ?? 0) / energySun);
   async function receipt(tx, proof, onSolidReceipt, transfer, operationKind) {
     const body = { value: tx.txID };
     const info = await tron.solidityNode.request('walletsolidity/gettransactioninfobyid', body, 'post');
@@ -216,37 +238,92 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
   }
   return {
     receipt,
-    async readiness(job, stage, tx) {
+    async reserve(job, siblings) {
+      const [balance, { netSun, energySun }] = await Promise.all([tron.trx.getBalance(job.wallet), rates()]);
+      if (![netSun, energySun].every(x => Number.isSafeInteger(x) && x > 0)) throw new Error('Unknown resource price');
+      const steps = Object.values(job.steps), trxSun = valueOf(job) + (job.order?.amountSun ?? 0) + steps.reduce((sum, step) =>
+        sum + (step.raw_data.fee_limit ?? 0) + signedBytes(step) * netSun, 0);
+      if (!Number.isSafeInteger(trxSun) || trxSun - valueOf(job) > job.feeBudgetSun ||
+          !(remainingTrx(balance, siblings) >= trxSun)) return null;
+      const tokenSpend = spend(job);
+      if (!await checkTokenFunds(tokenSpend, siblings, token => tokenBalance(tron, job.wallet, token))) return null;
+      const actual = await tron.trx.getAccountResources(job.wallet);
+      const available = remainingResources(actual, siblings);
+      if (!resourceCounters(available)) throw new Error('Unknown wallet quota');
+      const stages = [job.steps.approval, job.steps.swap].filter(Boolean).map(step =>
+        ({ energy: energyCap(step, energySun), bytes: signedBytes(step) }));
+      let walletEnergy, walletStaked, walletFree;
+      if (job.order) {
+        if (siblings.length) {
+          const paymentBytes = signedBytes(job.steps.payment);
+          if (!bandwidthRoom(actual, available, paymentBytes)) return null;
+          if (!useBandwidth(available, paymentBytes) && paymentBytes * netSun > (job.paymentBurnSun ?? 0)) return null;
+          available.EnergyLimit = (available.EnergyLimit ?? 0) + job.order.energy;
+          available.NetLimit = (available.NetLimit ?? 0) + job.order.bandwidth;
+          if (rentedQuotaBlocker(job, available, stages, netSun, energySun)) return null;
+        }
+      } else {
+        // A no-rental operation owns only what it can actually use now.
+        // Its already-authorized network fee cannot claim a future rental
+        // belonging to another order, even when that rental lands later.
+        const capacity = stages.reduce((total, step) => total + step.energy, 0);
+        walletEnergy = Math.min(capacity, Math.max(0, (available.EnergyLimit ?? 0) - (available.EnergyUsed ?? 0)));
+        if (!energyRoom(actual, available, capacity)) return null;
+        const actualBandwidth = { ...actual };
+        const [stakedUsed, freeUsed] = [available.NetUsed ?? 0, available.freeNetUsed ?? 0];
+        let burn = (capacity - walletEnergy) * energySun;
+        for (const { bytes } of stages) {
+          if (!bandwidthRoom(actualBandwidth, available, bytes)) return null;
+          useBandwidth(actualBandwidth, bytes);
+          if (!useBandwidth(available, bytes)) burn += bytes * netSun;
+        }
+        walletStaked = (available.NetUsed ?? 0) - stakedUsed;
+        walletFree = (available.freeNetUsed ?? 0) - freeUsed;
+        if (burn > (job.burnBudgetSun ?? 0)) return null;
+      }
+      return { trxSun, tokenSpend, bandwidth: steps.reduce((sum, step) => sum + signedBytes(step), 0),
+        energy: steps.reduce((sum, step) => sum + energyCap(step, energySun), 0),
+        ...(walletEnergy === undefined ? {} : { walletEnergy, walletStaked, walletFree }),
+        rentalEnergy: job.order?.energy ?? 0, rentalBandwidth: job.order?.bandwidth ?? 0,
+        paymentBytes: job.steps.payment ? signedBytes(job.steps.payment) : 0 };
+    },
+    async readiness(job, stage, tx, siblings = []) {
       const typed = Boolean(job.kind && !['swap', 'send_transfer'].includes(job.kind));
       const blocked = reason => {
         onReadinessBlocked?.({ ...(job.id && { jobId: job.id }), stage, reason });
         return false;
       };
-      const params = await tron.trx.getChainParameters();
-      const unit = name => Number(params.find(item => item.key === name)?.value);
-      const netSun = unit('getTransactionFee'), energySun = unit('getEnergyFee');
+      // Two rental deliveries on one account are indistinguishable in the
+      // live quota until reconciliation. Do not pay a second order while a
+      // sibling's rental is already paid or potentially in flight. Only
+      // payment is gated: separately funded jobs can still dispatch.
+      if (stage === 'payment' && siblings.some(({ payment_attempted, reservation }) =>
+        payment_attempted && (reservation?.rentalEnergy > 0 || reservation?.rentalBandwidth > 0)))
+        return blocked('rental_delivery_reserved');
+      const { netSun, energySun } = await rates();
       if (![netSun, energySun, job.feeBudgetSun].every(x => Number.isSafeInteger(x) && x > 0)) return blocked('fee_parameters_unavailable');
       const exposure = (job.order?.amountSun ?? 0) + Object.values(job.steps).reduce((sum, step) =>
         sum + (step.raw_data.fee_limit ?? 0) + signedBytes(step) * netSun, 0);
       if (!Number.isSafeInteger(exposure) || exposure > job.feeBudgetSun) return blocked('fee_budget_exceeded');
       if (stage === 'payment') {
-        const [row, live, account, balance] = await Promise.all([readOrder(job.order.id),
+        const [row, actual, account, balance] = await Promise.all([readOrder(job.order.id),
           tron.trx.getAccountResources(job.wallet), tron.trx.getAccount(job.order.paymentAddress),
           tron.trx.getBalance(job.wallet)]);
+        const live = remainingResources(actual, siblings);
         if (!resourceCounters(live) || !account?.address) return false;
-        const projected = { ...live, EnergyLimit: (live.EnergyLimit ?? 0) + job.order.energy,
-          NetLimit: (live.NetLimit ?? 0) + job.order.bandwidth };
+        const projected = { ...live };
         const paymentBytes = signedBytes(tx);
-        if ((live.NetLimit ?? 0) - (live.NetUsed ?? 0) >= paymentBytes) projected.NetUsed = (live.NetUsed ?? 0) + paymentBytes;
-        else if ((live.freeNetLimit ?? 0) - (live.freeNetUsed ?? 0) >= paymentBytes)
-          projected.freeNetUsed = (live.freeNetUsed ?? 0) + paymentBytes;
-        else if (paymentBytes * netSun > (job.paymentBurnSun ?? 0)) return false;
+        if (!bandwidthRoom(actual, live, paymentBytes)) return blocked('bandwidth_reserved');
+        if (!useBandwidth(projected, paymentBytes) && paymentBytes * netSun > (job.paymentBurnSun ?? 0)) return false;
+        projected.EnergyLimit = (projected.EnergyLimit ?? 0) + job.order.energy;
+        projected.NetLimit = (projected.NetLimit ?? 0) + job.order.bandwidth;
         const stages = [job.steps.approval, job.steps.swap].filter(Boolean).map(step =>
           ({ energy: Math.floor(step.raw_data.fee_limit / energySun), bytes: signedBytes(step) }));
         const principal = job.steps.swap.raw_data.contract[0].parameter.value.call_value ?? 0;
         if (!matchesOrder(job, row) || row.paymentStatus !== 'unpaid' || row.paymentTxHash ||
-            Date.parse(row.expiresAt) !== job.order.expiresAt || balance < exposure + principal ||
+            Date.parse(row.expiresAt) !== job.order.expiresAt || !(remainingTrx(balance, siblings) >= exposure + principal) ||
             rentedQuotaBlocker(job, projected, stages, netSun, energySun)) return false;
+        if (siblings.length && !await funds(job, siblings)) return blocked('token_balance_reserved');
         const preflight = job.steps.approval ?? job.steps.swap;
         const estimate = await callerEnergy(tron, job, preflight, await simulate(tron, preflight, job.kind === 'send_transfer', typed));
         if (estimate === null || estimate * energySun > preflight.raw_data.fee_limit) return false;
@@ -293,8 +370,12 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
         if (!Number.isSafeInteger(nextCapacity) || nextCapacity <= 0) return false;
         stages.push({ energy: nextCapacity, bytes: signedBytes(next) });
       }
-      const available = await tron.trx.getAccountResources(job.wallet).catch(() => null);
+      const actual = await tron.trx.getAccountResources(job.wallet).catch(() => null);
+      const available = remainingResources(actual, siblings);
       if (!resourceCounters(available)) return blocked('quota_unavailable');
+      if (!bandwidthRoom(actual, available, stages[0].bytes)) return blocked('bandwidth_reserved');
+      if (!energyRoom(actual, available, energyCap(tx, energySun))) return blocked('energy_reserved');
+      if (siblings.length && !await funds(job, siblings)) return blocked('token_balance_reserved');
       if (job.order) {
         // The rental must back the entire signed Energy capacity, even if
         // the latest simulation happens to be lower. Otherwise TVM could burn
@@ -302,10 +383,11 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
         stages[0].energy = Math.floor(tx.raw_data.fee_limit / energySun);
         const reason = rentedQuotaBlocker(job, available, stages, netSun, energySun);
         if (reason) return blocked(reason);
-        if (typed) {
+        if (typed || siblings.length) {
           const principal = tx.raw_data.contract[0].parameter.value.call_value ?? 0;
           const netBurn = coversQuota(available, [{ energy: 0, bytes: signedBytes(tx) }]) ? 0 : signedBytes(tx) * netSun;
-          if (principal + netBurn > await tron.trx.getBalance(job.wallet)) return blocked('insufficient_balance');
+          if (!(remainingTrx(await tron.trx.getBalance(job.wallet), siblings) >= principal + netBurn))
+            return blocked('insufficient_balance');
         }
         return true;
       }
@@ -316,7 +398,7 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
       const energyCapacity = Math.floor(tx.raw_data.fee_limit / energySun);
       const ownBurn = Math.max(0, energyCapacity - Math.max(0, (available.EnergyLimit ?? 0) - (available.EnergyUsed ?? 0))) * energySun;
       const bwBurn = coversQuota(available, [{ energy: 0, bytes: signedBytes(tx) }]) ? 0 : signedBytes(tx) * netSun;
-      return ownBurn + bwBurn <= (job.burnBudgetSun ?? 0) && accountBalance >= exposure + principal;
+      return ownBurn + bwBurn <= (job.burnBudgetSun ?? 0) && remainingTrx(accountBalance, siblings) >= exposure + principal;
     },
     submit: tx => tron.trx.sendRawTransaction(tx),
   };
