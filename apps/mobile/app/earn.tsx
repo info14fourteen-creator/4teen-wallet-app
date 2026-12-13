@@ -48,27 +48,27 @@ const CONTRACT_LINKS = [
   },
   {
     label: 'LiquidityController',
-    address: 'TVKBLw...nvYEuZ',
+    address: 'TMFqgR...MhtV',
     body: '100 TRX threshold, once-per-day 6.43% release',
-    url: 'https://tronscan.org/#/contract/TVKBLwg222skKnZ3F3boTiH35KC7nvYEuZ',
+    url: 'https://tronscan.org/#/contract/TMFqgRByEUNRXdnoj5pH1wtJwb5TwwMhtV',
   },
   {
     label: 'LiquidityBootstrapper',
-    address: 'TWfUee...UaJ7dc',
-    body: 'prepares executor token balances, then triggers controller',
-    url: 'https://tronscan.org/#/contract/TWfUee6qFV91t7KbFdYLEfpi8nprUaJ7dc',
+    address: 'TF1HfU...UvWa',
+    body: 'prepares token balances and attempts both routes independently',
+    url: 'https://tronscan.org/#/contract/TF1HfU8fwr4h8pm3nKnf9id7y3FEpaUvWa',
   },
   {
     label: 'JustMoney Executor',
-    address: 'TWrz68...BxiHw7F',
+    address: 'TZ5Rrj...Geokrok',
     body: 'JustMoney liquidity execution path',
-    url: 'https://tronscan.org/#/contract/TWrz68MRTf1m9vv8xpcdMD4z9kjBxiHw7F',
+    url: 'https://tronscan.org/#/contract/TZ5RrjwqqEgJg1eSq16k7j43eofGeokrok',
   },
   {
-    label: 'Sun.io V3 Executor',
-    address: 'TU8EwE...uR46xh',
-    body: 'Sun.io V3 liquidity execution path',
-    url: 'https://tronscan.org/#/contract/TU8EwEWg4K594zwThvhTZxqzEuEYuR46xh',
+    label: 'SunSwap V4 Executor',
+    address: 'TVMRkw...o6jgr',
+    body: 'SunSwap V4 liquidity execution path',
+    url: 'https://tronscan.org/#/contract/TVMRkwNwYw7mPgyeb5kJih3WrnQ2Bo6jgr',
   },
   {
     label: 'FourteenVault',
@@ -260,7 +260,7 @@ export default function EarnScreen() {
             body={t('Controls token admin functions and stores ambassador state, buyer binding, reward accounting, and processed purchase IDs.')}
           />
           <FlatInfoRow
-            eyebrow={t('FourteenLiquidityController')}
+            eyebrow={t('FourteenLiquidityReserve')}
             title={t('Liquidity-side TRX router')}
             body={t('Receives the liquidity share, checks execution conditions, releases 6.43% of balance, then splits the release between DEX executors.')}
             isLast
@@ -407,9 +407,9 @@ export default function EarnScreen() {
       <ProductSection eyebrow={t('LIQUIDITY MODULE')} title={t('Execution is split into three layers')}>
         <ProductBulletList
           items={[
-            t('LiquidityController holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.'),
+            t('Liquidity reserve holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.'),
             t('LiquidityBootstrapper prepares executor token balances from FourteenVault before triggering controller execution.'),
-            t('JustMoney Executor and Sun.io V3 Executor receive the split TRX release and perform the DEX-specific liquidity calls.'),
+            t('JustMoney Executor and SunSwap V4 Executor receive the split TRX release and perform the DEX-specific liquidity calls.'),
           ]}
         />
       </ProductSection>

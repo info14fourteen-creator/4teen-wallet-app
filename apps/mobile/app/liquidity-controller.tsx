@@ -21,7 +21,7 @@ import {
   LIQUIDITY_INFO_TEXT,
   LIQUIDITY_INFO_TITLE,
   LIQUIDITY_JUSTMONEY_EXECUTOR_CONTRACT_URL,
-  LIQUIDITY_SUN_V3_EXECUTOR_CONTRACT_URL,
+  LIQUIDITY_SUN_V4_EXECUTOR_CONTRACT_URL,
   formatLiquidityDate,
   formatLiquidityTrx,
   loadLiquidityControllerSnapshot,
@@ -214,17 +214,17 @@ export default function LiquidityControllerScreen() {
         url: LIQUIDITY_JUSTMONEY_EXECUTOR_CONTRACT_URL,
       },
       {
-        label: t('Sun.io V3 executor'),
-        address: snapshot?.sunV3ExecutorAddress || '',
+        label: t('SunSwap V4 executor'),
+        address: snapshot?.sunV4ExecutorAddress || '',
         body: t('concentrated liquidity path'),
-        url: LIQUIDITY_SUN_V3_EXECUTOR_CONTRACT_URL,
+        url: LIQUIDITY_SUN_V4_EXECUTOR_CONTRACT_URL,
       },
     ],
     [
       snapshot?.bootstrapperAddress,
       snapshot?.controllerAddress,
       snapshot?.justMoneyExecutorAddress,
-      snapshot?.sunV3ExecutorAddress,
+      snapshot?.sunV4ExecutorAddress,
       t,
     ]
   );
@@ -378,7 +378,7 @@ export default function LiquidityControllerScreen() {
           <View style={styles.detailCard}>
             <Text style={styles.detailLabel}>{t('TARGET SPLIT')}</Text>
             <Text style={styles.detailValueSmall}>50 / 50</Text>
-            <Text style={styles.detailSubvalue}>{t('JustMoney · Sun.io V3')}</Text>
+            <Text style={styles.detailSubvalue}>{t('JustMoney · SunSwap V4')}</Text>
           </View>
 
           <View style={styles.detailCard}>

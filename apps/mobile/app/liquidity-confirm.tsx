@@ -275,7 +275,7 @@ export default function LiquidityConfirmScreen() {
       setApprovalStatusTitle(t('Triggering liquidity'));
       setApprovalStatusMessage(t('Submitting liquidity execution to the network...'));
       const receipt = await executeLiquidityController({
-        feeLimitSun: review.resources.recommendedFeeLimitSun,
+        expectedWalletAddress: review.wallet.address,
       });
 
       setPasscodeOpen(false);
@@ -628,7 +628,7 @@ export default function LiquidityConfirmScreen() {
 
               <View style={styles.noticeCard}>
                 <Text style={styles.noticeCardText}>
-                  {t('This calls the LiquidityBootstrapper. The contracts still enforce the daily cadence, threshold, release percentage, and executor split.')}
+                  {t('One transaction attempts JustMoney and SunSwap V4. A failed route does not undo the other route.')}
                 </Text>
               </View>
 
