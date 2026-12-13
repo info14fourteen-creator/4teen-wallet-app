@@ -4,6 +4,7 @@ import { useI18n, useLocaleLayout } from '../i18n';
 import type { WalletMeta } from '../services/wallet/storage';
 import { colors, radius } from '../theme/tokens';
 import { OpenDownIcon, OpenLeftIcon, OpenRightIcon } from './ui-icons';
+import { useWalletPortfolioIndex } from '../wallet/wallet-view';
 
 export type WalletSwitcherOption = {
   id: string;
@@ -75,6 +76,9 @@ export default function SelectedWalletSwitcher({
   const locale = useLocaleLayout();
   const resolvedEmptyTitle = t(emptyTitle);
   const resolvedEmptyBody = t(emptyBody);
+  const portfolios = useWalletPortfolioIndex();
+  const balance = (item: WalletSwitcherOption | null) =>
+    item ? portfolios.get(item.address)?.totalBalanceDisplay ?? item.balanceDisplay ?? '—' : '—';
 
   return (
     <View style={styles.selectionBlock}>
@@ -93,7 +97,7 @@ export default function SelectedWalletSwitcher({
           <Text style={[styles.walletName, locale.textStart]}>{wallet?.name || resolvedEmptyTitle}</Text>
           </View>
 
-          <WalletBalance value={wallet?.balanceDisplay || t('$0.00')} />
+          <WalletBalance value={balance(wallet)} />
 
           <Text style={[styles.walletAddress, locale.textStart]} numberOfLines={1}>
             {wallet?.address || resolvedEmptyBody}
@@ -124,7 +128,7 @@ export default function SelectedWalletSwitcher({
                   <View style={[styles.walletTitleRow, locale.row]}>
                     <Text style={[styles.walletName, locale.textStart]}>{item.name}</Text>
                   </View>
-                  <WalletBalance value={item.balanceDisplay || t('$0.00')} compact />
+                  <WalletBalance value={balance(item)} compact />
                   <Text style={[styles.optionAddress, locale.textStart]} numberOfLines={1}>
                     {item.address}
                   </Text>

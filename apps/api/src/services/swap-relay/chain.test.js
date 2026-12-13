@@ -1,0 +1,103 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+let chain;
+try { chain = require('./chain'); }
+catch (e) { if (e.code !== 'MODULE_NOT_FOUND' || !e.message.includes("'./chain'")) throw e; }
+
+test('a stale filled status cannot substitute for original payment, expiry, or fresh resources', () => {
+  assert.equal(typeof chain?.orderReady, 'function');
+  const job = { wallet: 'wallet', order: { id: 'ord_ok', paymentAddress: 'broker', amountSun: 2730045,
+    energy: 64000, bandwidth: 2166 }, steps: { payment: { txID: 'a'.repeat(64) } } };
+  const row = { orderId: job.order.id, paymentAddress: 'broker', paymentAmountSun: '2730045',
+    receiverAddress: 'wallet', energyAmount: 64000, bandwidthAmount: 2166, paymentTxHash: 'a'.repeat(64),
+    paymentStatus: 'confirmed', fulfillmentStatus: 'completed', providerCode: 'wallet-funded',
+    walletExecutionReady: true, walletExecutionExpiresAt: new Date(50_000).toISOString() };
+  assert.equal(chain.orderReady(job, row, 10_000), true);
+  assert.equal(chain.orderReady(job, { ...row, walletExecutionReady: false }, 10_000), false);
+  assert.equal(chain.orderReady(job, { ...row, paymentTxHash: 'b'.repeat(64) }, 10_000), false);
+  assert.equal(chain.orderReady(job, row, 49_000), false);
+  assert.equal(chain.orderReady(job, { ...row, fulfillmentClosed: 'customer_stopped' }, 10_000), false);
+});
+
+test('Bandwidth buckets are not additive and Approve consumes from the funded bucket first', () => {
+  assert.equal(typeof chain?.coversQuota, 'function');
+  const live = { EnergyLimit: 110, EnergyUsed: 10, NetLimit: 500, NetUsed: 10, freeNetLimit: 300, freeNetUsed: 0 };
+  assert.equal(chain.coversQuota(live, [{ energy: 100, bytes: 500 }]), false);
+  assert.equal(chain.coversQuota(live, [{ energy: 40, bytes: 100 }, { energy: 60, bytes: 400 }]), false);
+  assert.equal(chain.coversQuota(live, [{ energy: 40, bytes: 100 }, { energy: 60, bytes: 390 }]), true);
+  assert.equal(chain.coversQuota({ ...live, EnergyLimit: 0 }, [{ energy: 40, bytes: 100 }]), false);
+});
+
+test('a successful RPC envelope with a VM error cannot mark a swap ready', async () => {
+  const tx = { raw_data_hex: '00', raw_data: { fee_limit: 12000,
+    contract: [{ parameter: { value: { contract_address: 'router', owner_address: 'wallet', data: '00' } } }] } };
+  let result = { result: true };
+  const tron = {
+    fullNode: { request: async () => ({ result, energy_used: 100, transaction: { ret: [{ ret: 'SUCCESS' }] } }) },
+    address: { fromHex: value => value },
+    trx: {
+      getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
+      getContract: async () => ({ contract_address: 'router', origin_address: 'wallet' }),
+      getAccountResources: async () => ({ EnergyLimit: 10000, NetLimit: 10000 }),
+      getBalance: async () => 1_000_000,
+    },
+  };
+  const connected = chain.makeChain(tron, {});
+  const job = { wallet: 'wallet', feeBudgetSun: 1_000_000, steps: { swap: tx } };
+  assert.equal(await connected.readiness(job, 'swap', tx), true);
+  result = { result: true, message: 'REVERT opcode executed' };
+  assert.equal(await connected.readiness(job, 'swap', tx), false);
+});
+
+test('absence requires complete transaction lists from the signed TAPOS block through a solid expiry block', async () => {
+  assert.equal(typeof chain?.verifyAbsence, 'function');
+  const h = (n, suffix) => n.toString(16).padStart(16, '0') + suffix.repeat(48);
+  const first = { blockID: h(21, 'a'), block_header: { raw_data: { number: 21, timestamp: 6000, txTrieRoot: '0'.repeat(64) } }, transactions: [] };
+  const last = { blockID: h(22, 'b'), block_header: { raw_data: { number: 22, timestamp: 9000, parentHash: first.blockID, txTrieRoot: '0'.repeat(64) } }, transactions: [] };
+  const proof = { hash: 'c'.repeat(64), expiration: 8000,
+    refBytes: first.blockID.slice(12, 16), refHash: first.blockID.slice(16, 32) };
+  const run = (blocks, head = last, counts = async () => 0) => chain.verifyAbsence(proof, async () => head, async () => blocks, counts);
+  assert.equal(await run([first,last]), true);
+  assert.equal(await run([last]), false);
+  assert.equal(await run([first, { ...last, transactions: [{ txID: proof.hash }] }]), false);
+  assert.equal(await run([first,last], first), false);
+  assert.equal(await run([first, {...last, transactions: undefined }], last, async () => 1), false);
+});
+
+test('an expired signed hash is reconciled with the real SolidityNode count response shape', async () => {
+  const blockID = '0000000000000015' + 'a'.repeat(48);
+  const block = { blockID, block_header: { raw_data: { number: 21, timestamp: 9000 } },
+    transactions: [{ txID: 'b'.repeat(64) }] };
+  const txID = 'c'.repeat(64);
+  const provider = { request: async (path, body, method) => {
+    if (path === 'walletsolidity/gettransactioninfobyid' || path === 'wallet/gettransactioninfobyid') {
+      assert.deepEqual(body, { value: txID });
+      return {};
+    }
+    if (path === 'walletsolidity/getnowblock') return block;
+    assert.equal(path, 'walletsolidity/gettransactioncountbyblocknum');
+    assert.deepEqual(body, { num: 21 });
+    assert.equal(method, 'post');
+    return { count: 1 };
+  } };
+  const connected = chain.makeChain({ solidityNode: provider, fullNode: provider,
+    trx: { getBlockRange: async () => [block] } }, { now: () => 10000 });
+  const tx = { txID, raw_data: { contract: [{ type: 'TransferContract' }] } };
+  assert.equal(await connected.receipt(tx, { hash: txID, expiration: 8000,
+    refBytes: '0015', refHash: 'a'.repeat(16) }), 'absent');
+});
+
+test('late absence verification scans only through an independently pinned solid expiry block', async () => {
+  const block = (height, time = height * 3000) => ({ blockID: height.toString(16).padStart(16, '0') + 'a'.repeat(48),
+    block_header: { raw_data: { number: height, timestamp: time,
+      parentHash: (height - 1).toString(16).padStart(16, '0') + 'a'.repeat(48) } }, transactions: [] });
+  const proof = { hash: 'b'.repeat(64), expiration: 64_000, refBytes: '0015', refHash: 'a'.repeat(16) };
+  const heights = [];
+  const readBlocks = async (from, to) => Array.from({ length: to - from + 1 }, (_, i) => block(from + i));
+  const verify = pinned => chain.verifyAbsence(proof, async () => block(900), readBlocks,
+    async height => { heights.push(height); return 0; }, pinned);
+  assert.equal(await verify(async height => block(height)), true);
+  assert.deepEqual(heights, [21, 22], 'do not scan up to the current head');
+  assert.equal(await verify(async height => ({ ...block(height), blockID: block(height).blockID.slice(0, -1) + 'c' })), false);
+  assert.equal(await verify(undefined), false, 'historical full-node block is not enough');
+});

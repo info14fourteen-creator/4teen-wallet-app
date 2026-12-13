@@ -1,16 +1,11 @@
 import { TronWeb } from 'tronweb';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../privacy/async-storage';
 
 import { buildTrongridHeaders, FOURTEEN_API_BASE_URL, TRONGRID_BASE_URL } from '../config/tron';
 import { translateNow } from '../i18n';
-import { getAccountResources, getTokenDetails, TRX_TOKEN_ID } from './tron/api';
+import { getTokenDetails, TRX_TOKEN_ID } from './tron/api';
 import {
   estimateContractCallResources,
-  getAvailableResource,
-  getResourceBurnSun,
-  getResourceShortfall,
-  getResourceUnitPricing,
-  normalizeResourceAmount,
   type ContractCallResourceEstimate,
 } from './wallet/resources';
 import { normalizePrivateKey, isValidPrivateKey } from './wallet/import';
@@ -19,6 +14,11 @@ import {
   getWalletSecret,
   type WalletMeta,
 } from './wallet/storage';
+import { executeContractOperation } from './wallet/contract-operation';
+import type { OperationFeeApproval } from './wallet/operation-fee';
+import { readCompletedOperation, readOperationLedger } from './wallet/operation-ledger';
+import { getRecordedTransfer } from './wallet/recorded-transfer';
+import { isApprovedOperationActive } from './wallet/approved-operation';
 
 export const FOURTEEN_CONTROLLER_ADDRESS = 'TF8yhohRfMxsdVRr7fFrYLh5fxK8sAFkeZ';
 export const AMBASSADOR_REFERRAL_BASE_URL = 'https://4teen.me/?r=';
@@ -32,14 +32,9 @@ const AMBASSADOR_CACHE_TTL_MS = 45_000;
 const AMBASSADOR_POSITIVE_IDENTITY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const AMBASSADOR_ALLOCATION_HEALTH_CACHE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_REGISTER_FEE_LIMIT_SUN = 180_000_000;
-const DEFAULT_REGISTER_EXECUTION_FEE_LIMIT_SUN = 180_000_000;
-const DEFAULT_REGISTER_ESTIMATED_ENERGY = 98_297;
-const DEFAULT_REGISTER_ESTIMATED_BANDWIDTH = 345;
 const DEFAULT_WITHDRAW_FEE_LIMIT_SUN = 120_000_000;
-const DEFAULT_WITHDRAW_EXECUTION_FEE_LIMIT_SUN = 120_000_000;
-const DEFAULT_WITHDRAW_ESTIMATED_ENERGY = 80_000;
-const DEFAULT_WITHDRAW_ESTIMATED_BANDWIDTH = 420;
 const LOCAL_AMBASSADOR_SLUG_KEY_PREFIX = 'fourteen_ambassador_local_slug_v1';
+const PENDING_AMBASSADOR_SLUG_KEY_PREFIX = 'fourteen_ambassador_pending_slug_v1';
 const LOCAL_AMBASSADOR_IDENTITY_KEY_PREFIX = 'fourteen_ambassador_identity_v1';
 const AMBASSADOR_IDENTITY_CACHE_VERSION = 2;
 
@@ -162,7 +157,7 @@ export type AmbassadorScreenSnapshot = {
   registered: boolean;
   profile: AmbassadorProfile | null;
   cabinet: AmbassadorCabinetDashboard | null;
-  status: 'no-wallet' | 'watch-only' | 'register' | 'cabinet' | 'unavailable';
+  status: 'no-wallet' | 'watch-only' | 'register' | 'pending' | 'cabinet' | 'unavailable';
   message: string;
 };
 
@@ -231,6 +226,9 @@ export type AmbassadorRegistrationEnergyQuote = {
   amountTrx: string;
   energyQuantity: number;
   readyEnergy?: number;
+  orderId?: string;
+  quoteId?: string;
+  expiresAt?: string | null;
 };
 
 export type AmbassadorRegistrationEnergyConfirmation = {
@@ -317,7 +315,7 @@ function isCompleteAmbassadorAllocationHealth(
 }
 
 function getSnapshotMemoryCacheTtl(snapshot: AmbassadorScreenSnapshot) {
-  if (snapshot.status === 'cabinet') return AMBASSADOR_CACHE_TTL_MS;
+  if (snapshot.status === 'cabinet' && snapshot.profile?.slug) return AMBASSADOR_CACHE_TTL_MS;
   if (snapshot.status === 'no-wallet') return 5_000;
   return 0;
 }
@@ -1058,27 +1056,6 @@ async function getControllerContract(tronWeb?: TronWeb) {
   )) as unknown as FourteenControllerContract;
 }
 
-function extractTxid(result: unknown) {
-  if (!result) return '';
-  if (typeof result === 'string') return result;
-
-  const candidate = result as {
-    txid?: string;
-    txID?: string;
-    transaction?: string | { txID?: string };
-    receipt?: { txID?: string };
-    id?: string;
-  };
-
-  if (typeof candidate.txid === 'string') return candidate.txid;
-  if (typeof candidate.txID === 'string') return candidate.txID;
-  if (typeof candidate.transaction === 'string') return candidate.transaction;
-  if (typeof candidate.transaction?.txID === 'string') return candidate.transaction.txID;
-  if (typeof candidate.receipt?.txID === 'string') return candidate.receipt.txID;
-  if (typeof candidate.id === 'string') return candidate.id;
-
-  return '';
-}
 
 export function buildAmbassadorSlugHash(slug: string) {
   const normalized = normalizeAmbassadorSlug(slug);
@@ -1123,9 +1100,64 @@ export async function registerAmbassador(slug: string): Promise<AmbassadorRegist
   return registerAmbassadorWithOptions(slug, {});
 }
 
+const registrationPurpose = 'ambassador_registration';
+const registrationPendingMessage = 'Confirmation is pending. Do not send another payment.';
+const pendingSlugKey = (wallet: string) => `${PENDING_AMBASSADOR_SLUG_KEY_PREFIX}:${wallet}`;
+const slugSyncs = new Map<string, Promise<AmbassadorProfile | null>>();
+
+async function hasSubmittedRegistration(wallet: string) {
+  const record = await getRecordedTransfer(`operation:${wallet}:${registrationPurpose}:execute`);
+  const ledger = await readOperationLedger(wallet, registrationPurpose);
+  const txId = record?.txId ?? ledger?.stages.execute?.txId;
+  if (!txId) return false;
+  return await AsyncStorage.getItem(`seen-final-receipt:v1:${wallet}:${txId.toLowerCase()}`) !== 'failed';
+}
+
+// Persist the intended name before sending. A later foreground launch can
+// retry the projection; only the server's matching on-chain hash can link it.
+export function recoverAmbassadorRegistrationSlug(wallet: string) {
+  const inFlight = slugSyncs.get(wallet);
+  if (inFlight) return inFlight;
+  const attempt = (async (): Promise<AmbassadorProfile | null> => {
+    const slug = await AsyncStorage.getItem(pendingSlugKey(wallet));
+    if (!slug || !isValidAmbassadorSlug(slug)) return null;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      const completed = await fetchJsonOrThrow<{ ok?: boolean; result?: Partial<AmbassadorProfile> }>(
+        buildWalletApiUrl('/ambassador/register-complete'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ slug, slugHash: buildAmbassadorSlugHash(slug), wallet }),
+          signal: controller.signal,
+        }
+      );
+      if (completed?.ok !== true || completed.result?.slug !== slug) return null;
+      const profile = {
+        wallet, slug,
+        referralLink: buildAmbassadorReferralLink(slug),
+        status: completed.result.status === 'inactive' ? 'inactive' : 'active',
+      };
+      await saveLocalAmbassadorSlug(wallet, slug);
+      await writeAmbassadorIdentityCache({ ...profile, registered: true, active: profile.status === 'active' });
+      ambassadorMemoryCache.delete(wallet);
+      if (await AsyncStorage.getItem(pendingSlugKey(wallet)) === slug) {
+        await AsyncStorage.removeItem(pendingSlugKey(wallet));
+      }
+      return profile;
+    } catch {
+      return null; // keep the intent for the next occasion; never pay again
+    } finally {
+      clearTimeout(timeout);
+    }
+  })().finally(() => slugSyncs.delete(wallet));
+  slugSyncs.set(wallet, attempt);
+  return attempt;
+}
+
 export async function registerAmbassadorWithOptions(
   slug: string,
-  options?: { feeLimitSun?: number }
+  options?: { feeLimitSun?: number; feeApproval?: OperationFeeApproval }
 ): Promise<AmbassadorRegistrationReceipt> {
   const normalizedSlug = normalizeAmbassadorSlug(slug);
 
@@ -1134,118 +1166,43 @@ export async function registerAmbassadorWithOptions(
   }
 
   const { wallet, privateKey } = await getSigningWalletContext();
-  const existing = await lookupAmbassadorOnChain(wallet.address, { force: true });
-
-  if (existing) {
-    throw new Error(translateNow('This wallet is already registered as ambassador.'));
+  const pending = options?.feeApproval
+    ? await readCompletedOperation(options.feeApproval) ?? await readOperationLedger(wallet.address, 'ambassador_registration')
+    : null;
+  if (!pending) {
+    const existing = await lookupAmbassadorOnChain(wallet.address, { force: true });
+    if (existing) throw new Error(translateNow('This wallet is already registered as ambassador.'));
+    if (await hasSubmittedRegistration(wallet.address)) throw new Error(translateNow(registrationPendingMessage));
+    await checkAmbassadorSlugAvailability(normalizedSlug);
   }
 
-  await checkAmbassadorSlugAvailability(normalizedSlug);
-
   const slugHash = buildAmbassadorSlugHash(normalizedSlug);
+  if (pending && pending.identity !== JSON.stringify(['register', slugHash])) {
+    throw new Error(translateNow(registrationPendingMessage));
+  }
+  await AsyncStorage.setItem(pendingSlugKey(wallet.address), normalizedSlug);
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  const contract = await getControllerContract(tronWeb);
-  const feeLimitSun = Math.max(
-    1_000_000,
-    Math.max(
-      DEFAULT_REGISTER_EXECUTION_FEE_LIMIT_SUN,
-      Math.min(DEFAULT_REGISTER_FEE_LIMIT_SUN, Number(options?.feeLimitSun || DEFAULT_REGISTER_FEE_LIMIT_SUN))
-    )
-  );
-  const result = await contract.registerAsAmbassador(slugHash, ZERO_BYTES32).send({
-    feeLimit: feeLimitSun,
-    shouldPollResponse: false,
-  });
-  const txId = extractTxid(result);
+  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
+    approval: options?.feeApproval, identity: JSON.stringify(['register', slugHash]),
+    rentalMetadata: { slug: normalizedSlug },
+    contractAddress: FOURTEEN_CONTROLLER_ADDRESS, functionSelector: 'registerAsAmbassador(bytes32,bytes32)',
+    parameters: [{ type: 'bytes32', value: slugHash }, { type: 'bytes32', value: ZERO_BYTES32 }] });
 
   if (!txId) {
     throw new Error(translateNow('Registration transaction sent but txid was not returned.'));
   }
 
-  const completed = await fetchJsonOrThrow<{
-    ok?: boolean;
-    result?: { wallet?: string; slug?: string; referralLink?: string; status?: string };
-  }>(buildWalletApiUrl('/ambassador/register-complete'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      slug: normalizedSlug,
-      slugHash,
-      wallet: wallet.address,
-      txid: txId,
-    }),
-  }).catch(() => null);
-
-  const completedSlug = normalizeAmbassadorSlug(completed?.result?.slug || normalizedSlug);
-  const profile = {
-    wallet: wallet.address,
-    slug: completedSlug,
-    status: String(completed?.result?.status || 'active').trim().toLowerCase(),
-    referralLink:
-      String(completed?.result?.referralLink || '').trim() ||
-      buildAmbassadorReferralLink(completedSlug),
-  };
-
-  await saveLocalAmbassadorSlug(wallet.address, completedSlug);
-  await writeAmbassadorIdentityCache({
-    wallet: wallet.address,
-    registered: true,
-    active: true,
-    slug: completedSlug,
-    referralLink: profile.referralLink,
-  });
-  ambassadorMemoryCache.delete(wallet.address);
+  const profile = await recoverAmbassadorRegistrationSlug(wallet.address) ??
+    { wallet: wallet.address, slug: '', referralLink: '', status: 'active' };
 
   return {
     wallet,
     txId,
     explorerUrl: `https://tronscan.org/#/transaction/${txId}`,
-    slug: completedSlug,
+    slug: normalizedSlug,
     slugHash,
     referralLink: profile.referralLink,
     profile,
-  };
-}
-
-async function buildFallbackAmbassadorRegistrationResourceEstimate(input: {
-  wallet: WalletMeta;
-  privateKey: string;
-}): Promise<ContractCallResourceEstimate> {
-  const tronWeb = createTronWeb(input.privateKey, input.wallet.address);
-  const [available, pricing] = await Promise.all([
-    getAccountResources(input.wallet.address),
-    getResourceUnitPricing(tronWeb),
-  ]);
-
-  const estimatedEnergy = normalizeResourceAmount(DEFAULT_REGISTER_ESTIMATED_ENERGY);
-  const estimatedBandwidth = normalizeResourceAmount(DEFAULT_REGISTER_ESTIMATED_BANDWIDTH);
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
-
-  return {
-    available,
-    estimatedEnergy,
-    estimatedBandwidth,
-    energyShortfall,
-    bandwidthShortfall,
-    estimatedBurnSun,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-    recommendedFeeLimitSun: Math.max(
-      1_000_000,
-      Math.min(
-        DEFAULT_REGISTER_FEE_LIMIT_SUN,
-        Math.ceil(Math.max(estimatedBurnSun, 1_000_000) * 1.15)
-      )
-    ),
   };
 }
 
@@ -1264,14 +1221,16 @@ export async function estimateAmbassadorRegistration(
   if (existing) {
     throw new Error(translateNow('This wallet is already registered as ambassador.'));
   }
+  if (isApprovedOperationActive(wallet.address, registrationPurpose) || await hasSubmittedRegistration(wallet.address)) {
+    throw new Error(translateNow(registrationPendingMessage));
+  }
 
   await checkAmbassadorSlugAvailability(normalizedSlug);
 
   const slugHash = buildAmbassadorSlugHash(normalizedSlug);
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  let resources = await estimateContractCallResources({
+  const resources = await estimateContractCallResources({
     tronWeb,
-    privateKey,
     ownerAddress: wallet.address,
     contractAddress: FOURTEEN_CONTROLLER_ADDRESS,
     functionSelector: 'registerAsAmbassador(bytes32,bytes32)',
@@ -1281,15 +1240,7 @@ export async function estimateAmbassadorRegistration(
     ],
     feeLimitSun: DEFAULT_REGISTER_FEE_LIMIT_SUN,
     maxFeeLimitSun: DEFAULT_REGISTER_FEE_LIMIT_SUN,
-  }).catch(async (error) => {
-    console.warn('Ambassador registration resource estimate fallback:', error);
-    return buildFallbackAmbassadorRegistrationResourceEstimate({ wallet, privateKey });
   });
-
-  if (resources.estimatedEnergy <= 0) {
-    console.warn('Ambassador registration resource estimate returned zero energy; using fallback.');
-    resources = await buildFallbackAmbassadorRegistrationResourceEstimate({ wallet, privateKey });
-  }
 
   const trxBalance = await getTokenDetails(wallet.address, TRX_TOKEN_ID, false, wallet.id);
   const trxBalanceSun = Math.max(0, Number(trxBalance.balanceRaw || '0'));
@@ -1367,6 +1318,9 @@ export async function getAmbassadorRegistrationEnergyQuote(input: {
     amountTrx: String(result.amountTrx || '0'),
     energyQuantity: Number(result.energyQuantity || 0),
     readyEnergy: Number(result.readyEnergy || 0) || undefined,
+    orderId: result.orderId ? String(result.orderId) : undefined,
+    quoteId: result.quoteId ? String(result.quoteId) : undefined,
+    expiresAt: result.expiresAt || null,
   };
 }
 
@@ -1374,6 +1328,7 @@ export async function confirmAmbassadorRegistrationEnergy(input: {
   wallet: string;
   slug: string;
   paymentTxId: string;
+  rentalOrderId?: string;
   requiredEnergy?: number;
   requiredBandwidth?: number;
 }): Promise<AmbassadorRegistrationEnergyConfirmation> {
@@ -1404,6 +1359,7 @@ export async function confirmAmbassadorRegistrationEnergy(input: {
       wallet,
       slug,
       paymentTxId,
+      rentalOrderId: input.rentalOrderId,
       requiredEnergy: input.requiredEnergy,
       requiredBandwidth: input.requiredBandwidth,
     }),
@@ -1412,15 +1368,12 @@ export async function confirmAmbassadorRegistrationEnergy(input: {
   return payload?.result || {};
 }
 
-export async function withdrawAmbassadorRewards(): Promise<AmbassadorWithdrawalReceipt> {
+export async function withdrawAmbassadorRewards(feeApproval?: OperationFeeApproval): Promise<AmbassadorWithdrawalReceipt> {
   const { wallet, privateKey } = await getSigningWalletContext();
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  const contract = await getControllerContract(tronWeb);
-  const result = await contract.withdrawRewards().send({
-    feeLimit: DEFAULT_WITHDRAW_EXECUTION_FEE_LIMIT_SUN,
-    shouldPollResponse: false,
-  });
-  const txId = extractTxid(result);
+  const txId = await executeContractOperation({ tronWeb, privateKey, wallet: wallet.address, walletId: wallet.id,
+    approval: feeApproval, identity: JSON.stringify(['withdraw', FOURTEEN_CONTROLLER_ADDRESS]),
+    contractAddress: FOURTEEN_CONTROLLER_ADDRESS, functionSelector: 'withdrawRewards()' });
 
   if (!txId) {
     throw new Error(translateNow('Withdrawal transaction sent but txid was not returned.'));
@@ -1433,6 +1386,10 @@ export async function withdrawAmbassadorRewards(): Promise<AmbassadorWithdrawalR
       wallet: wallet.address,
       txid: txId,
     }),
+  }).catch(() => {
+    // The backend indexes an already confirmed on-chain withdrawal. A failed
+    // indexer request must not report that the withdrawal itself failed.
+    console.warn('[4TEEN] Confirmed ambassador withdrawal history sync pending');
   });
 
   ambassadorMemoryCache.delete(wallet.address);
@@ -1441,48 +1398,6 @@ export async function withdrawAmbassadorRewards(): Promise<AmbassadorWithdrawalR
     wallet,
     txId,
     explorerUrl: `https://tronscan.org/#/transaction/${txId}`,
-  };
-}
-
-async function buildFallbackAmbassadorWithdrawalResourceEstimate(input: {
-  wallet: WalletMeta;
-  privateKey: string;
-}): Promise<ContractCallResourceEstimate> {
-  const tronWeb = createTronWeb(input.privateKey, input.wallet.address);
-  const [available, pricing] = await Promise.all([
-    getAccountResources(input.wallet.address),
-    getResourceUnitPricing(tronWeb),
-  ]);
-
-  const estimatedEnergy = normalizeResourceAmount(DEFAULT_WITHDRAW_ESTIMATED_ENERGY);
-  const estimatedBandwidth = normalizeResourceAmount(DEFAULT_WITHDRAW_ESTIMATED_BANDWIDTH);
-  const availableEnergy = getAvailableResource(available, 'energy');
-  const availableBandwidth = getAvailableResource(available, 'bandwidth');
-  const energyShortfall = getResourceShortfall(estimatedEnergy, availableEnergy);
-  const bandwidthShortfall = getResourceShortfall(estimatedBandwidth, availableBandwidth);
-  const estimatedBurnSun = getResourceBurnSun({
-    energyShortfall,
-    bandwidthShortfall,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-  });
-
-  return {
-    available,
-    estimatedEnergy,
-    estimatedBandwidth,
-    energyShortfall,
-    bandwidthShortfall,
-    estimatedBurnSun,
-    energyPriceSun: pricing.energySun,
-    bandwidthPriceSun: pricing.bandwidthSun,
-    recommendedFeeLimitSun: Math.max(
-      1_000_000,
-      Math.min(
-        DEFAULT_WITHDRAW_FEE_LIMIT_SUN,
-        Math.ceil(Math.max(estimatedBurnSun, 1_000_000) * 1.15)
-      )
-    ),
   };
 }
 
@@ -1502,23 +1417,14 @@ export async function estimateAmbassadorWithdrawal(): Promise<AmbassadorWithdraw
   }
 
   const tronWeb = createTronWeb(privateKey, wallet.address);
-  let resources = await estimateContractCallResources({
+  const resources = await estimateContractCallResources({
     tronWeb,
-    privateKey,
     ownerAddress: wallet.address,
     contractAddress: FOURTEEN_CONTROLLER_ADDRESS,
     functionSelector: 'withdrawRewards()',
     feeLimitSun: DEFAULT_WITHDRAW_FEE_LIMIT_SUN,
     maxFeeLimitSun: DEFAULT_WITHDRAW_FEE_LIMIT_SUN,
-  }).catch(async (error) => {
-    console.warn('Ambassador withdrawal resource estimate fallback:', error);
-    return buildFallbackAmbassadorWithdrawalResourceEstimate({ wallet, privateKey });
   });
-
-  if (resources.estimatedEnergy <= 0) {
-    console.warn('Ambassador withdrawal resource estimate returned zero energy; using fallback.');
-    resources = await buildFallbackAmbassadorWithdrawalResourceEstimate({ wallet, privateKey });
-  }
 
   const trxBalance = await getTokenDetails(wallet.address, TRX_TOKEN_ID, false, wallet.id);
   const trxBalanceSun = Math.max(0, Number(trxBalance.balanceRaw || '0'));
@@ -1652,6 +1558,8 @@ async function readAmbassadorSnapshot(options?: { force?: boolean }): Promise<Am
   }
 
   if (!onChainProfile) {
+    const pending = isApprovedOperationActive(wallet.address, registrationPurpose) ||
+      await hasSubmittedRegistration(wallet.address);
     return {
       wallet,
       signingWalletAvailable,
@@ -1659,13 +1567,14 @@ async function readAmbassadorSnapshot(options?: { force?: boolean }): Promise<Am
       registered: false,
       profile: null,
       cabinet: null,
-      status: 'register',
-      message: translateNow('This wallet is not registered as an ambassador yet.'),
+      status: pending ? 'pending' : 'register',
+      message: translateNow(pending ? registrationPendingMessage : 'This wallet is not registered as an ambassador yet.'),
     };
   }
 
-  const cabinet = await loadAmbassadorCabinet(onChainProfile).catch(() => null);
-  const profile = cabinet?.profile || onChainProfile;
+  const recoveredProfile = await recoverAmbassadorRegistrationSlug(wallet.address) ?? onChainProfile;
+  const cabinet = await loadAmbassadorCabinet(recoveredProfile).catch(() => null);
+  const profile = cabinet?.profile || recoveredProfile;
 
   if (profile.slug) {
     await saveLocalAmbassadorSlug(wallet.address, profile.slug);
@@ -1745,6 +1654,7 @@ export async function clearAmbassadorCaches(): Promise<void> {
     const keysToRemove = allKeys.filter(
       (key) =>
         key.startsWith(LOCAL_AMBASSADOR_SLUG_KEY_PREFIX) ||
+        key.startsWith(PENDING_AMBASSADOR_SLUG_KEY_PREFIX) ||
         key.startsWith(LOCAL_AMBASSADOR_IDENTITY_KEY_PREFIX)
     );
 

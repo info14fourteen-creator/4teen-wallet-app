@@ -10,9 +10,9 @@ function toBase58Address(value) {
   }
 }
 
-async function readTrxPayment(txid) {
+async function readTrxPayment(txid, { brokerVerifiesInclusion = false } = {}) {
   const tx = await tronWeb.trx.getTransaction(txid);
-  const info = await tronWeb.trx.getTransactionInfo(txid).catch(() => null);
+  const info = brokerVerifiesInclusion ? null : await tronWeb.trx.getTransactionInfo(txid).catch(() => null);
   const contract = tx?.raw_data?.contract?.[0];
   const value = contract?.parameter?.value || {};
 
@@ -20,7 +20,8 @@ async function readTrxPayment(txid) {
     throw new Error('Payment transaction is not a TRX transfer');
   }
 
-  if (info?.receipt?.result && info.receipt.result !== 'SUCCESS') {
+  if (info?.receipt?.result && info.receipt.result !== 'SUCCESS' ||
+      tx?.ret?.[0]?.contractRet && tx.ret[0].contractRet !== 'SUCCESS') {
     throw new Error('Payment transaction was not successful');
   }
 
@@ -28,7 +29,9 @@ async function readTrxPayment(txid) {
   const recipient = toBase58Address(value.to_address);
   const amountSun = String(value.amount || '0');
 
-  if (!owner || !recipient || !/^\d+$/.test(amountSun)) {
+  if (!owner || !recipient || !/^\d+$/.test(amountSun) ||
+      (brokerVerifiesInclusion && (String(tx.txID || '').toLowerCase() !== txid || tx.raw_data.contract.length !== 1 ||
+        (typeof value.amount === 'number' && !Number.isSafeInteger(value.amount))))) {
     throw new Error('Payment transaction is invalid');
   }
 

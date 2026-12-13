@@ -4,6 +4,10 @@ const env = require('../../config/env');
 const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
 const GITHUB_OIDC_AUDIENCE = env.OPS_GITHUB_OIDC_AUDIENCE || '4teen-ops-runner';
 const GITHUB_OIDC_JWKS = createRemoteJWKSet(new URL(`${GITHUB_OIDC_ISSUER}/.well-known/jwks`));
+const TRUSTED_REF = 'refs/heads/main';
+const TRUSTED_EVENTS = new Set(['push', 'schedule', 'workflow_dispatch', 'repository_dispatch']);
+const PRODUCTION_ENVIRONMENT = 'wallet-recovery-production';
+const FULL_SHA = /^[0-9a-f]{40}$/;
 
 function normalizeValue(value) {
   return String(value || '').trim();
@@ -36,28 +40,51 @@ function inferRepoKeyFromRepository(repository) {
   return '';
 }
 
-function readWorkflowClaim(payload) {
-  return normalizeValue(payload?.job_workflow_ref || payload?.workflow_ref || payload?.workflow || '');
-}
-
-function isWorkflowAllowed(workflowClaim, options = {}) {
-  const safeClaim = normalizeValue(workflowClaim);
-  if (!safeClaim) {
-    return true;
+function validateGithubRunnerClaims(payload, {
+  trustedWorkflowSha = process.env.OPS_GITHUB_TRUSTED_WORKFLOW_SHA,
+  productionEnabled = process.env.OPS_GITHUB_PRODUCTION_ENABLED === 'true'
+} = {}) {
+  const repository = resolveRepositoryForRepoKey('wallet-app');
+  const workflowRef = `${repository}/.github/workflows/ops-remote-runner.yml@${TRUSTED_REF}`;
+  const sha = normalizeValue(trustedWorkflowSha);
+  if (
+    !FULL_SHA.test(sha) ||
+    payload?.repository !== repository ||
+    payload?.ref !== TRUSTED_REF ||
+    payload?.workflow_ref !== workflowRef ||
+    payload?.workflow_sha !== sha ||
+    payload?.sha !== sha ||
+    (payload?.job_workflow_ref !== undefined && payload.job_workflow_ref !== workflowRef) ||
+    (payload?.job_workflow_sha !== undefined && payload.job_workflow_sha !== sha) ||
+    !TRUSTED_EVENTS.has(payload?.event_name) ||
+    !/^[1-9]\d{0,19}$/.test(payload?.run_id || '') ||
+    !/^[1-9]\d{0,9}$/.test(payload?.run_attempt || '')
+  ) {
+    throw Object.assign(new Error('GitHub Actions token is not from the trusted ops runner revision'), { status: 403 });
   }
 
-  if (options.allowAnyWorkflow === true) {
-    return true;
+  let role = 'publish';
+  if (payload.environment !== undefined) {
+    if (productionEnabled !== true || payload.environment !== PRODUCTION_ENVIRONMENT ||
+        payload.event_name !== 'workflow_dispatch') {
+      throw Object.assign(new Error('GitHub Actions token is not authorized for wallet recovery production'), { status: 403 });
+    }
+    role = 'production';
   }
 
-  const patterns = Array.isArray(options.allowedWorkflowPatterns) && options.allowedWorkflowPatterns.length > 0
-    ? options.allowedWorkflowPatterns
-    : [/\.github\/workflows\/ops-remote-runner\.yml@/i];
-
-  return patterns.some((pattern) => pattern instanceof RegExp && pattern.test(safeClaim));
+  return {
+    kind: 'github-runner',
+    repoKey: 'wallet-app',
+    role,
+    claimOwner: `${repository}:${sha}:${payload.run_id}:${payload.run_attempt}:${role}`
+  };
 }
 
-async function verifyGithubActionsOidcToken(token, options = {}) {
+async function verifyGithubActionsOidcToken(token, {
+  verificationKey = GITHUB_OIDC_JWKS,
+  trustedWorkflowSha,
+  productionEnabled
+} = {}) {
   const safeToken = normalizeValue(token);
   if (!safeToken) {
     const error = new Error('Missing GitHub Actions OIDC token');
@@ -65,55 +92,25 @@ async function verifyGithubActionsOidcToken(token, options = {}) {
     throw error;
   }
 
-  const { payload } = await jwtVerify(safeToken, GITHUB_OIDC_JWKS, {
-    issuer: GITHUB_OIDC_ISSUER,
-    audience: GITHUB_OIDC_AUDIENCE
-  });
-
-  const repository = normalizeValue(payload?.repository);
-  const repoKey = inferRepoKeyFromRepository(repository);
-  const expectedRepoKey = normalizeValue(options?.repoKey).toLowerCase();
-  const workflowClaim = readWorkflowClaim(payload);
-  const ref = normalizeValue(payload?.ref);
-
-  if (!repoKey) {
-    const error = new Error('GitHub Actions token is not from an allowed repository');
-    error.status = 403;
-    throw error;
+  let payload;
+  try {
+    ({ payload } = await jwtVerify(safeToken, verificationKey, {
+      issuer: GITHUB_OIDC_ISSUER,
+      audience: GITHUB_OIDC_AUDIENCE,
+      algorithms: ['RS256'],
+      requiredClaims: ['exp', 'iat']
+    }));
+  } catch {
+    throw Object.assign(new Error('Invalid GitHub Actions OIDC token'), { status: 401 });
   }
 
-  if (expectedRepoKey && repoKey !== expectedRepoKey) {
-    const error = new Error(`GitHub Actions token repo mismatch: expected ${expectedRepoKey}, got ${repoKey}`);
-    error.status = 403;
-    throw error;
-  }
-
-  if (!isWorkflowAllowed(workflowClaim, options)) {
-    const error = new Error('GitHub Actions token is not from the ops remote runner workflow');
-    error.status = 403;
-    throw error;
-  }
-
-  if (ref && !/refs\/heads\/main$/i.test(ref)) {
-    const error = new Error('GitHub Actions token is not from the main branch workflow');
-    error.status = 403;
-    throw error;
-  }
-
-  return {
-    kind: 'github-runner',
-    repoKey,
-    repository,
-    workflowRef: workflowClaim || null,
-    subject: normalizeValue(payload?.sub) || null,
-    ref: ref || null,
-    rawClaims: payload
-  };
+  return validateGithubRunnerClaims(payload, { trustedWorkflowSha, productionEnabled });
 }
 
 module.exports = {
   GITHUB_OIDC_AUDIENCE,
   inferRepoKeyFromRepository,
   resolveRepositoryForRepoKey,
+  validateGithubRunnerClaims,
   verifyGithubActionsOidcToken
 };

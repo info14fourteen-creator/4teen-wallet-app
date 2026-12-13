@@ -186,32 +186,6 @@ async function createOrFindDraftPr(repoKey, branchName, taskId, taskTitle) {
   return payload?.html_url || '';
 }
 
-async function restartWalletApp() {
-  const apiKey = normalizeValue(env.OPS_REMOTE_HEROKU_API_KEY);
-  const email = normalizeValue(env.OPS_REMOTE_HEROKU_EMAIL);
-  const appName = normalizeValue(env.OPS_WALLET_HEROKU_APP_NAME);
-  if (!apiKey || !email || !appName) {
-    throw new Error('Heroku restart credentials are not configured');
-  }
-
-  const response = await fetch(`https://api.heroku.com/apps/${encodeURIComponent(appName)}/dynos`, {
-    method: 'DELETE',
-    headers: {
-      Accept: 'application/vnd.heroku+json; version=3',
-      Authorization: `Bearer ${apiKey}`,
-      'Heroku-Account-Email': email,
-      'User-Agent': '4teen-ops-runner'
-    }
-  });
-
-  if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(text || `Heroku restart failed with status ${response.status}`);
-  }
-
-  return appName;
-}
-
 async function processApply(request) {
   const task = await getTaskById(request.task_id);
   const workOrder = buildTaskWorkOrder(task);
@@ -289,34 +263,6 @@ async function processPublish(request) {
   };
 }
 
-async function processDeploy(request) {
-  return {
-    status: 'blocked',
-    summary: 'Automatic deploy is not wired in the Heroku runner yet',
-    resultMessage:
-      request.repo_key === 'website'
-        ? 'Website deploy still needs a build-and-release bridge from the prepared branch. For now the runner safely prepares the branch and draft PR.'
-        : 'Wallet app production deploy still runs from a separate Heroku source tree, so auto-deploy stays blocked until that bridge is unified.'
-  };
-}
-
-async function processRestart(request) {
-  if (request.repo_key !== 'wallet-app') {
-    return {
-      status: 'blocked',
-      summary: 'Website restart is not a supported action',
-      resultMessage: 'Cloudflare Worker deploys do not have a separate restart step. Use deploy instead.'
-    };
-  }
-
-  const appName = await restartWalletApp();
-  return {
-    status: 'done',
-    summary: 'Requested Heroku dyno restart',
-    resultMessage: `Restart requested for app ${appName}.`
-  };
-}
-
 async function processOneRemoteExecutionRequest() {
   if (!hasRunnerConfig()) {
     return {
@@ -327,7 +273,7 @@ async function processOneRemoteExecutionRequest() {
   }
 
   for (const repoKey of ['wallet-app', 'website']) {
-    for (const actionType of ['apply', 'publish', 'deploy', 'restart']) {
+    for (const actionType of ['apply', 'publish']) {
       const request = await claimExecutionRequest({
         repoKey,
         actionType,
@@ -351,10 +297,6 @@ async function processOneRemoteExecutionRequest() {
           result = await processApply(request);
         } else if (request.action_type === 'publish') {
           result = await processPublish(request);
-        } else if (request.action_type === 'deploy') {
-          result = await processDeploy(request);
-        } else if (request.action_type === 'restart') {
-          result = await processRestart(request);
         } else {
           result = {
             status: 'blocked',

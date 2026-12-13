@@ -1,6 +1,7 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../privacy/async-storage';
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { dictionaries } from './dictionaries';
+import { getAppIconCopy } from './app-icon-copy';
 
 export type AppLanguageCode =
   | 'en'
@@ -172,7 +173,7 @@ export async function setLanguage(language: AppLanguageCode): Promise<void> {
 export function translateNow(key: string, params?: Record<string, string | number>, language = languageMemory) {
   const dict = dictionaries[language] || {};
   const englishDict = dictionaries.en || {};
-  const template = dict[key] || englishDict[key] || key;
+  const template = getAppIconCopy(language, key) || dict[key] || englishDict[key] || key;
   return interpolate(template, params);
 }
 

@@ -1,17 +1,25 @@
 import { Stack, usePathname, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { reloadAppAsync } from 'expo';
+import { isLocalDeletionInProgress } from '../src/privacy/deletion-barrier';
+import { isWalletDeletionRunning, waitForWalletDeletion } from '../src/privacy/delete-wallet-data';
 import * as SplashScreen from 'expo-splash-screen';
 import { useCallback, useEffect, useRef, useState, type ErrorInfo } from 'react';
 import * as Linking from 'expo-linking';
 import { useFonts } from 'expo-font';
 import { Sora_600SemiBold, Sora_700Bold } from '@expo-google-fonts/sora';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { AppState, StyleSheet, View } from 'react-native';
+import { AppState, LogBox, StyleSheet, View } from 'react-native';
 import 'react-native-reanimated';
 import { Buffer } from 'buffer';
 import process from 'process';
 
 import { NoticeProvider, useNotice } from '../src/notice/notice-provider';
+import { useOperationReceiptMonitor } from '../src/notice/use-operation-receipt-monitor';
+import { useSwapRelayMonitor } from '../src/notice/use-swap-relay-monitor';
+import { useIncomingTransferNotifications } from '../src/notice/use-incoming-transfer-notifications';
+import { useIncomingPush } from '../src/notice/use-incoming-push';
+import { pauseApprovedSigning, resumeApprovedSigning, setApprovedSigningWalletLocked } from '../src/services/wallet/approved-operation';
 import { I18nProvider } from '../src/i18n';
 import { useWalletSession, WalletSessionProvider } from '../src/wallet/wallet-session';
 import { SearchProvider } from '../src/search/search-provider';
@@ -34,6 +42,8 @@ import { getActiveWallet } from '../src/services/wallet/storage';
 import FourteenWalletLoader from '../src/ui/fourteen-wallet-loader';
 
 void SplashScreen.preventAutoHideAsync().catch(() => null);
+
+LogBox.ignoreLogs(['Sending `onAnimatedValueUpdate` with no listeners registered.']);
 
 if (!(globalThis as any).Buffer) {
   (globalThis as any).Buffer = Buffer;
@@ -65,6 +75,7 @@ const WALLET_REQUIRED_ROUTES = new Set([
   '/add-custom-token',
   '/select-wallet',
   '/connections',
+  '/incoming-alerts',
 ]);
 
 function routeRequiresWallet(pathname: string) {
@@ -82,8 +93,15 @@ function LayoutContent() {
   const [resumeShieldVisible, setResumeShieldVisible] = useState(false);
   const [appRecoveryVisible, setAppRecoveryVisible] = useState(false);
   const [boundaryResetKey, setBoundaryResetKey] = useState(0);
+  useOperationReceiptMonitor(hasWallet && !resumeShieldVisible && !appRecoveryVisible, pathname);
+  useSwapRelayMonitor(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock');
+  useIncomingTransferNotifications(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock', pathname);
+  useIncomingPush(hasWallet && !resumeShieldVisible && !appRecoveryVisible && pathname !== '/unlock');
   const showSharedNavigation = shouldRenderSharedNavigation(pathname, rootSegment, { hasWallet });
   const backgroundedAtRef = useRef<number | null>(null);
+  const appStateRevision = useRef(0);
+  const currentPathRef = useRef(pathname);
+  currentPathRef.current = pathname;
   const protectedAppRef = useRef(false);
   const stablePathTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -149,7 +167,7 @@ function LayoutContent() {
 
   useEffect(() => {
     setMenuOpen(false);
-    notice.hideNotice();
+    notice.onRouteChange(pathname);
   }, [notice, pathname]);
 
   useEffect(() => {
@@ -337,52 +355,81 @@ function LayoutContent() {
   );
 
   useEffect(() => {
+    if (pathname === '/unlock') setApprovedSigningWalletLocked(true);
+  }, [pathname]);
+
+  useEffect(() => {
     const subscription = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') {
         const backgroundedAt = backgroundedAtRef.current;
-        backgroundedAtRef.current = null;
-
-        if (!backgroundedAt) {
-          return;
-        }
+        if (backgroundedAt === null) return;
+        const revision = ++appStateRevision.current;
+        const isCurrent = () => revision === appStateRevision.current;
+        const finishResume = () => {
+          backgroundedAtRef.current = null;
+          resumeApprovedSigning();
+        };
 
         void (async () => {
-          const protectedApp = await hasPasscode().catch(() => false);
+          if (isWalletDeletionRunning() || isLocalDeletionInProgress()) {
+            // Never route into a stale wallet or bypass the normal startup lock
+            // after a destructive operation. Finish erasure before restarting.
+            await waitForWalletDeletion();
+            await reloadAppAsync().catch(() => setResumeShieldVisible(false));
+            return;
+          }
+          const protectedApp = await hasPasscode().catch(() => true);
+          if (!isCurrent()) return;
           protectedAppRef.current = protectedApp;
 
           if (!protectedApp) {
             setResumeShieldVisible(false);
+            finishResume();
             return;
           }
 
           const autoLockMode = await getAutoLockMode().catch(() => '1m' as const);
+          if (!isCurrent()) return;
           const autoLockDelayMs = getAutoLockDelayMs(autoLockMode);
 
           if (autoLockDelayMs === null) {
             setResumeShieldVisible(false);
+            finishResume();
             return;
           }
 
           const elapsed = Date.now() - backgroundedAt;
-          const isUnlockRoute = pathname === '/unlock';
-          const isPasscodeSetupRoute = pathname === '/create-passcode' || pathname === '/confirm-passcode';
-          const isScanRoute = pathname === '/scan';
-
-          if (!isUnlockRoute && !isPasscodeSetupRoute && !isScanRoute && elapsed >= autoLockDelayMs) {
+          // A deletion may have started while the asynchronous lock settings
+          // above were loading. Do not race its protected confirmation screen.
+          if (isWalletDeletionRunning() || isLocalDeletionInProgress()) {
+            await waitForWalletDeletion();
+            await reloadAppAsync().catch(() => setResumeShieldVisible(false));
+            return;
+          }
+          const currentPath = currentPathRef.current;
+          const isUnlockRoute = currentPath === '/unlock';
+          if (!isUnlockRoute && elapsed >= autoLockDelayMs) {
+            setApprovedSigningWalletLocked(true);
             router.replace('/unlock');
+            finishResume();
             return;
           }
 
           setResumeShieldVisible(false);
+          finishResume();
         })();
 
         return;
       }
 
       if (nextState === 'inactive' || nextState === 'background') {
-        backgroundedAtRef.current = Date.now();
+        appStateRevision.current++;
+        backgroundedAtRef.current ??= Date.now();
+        // Keep the authorized job, but don't start new signatures before the
+        // same foreground/auto-lock check that protects the visible wallet.
+        pauseApprovedSigning();
 
-        if (protectedAppRef.current && pathname !== '/unlock') {
+        if (protectedAppRef.current && currentPathRef.current !== '/unlock') {
           setResumeShieldVisible(true);
         }
       }
@@ -391,7 +438,7 @@ function LayoutContent() {
     return () => {
       subscription.remove();
     };
-  }, [pathname, router]);
+  }, [router]);
 
   return (
     <>

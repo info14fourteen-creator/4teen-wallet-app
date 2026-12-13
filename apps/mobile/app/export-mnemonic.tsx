@@ -744,6 +744,7 @@ const styles = StyleSheet.create({
   },
 
   primaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 15,
     lineHeight: 18,
@@ -765,6 +766,7 @@ const styles = StyleSheet.create({
   },
 
   secondaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 15,
     lineHeight: 18,
@@ -879,6 +881,7 @@ const styles = StyleSheet.create({
   },
 
   cancelButtonText: {
+    textTransform: 'uppercase',
     color: colors.textSoft,
     fontSize: 14,
     lineHeight: 18,

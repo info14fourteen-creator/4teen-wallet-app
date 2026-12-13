@@ -1,8 +1,9 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../privacy/async-storage';
 
-import { getWalletPortfolio } from '../services/wallet/portfolio';
+import { getWalletPortfolio, walletPortfolioSnapshots } from '../services/wallet/portfolio';
+import { invalidateWalletHistory } from './wallet-view';
 import {
   buildWalletHomeVisibleTokensStorageKey,
   getActiveWallet,
@@ -25,37 +26,18 @@ export type FooterTickerItem = {
   logoUri?: string;
 };
 
-function areTickerItemsEqual(next: FooterTickerItem[], prev: FooterTickerItem[]) {
-  if (next.length !== prev.length) return false;
-
-  for (let index = 0; index < next.length; index += 1) {
-    const nextItem = next[index];
-    const prevItem = prev[index];
-
-    if (
-      nextItem.id !== prevItem.id ||
-      nextItem.symbol !== prevItem.symbol ||
-      nextItem.balanceLabel !== prevItem.balanceLabel ||
-      nextItem.logoUri !== prevItem.logoUri
-    ) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 type WalletSessionContextValue = {
   hasWallet: boolean;
   activeWalletKind: WalletKind | null;
   footerTickerItems: FooterTickerItem[];
   walletDataRefreshKey: number;
+  walletChainRevisions: Readonly<Record<string, number>>;
   navigationIntroKey: number;
   chromeLoaderVisible: boolean;
   chromeHidden: boolean;
   setPendingWalletSelectionId: (walletId: string | null) => void;
   consumePendingWalletSelectionId: () => string | null;
-  triggerWalletDataRefresh: () => void;
+  triggerWalletDataRefresh: (address?: string) => void;
   triggerNavigationIntro: () => void;
   consumeNavigationIntro: () => void;
   setChromeLoaderVisible: (visible: boolean) => void;
@@ -67,6 +49,7 @@ const WalletSessionContext = createContext<WalletSessionContextValue>({
   activeWalletKind: null,
   footerTickerItems: [],
   walletDataRefreshKey: 0,
+  walletChainRevisions: {},
   navigationIntroKey: 0,
   chromeLoaderVisible: false,
   chromeHidden: false,
@@ -122,12 +105,18 @@ function normalizeAssetTokenKey(input: { id?: string; symbol?: string }) {
 
 export function WalletSessionProvider({ children }: { children: React.ReactNode }) {
   const [walletDataRefreshKey, setWalletDataRefreshKey] = useState(0);
+  const [walletChainRevisions, setWalletChainRevisions] = useState<Readonly<Record<string, number>>>({});
   const [navigationIntroKey, setNavigationIntroKey] = useState(0);
   const [chromeLoaderVisible, setChromeLoaderVisible] = useState(false);
   const [chromeHidden, setChromeHidden] = useState(false);
-  const [hasWallet, setHasWallet] = useState(false);
-  const [activeWalletKind, setActiveWalletKind] = useState<WalletKind | null>(null);
-  const [footerTickerItems, setFooterTickerItems] = useState<FooterTickerItem[]>([]);
+  const [session, setSession] = useState<{
+    address: string;
+    kind: WalletKind;
+    visibleIds: string[];
+    catalog: Awaited<ReturnType<typeof getCustomTokenCatalog>>;
+  } | null>(null);
+  const identityGeneration = useRef(0);
+  const syncPending = useRef(false);
   const pendingWalletSelectionIdRef = useRef<string | null>(null);
 
   const triggerNavigationIntro = useCallback(() => {
@@ -150,19 +139,19 @@ export function WalletSessionProvider({ children }: { children: React.ReactNode 
   }, []);
 
   const syncWalletSession = useCallback(async () => {
+    if (syncPending.current) return;
+    const generation = identityGeneration.current;
+    syncPending.current = true;
     try {
       const activeWallet = await getActiveWallet();
+      if (generation !== identityGeneration.current) return;
 
       if (!activeWallet) {
-        setHasWallet(false);
-        setActiveWalletKind(null);
-        setFooterTickerItems([]);
+        setSession(null);
         return;
       }
 
-      setActiveWalletKind(activeWallet.kind);
-
-      const portfolio = await getWalletPortfolio(activeWallet.address);
+      void getWalletPortfolio(activeWallet.address).catch(() => {});
       const storageKey = buildWalletHomeVisibleTokensStorageKey(activeWallet.id);
       const [rawVisibleIds, customTokenCatalog] = await Promise.all([
         AsyncStorage.getItem(storageKey).catch(() => null),
@@ -184,14 +173,40 @@ export function WalletSessionProvider({ children }: { children: React.ReactNode 
         }
       })();
 
+      if (generation !== identityGeneration.current) return;
+      setSession(current => {
+        if (current?.address === activeWallet.address && current.kind === activeWallet.kind &&
+            JSON.stringify(current.visibleIds) === JSON.stringify(savedVisibleIds) &&
+            JSON.stringify(current.catalog) === JSON.stringify(customTokenCatalog)) return current;
+        return { address: activeWallet.address, kind: activeWallet.kind, visibleIds: savedVisibleIds, catalog: customTokenCatalog };
+      });
+    } catch {
+      // A storage read failure is not evidence that the current wallet disappeared.
+    } finally {
+      syncPending.current = false;
+      if (generation !== identityGeneration.current && AppState.currentState === 'active') {
+        void syncWalletSession();
+      }
+    }
+  }, []);
+
+  const getPortfolioSnapshot = useCallback(
+    () => session ? walletPortfolioSnapshots.read(session.address) : undefined,
+    [session?.address]
+  );
+  const portfolio = useSyncExternalStore(walletPortfolioSnapshots.subscribe, getPortfolioSnapshot, getPortfolioSnapshot);
+  const footerTickerItems = useMemo(() => {
+      if (!session) return [];
+      const walletItem = { id: 'wallet', symbol: 'WALLET', balanceLabel: 'WALLET' };
+      if (!portfolio) return [walletItem];
       const portfolioIndex = new Map(
         portfolio.assets.map((asset) => [normalizeAssetTokenKey(asset), asset] as const)
       );
       const customCatalogIndex = new Map(
-        customTokenCatalog.map((item) => [String(item.id || '').trim(), item] as const)
+        session.catalog.map((item) => [String(item.id || '').trim(), item] as const)
       );
 
-      const visibleTickerItems = savedVisibleIds
+      const visibleTickerItems = session.visibleIds
         .flatMap((tokenId): FooterTickerItem[] => {
           const asset = portfolioIndex.get(tokenId);
           const customItem = customCatalogIndex.get(tokenId);
@@ -220,30 +235,16 @@ export function WalletSessionProvider({ children }: { children: React.ReactNode 
           return [item];
         });
 
-      setHasWallet(true);
-      const nextTickerItems = [
-        {
-          id: 'wallet',
-          symbol: 'WALLET',
-          balanceLabel: 'WALLET',
-        },
-        ...visibleTickerItems,
-      ];
+      return [walletItem, ...visibleTickerItems];
+  }, [portfolio, session]);
 
-      setFooterTickerItems((current) => {
-        return areTickerItemsEqual(nextTickerItems, current) ? current : nextTickerItems;
-      });
-    } catch {
-      const activeWallet = await getActiveWallet().catch(() => null);
-      setHasWallet(Boolean(activeWallet));
-      setActiveWalletKind(activeWallet?.kind ?? null);
-      if (!activeWallet) {
-        setFooterTickerItems([]);
-      }
+  const triggerWalletDataRefresh = useCallback((address?: string) => {
+    if (typeof address === 'string' && address.trim()) {
+      invalidateWalletHistory(address);
+      setWalletChainRevisions(previous => ({ ...previous, [address]: (previous[address] ?? 0) + 1 }));
+      void getWalletPortfolio(address, { force: true }).catch(() => {});
+      return;
     }
-  }, []);
-
-  const triggerWalletDataRefresh = useCallback(() => {
     setWalletDataRefreshKey((current) => current + 1);
     void syncWalletSession();
   }, [syncWalletSession]);
@@ -252,12 +253,12 @@ export function WalletSessionProvider({ children }: { children: React.ReactNode 
     void syncWalletSession();
 
     const unsubscribeActiveWallet = subscribeActiveWalletChange(() => {
-      void syncWalletSession();
+      identityGeneration.current++;
       triggerWalletDataRefresh();
     });
 
     const intervalId = setInterval(() => {
-      void syncWalletSession();
+      if (AppState.currentState === 'active') void syncWalletSession();
     }, 3000);
 
     const appStateSubscription = AppState.addEventListener('change', (nextState) => {
@@ -275,10 +276,11 @@ export function WalletSessionProvider({ children }: { children: React.ReactNode 
 
   const value = useMemo<WalletSessionContextValue>(() => {
     return {
-      hasWallet,
-      activeWalletKind,
+      hasWallet: Boolean(session),
+      activeWalletKind: session?.kind ?? null,
       footerTickerItems,
       walletDataRefreshKey,
+      walletChainRevisions,
       navigationIntroKey,
       chromeLoaderVisible,
       chromeHidden,
@@ -296,9 +298,9 @@ export function WalletSessionProvider({ children }: { children: React.ReactNode 
     consumeNavigationIntro,
     consumePendingWalletSelectionId,
     footerTickerItems,
-    hasWallet,
-    activeWalletKind,
+    session,
     walletDataRefreshKey,
+    walletChainRevisions,
     navigationIntroKey,
     setPendingWalletSelectionId,
     setChromeHidden,

@@ -347,6 +347,7 @@ const styles = StyleSheet.create({
   },
 
   inlineUtilityButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 12,
     lineHeight: 14,

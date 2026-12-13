@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   RefreshControl,
@@ -12,6 +12,7 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
+import { useIsFocused } from '@react-navigation/native';
 
 import { getCachedLanguage, getLanguageLocaleTag, useI18n } from '../src/i18n';
 import { useNotice } from '../src/notice/notice-provider';
@@ -146,7 +147,9 @@ export default function AmbassadorProgramScreen() {
   const router = useRouter();
   const { t } = useI18n();
   const notice = useNotice();
-  const { setPendingWalletSelectionId } = useWalletSession();
+  const { setPendingWalletSelectionId, walletChainRevisions } = useWalletSession();
+  const isFocused = useIsFocused();
+  const loadGeneration = useRef(0);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -163,6 +166,7 @@ export default function AmbassadorProgramScreen() {
   useChromeLoading((loading && !snapshot) || refreshing || Boolean(busyAction));
 
   const load = useCallback(async (options?: { silent?: boolean; force?: boolean }) => {
+    const generation = ++loadGeneration.current;
     const silent = options?.silent === true;
 
     if (!silent) {
@@ -191,6 +195,7 @@ export default function AmbassadorProgramScreen() {
         })
       );
 
+      if (generation !== loadGeneration.current) return;
       setSnapshot(nextSnapshot);
       setErrorText('');
       setWalletOptionsOpen(false);
@@ -200,12 +205,15 @@ export default function AmbassadorProgramScreen() {
         setSlug((current) => current.trim() || generateAmbassadorSlug());
       }
     } catch (error) {
+      if (generation !== loadGeneration.current) return;
       console.warn(error);
       setSnapshot(null);
       setErrorText(error instanceof Error ? error.message : t('Failed to load ambassador data.'));
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (generation === loadGeneration.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, [t]);
 
@@ -216,6 +224,23 @@ export default function AmbassadorProgramScreen() {
   );
 
   const activeWallet = snapshot?.wallet ?? null;
+  const walletRevision = activeWallet ? walletChainRevisions[activeWallet.address] ?? 0 : 0;
+  const seenRevision = useRef<{ wallet: string; revision: number } | null>(null);
+  useEffect(() => {
+    if (!isFocused || !activeWallet) return;
+    const previous = seenRevision.current;
+    seenRevision.current = { wallet: activeWallet.address, revision: walletRevision };
+    if (previous?.wallet === activeWallet.address && previous.revision !== walletRevision) {
+      void load({ silent: true, force: true });
+    }
+  }, [activeWallet, isFocused, load, walletRevision]);
+  useEffect(() => {
+    if (!isFocused || snapshot?.status !== 'pending') return;
+    // Refresh once if the active operation stopped before it produced a hash.
+    // The receipt monitor handles ongoing chain polling and publishes revisions.
+    const timer = setTimeout(() => void load({ silent: true, force: true }), 6000);
+    return () => clearTimeout(timer);
+  }, [isFocused, load, snapshot?.status]);
   const cabinet = snapshot?.cabinet ?? null;
   const profile = snapshot?.profile ?? cabinet?.profile ?? null;
   const summary = cabinet?.summary ?? null;
@@ -524,7 +549,7 @@ function CabinetView({
       <ProductStatGrid
         items={[
           {
-            eyebrow: t('Slug'),
+            eyebrow: t('Referral ID'),
             value: profile.slug || '—',
             body: profile.status === 'inactive' ? t('INACTIVE') : t('ACTIVE'),
           },
@@ -672,7 +697,7 @@ function CabinetView({
         open={sections.buyers}
         onToggle={onToggleSection}
         eyebrow={t('BUYERS')}
-        title={t('Bound buyers')}
+        title={t('Linked buyers')}
         empty={t('No bound buyers yet.')}
         rows={cabinet.buyersRows}
         total={cabinet.buyersTotal}
@@ -1211,6 +1236,7 @@ const styles = StyleSheet.create({
   },
   actionGrid: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 10,
   },
   actionPill: {
@@ -1218,6 +1244,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
     paddingHorizontal: 12,
     flex: 1,
+    flexBasis: 130,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
@@ -1328,11 +1355,13 @@ const styles = StyleSheet.create({
   },
   statusGrid: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'stretch',
     gap: 10,
   },
   rewardStatusCard: {
     flex: 1,
+    flexBasis: 104,
     minHeight: 74,
     borderRadius: radius.sm,
     borderWidth: 1,
