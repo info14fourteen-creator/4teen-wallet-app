@@ -215,7 +215,7 @@ test('v2 Send accepts only the exact approved TRC20 transfer and v1 remains Swap
   ]) assert.throws(() => v2(bad), { name: 'SwapRelayValidationError' });
 });
 
-const bootstrapper = 'TWfUee6qFV91t7KbFdYLEfpi8nprUaJ7dc';
+const bootstrapper = 'TF1HfU8fwr4h8pm3nKnf9id7y3FEpaUvWa';
 const slugHash = 'ab'.repeat(32);
 const registrationData = '3c465932' + slugHash + '00'.repeat(32);
 const contractFixtures = [

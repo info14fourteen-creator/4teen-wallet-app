@@ -6,7 +6,7 @@ const methods = new Map([
   ['direct_buy', [() => env.FOURTEEN_TOKEN_CONTRACT, selector('buyTokens()')]],
   ['ambassador_registration', [() => env.FOURTEEN_CONTROLLER_CONTRACT, selector('registerAsAmbassador(bytes32,bytes32)')]],
   ['ambassador_withdraw', [() => env.FOURTEEN_CONTROLLER_CONTRACT, selector('withdrawRewards()')]],
-  ['liquidity_execute', [() => 'TWfUee6qFV91t7KbFdYLEfpi8nprUaJ7dc', selector('bootstrapAndExecute()')]],
+  ['liquidity_execute', [() => 'TF1HfU8fwr4h8pm3nKnf9id7y3FEpaUvWa', selector('bootstrapAndExecute()')]],
 ]);
 
 function isRelayContractKind(kind) {

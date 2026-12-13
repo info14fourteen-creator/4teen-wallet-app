@@ -12,7 +12,7 @@ const cases = [
   ['ambassador_registration', env.FOURTEEN_CONTROLLER_CONTRACT, 'registerAsAmbassador(bytes32,bytes32)',
     { slugHash }, slugHash + '0'.repeat(64), 0],
   ['ambassador_withdraw', env.FOURTEEN_CONTROLLER_CONTRACT, 'withdrawRewards()', {}, '', 0],
-  ['liquidity_execute', 'TWfUee6qFV91t7KbFdYLEfpi8nprUaJ7dc', 'bootstrapAndExecute()', {}, '', 0],
+  ['liquidity_execute', 'TF1HfU8fwr4h8pm3nKnf9id7y3FEpaUvWa', 'bootstrapAndExecute()', {}, '', 0],
 ];
 
 function fixture({ availableBalance = 30_000_000, result = true } = {}) {
