@@ -200,36 +200,45 @@ async function fetchControllerEvents(eventName: 'LaneExecuted' | 'LegacyTrancheR
 }
 
 function mapExecutionEvents(events: TrongridEventsResponse['data']): LiquidityExecutionEvent[] {
-  return (events || [])
-    .map((event) => {
-      const txId = String(event.transaction_id || '').trim();
-      const result = event.result || {};
-
-      return {
-        txId,
-        explorerUrl: buildExplorerUrl(txId),
-        timestamp: normalizeTimestamp(event.block_timestamp),
-        totalTrx: fromSun(result.amount ?? result[2]),
-        justMoneyTrx: Number(result.lane ?? result[0]) === 0 ? fromSun(result.amount ?? result[2]) : 0,
-        sunIoTrx: Number(result.lane ?? result[0]) === 1 ? fromSun(result.amount ?? result[2]) : 0,
-      };
-    })
-    .filter((event) => event.txId || event.timestamp || event.totalTrx > 0);
+  const transactions = new Map<string, LiquidityExecutionEvent>();
+  for (const event of events || []) {
+    const txId = String(event.transaction_id || '').trim();
+    const result = event.result || {};
+    const lane = Number(result.lane ?? result[0]);
+    const amount = fromSun(result.amount ?? result[2]);
+    if (!txId || !amount || (lane !== 0 && lane !== 1)) continue;
+    const row = transactions.get(txId) ?? {
+      txId,
+      explorerUrl: buildExplorerUrl(txId),
+      timestamp: normalizeTimestamp(event.block_timestamp),
+      totalTrx: 0,
+      justMoneyTrx: 0,
+      sunIoTrx: 0,
+    };
+    row.totalTrx += amount;
+    if (lane === 0) row.justMoneyTrx += amount;
+    else row.sunIoTrx += amount;
+    transactions.set(txId, row);
+  }
+  return [...transactions.values()];
 }
 
 function mapReceivedEvents(events: TrongridEventsResponse['data']): LiquidityReceivedEvent[] {
-  return (events || [])
-    .map((event) => {
-      const txId = String(event.transaction_id || '').trim();
-
-      return {
-        txId,
-        explorerUrl: buildExplorerUrl(txId),
-        timestamp: normalizeTimestamp(event.block_timestamp),
-        amountTrx: fromSun(event.result?.amount),
-      };
-    })
-    .filter((event) => event.txId || event.timestamp || event.amountTrx > 0);
+  const transactions = new Map<string, LiquidityReceivedEvent>();
+  for (const event of events || []) {
+    const txId = String(event.transaction_id || '').trim();
+    const amount = fromSun(event.result?.amount ?? event.result?.[0]);
+    if (!txId || !amount) continue;
+    const row = transactions.get(txId) ?? {
+      txId,
+      explorerUrl: buildExplorerUrl(txId),
+      timestamp: normalizeTimestamp(event.block_timestamp),
+      amountTrx: 0,
+    };
+    row.amountTrx += amount;
+    transactions.set(txId, row);
+  }
+  return [...transactions.values()];
 }
 
 async function readLiquiditySnapshot() {
