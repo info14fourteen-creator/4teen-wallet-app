@@ -1,4 +1,5 @@
 const { randomBytes, createCipheriv, createDecipheriv, createHash } = require('node:crypto');
+const { isRelayContractKind } = require('./contract-intent');
 
 function createCodec(keyHex) {
   if (!/^[a-f0-9]{64}$/i.test(keyHex ?? '')) throw new Error('Invalid swap relay encryption key');
@@ -44,8 +45,10 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
     async accept(envelope, secret) {
       const { id, wallet, order, steps, expiresAt, feeBudgetSun } = envelope;
       const kind = envelope.kind ?? 'swap';
+      const send = kind === 'send_transfer';
+      const typed = send || isRelayContractKind(kind);
       const fingerprint = digest(JSON.stringify([wallet, order, expiresAt, feeBudgetSun, envelope.burnBudgetSun, envelope.paymentBurnSun,
-        ...(envelope.kind === 'send_transfer' ? [kind, envelope.intent] : []),
+        ...(typed ? [kind, envelope.intent] : []),
         ...['payment', 'approval', 'swap'].map(name => {
           const tx = steps[name];
           return tx ? [tx.txID, tx.signature] : null;
@@ -57,7 +60,7 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
       [id, wallet, digest(secret), fingerprint, order?.id ?? null, steps.payment?.txID ?? null,
         steps.swap.txID, new Date(expiresAt), codec.seal(id, envelope),
         steps.payment ? 'payment' : steps.approval ? 'approval' : 'swap',
-        JSON.stringify(kind === 'send_transfer' ? { kind, transfer: { ...envelope.intent, wallet } } : {})]);
+        JSON.stringify(send ? { kind, transfer: { ...envelope.intent, wallet } } : typed ? { kind } : {})]);
       if (result.rows[0]) return result.rows[0];
       const existing = await pool.query(`SELECT ${publicColumns} FROM wallet_swap_relay
         WHERE id = $1 AND access_digest = $2 AND fingerprint = $3`, [id, digest(secret), fingerprint]);
@@ -128,11 +131,11 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
         }
         // Persist the terminal status and make its push durable in one statement.
         // An app watch or another relay pass can never enqueue a duplicate hash.
-        await db.query(`WITH settlement AS (${update} RETURNING wallet,swap_hash),
+        await db.query(`WITH settlement AS (${update} RETURNING wallet,swap_hash,COALESCE(journal->>'kind','swap') AS kind),
           event AS (
             INSERT INTO incoming_push_events(wallet,event_key,data)
           SELECT s.wallet,s.swap_hash,jsonb_build_object('key',s.swap_hash,'type',$8::text,
-            'purpose',$10::text,'timestamp',$9::bigint)
+            'purpose',s.kind,'timestamp',$9::bigint)
             FROM settlement s WHERE EXISTS (
               SELECT 1 FROM incoming_push_devices d WHERE d.wallet=s.wallet AND d.outgoing AND d.expires_at>now()
               AND d.start_ms<=$9 AND d.outgoing_start_ms<=$9)
@@ -140,8 +143,7 @@ function createStore(pool, codec, { outgoingPush = () => false } = {}) {
           INSERT INTO incoming_push_jobs(event_seq,device_id)
           SELECT e.seq,d.id FROM event e JOIN incoming_push_devices d ON d.wallet=e.wallet
           WHERE d.outgoing AND d.expires_at>now() AND d.start_ms<=$9 AND d.outgoing_start_ms<=$9`,
-        [...args, outcome.state === 'confirmed' ? 'success' : 'error', outcome.timestamp,
-          row.journal.kind === 'send_transfer' ? 'send_transfer' : 'swap']);
+        [...args, outcome.state === 'confirmed' ? 'success' : 'error', outcome.timestamp]);
       } finally {
         let broken = false;
         if (locked) {

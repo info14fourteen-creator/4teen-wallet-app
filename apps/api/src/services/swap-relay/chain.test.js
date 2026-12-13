@@ -51,6 +51,28 @@ test('a successful RPC envelope with a VM error cannot mark a swap ready', async
   assert.deepEqual(blockers, [{ stage: 'swap', reason: 'simulation_failed' }]);
 });
 
+test('a no-rental Swap does not dispatch with an unfunded signed Energy allowance beyond approved burn', async () => {
+  const tx = { raw_data_hex: '00', raw_data: { fee_limit: 430_000,
+    contract: [{ parameter: { value: { contract_address: 'router', owner_address: 'wallet', data: '00' } } }] } };
+  let resources = { EnergyLimit: 1_769, NetLimit: 5000 };
+  const connected = chain.makeChain({
+    fullNode: { request: async () => ({ result: { result: true }, energy_used: 1769, transaction: { ret: [{}] } }) },
+    address: { fromHex: value => value },
+    trx: {
+      getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
+      getContract: async () => ({ contract_address: 'router', origin_address: 'wallet' }),
+      getAccountResources: async () => resources,
+      getBalance: async () => 1_000_000,
+    },
+  }, {});
+  const job = { wallet: 'wallet', burnBudgetSun: 0, feeBudgetSun: 1_000_000, steps: { swap: tx } };
+  assert.equal(await connected.readiness(job, 'swap', tx), false);
+  resources = { EnergyLimit: 4300, NetLimit: 5000 };
+  assert.equal(await connected.readiness(job, 'swap', tx), true);
+  resources = { EnergyLimit: 0, EnergyUsed: -4300, NetLimit: 5000 };
+  assert.equal(await connected.readiness(job, 'swap', tx), false);
+});
+
 test('a delivered paid order with insufficient live Energy does not bypass the post-Approve gate', async () => {
   const payment = { txID: 'a'.repeat(64) };
   const swap = { raw_data_hex: '00', raw_data: { fee_limit: 12000,
@@ -60,6 +82,7 @@ test('a delivered paid order with insufficient live Energy does not bypass the p
     steps: { payment: { ...payment, raw_data_hex: '00', raw_data: {} }, approval: swap, swap } };
   const blockers = [];
   let ledgerReadFails = false;
+  let liveEnergy = 90;
   const tron = {
     fullNode: { request: async () => ({ result: { result: true }, energy_used: 100,
       transaction: { ret: [{ ret: 'SUCCESS' }] } }) },
@@ -67,7 +90,7 @@ test('a delivered paid order with insufficient live Energy does not bypass the p
     trx: {
       getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
       getContract: async () => ({ contract_address: 'router', origin_address: 'wallet' }),
-      getAccountResources: async () => ({ EnergyLimit: 110, EnergyUsed: 20, NetLimit: 10000 }),
+      getAccountResources: async () => ({ EnergyLimit: liveEnergy + 20, EnergyUsed: 20, NetLimit: 10000 }),
     },
   };
   const connected = chain.makeChain(tron, {
@@ -81,9 +104,14 @@ test('a delivered paid order with insufficient live Energy does not bypass the p
   });
   assert.equal(await connected.readiness(job, 'swap', swap), false);
   assert.deepEqual(blockers, [{ jobId: 'fixture', stage: 'swap', reason: 'energy_shortfall' }]);
+  liveEnergy = 110;
+  assert.equal(await connected.readiness(job, 'swap', swap), false,
+    'the simulation fits, but part of the signed Energy ceiling could still burn TRX');
+  liveEnergy = 120;
+  assert.equal(await connected.readiness(job, 'swap', swap), true);
   ledgerReadFails = true;
   assert.equal(await connected.readiness(job, 'swap', swap), false);
-  assert.deepEqual(blockers[1], { jobId: 'fixture', stage: 'swap', reason: 'rental_status_unavailable' });
+  assert.deepEqual(blockers.at(-1), { jobId: 'fixture', stage: 'swap', reason: 'rental_status_unavailable' });
 });
 
 test('do not pay for a queued Approve plus Swap if the exact swap already simulates over its signed fee limit', async () => {
@@ -171,6 +199,86 @@ test('a token Send only succeeds on a solid Transfer event for the exact approve
   assert.equal(await connected.receipt(tx, null, undefined, intent), 'solid-failed');
   info = { ...info, log: [{ ...log, data: word(recipient) }] };
   assert.equal(await connected.receipt(tx, null, undefined, intent), 'solid-failed');
+});
+
+test('relay preflight recognizes zero return for canonical USDT only, and still rejects a VM revert', async () => {
+  const token = '41a614f803b6fd780986a42c78ec9c7f77e6ded13c';
+  const other = '41' + '1'.repeat(40);
+  const check = (contract_address, vmResult) => chain.simulate({
+    fullNode: { request: async () => ({
+      result: { result: true }, energy_used: 64_285, constant_result: ['0'.repeat(64)],
+      transaction: { ret: [vmResult] },
+    }) },
+  }, { raw_data: { contract: [{ parameter: { value: {
+    owner_address: '41' + '2'.repeat(40), contract_address, data: 'a9059cbb' + '0'.repeat(128),
+  } } }] } }, true);
+  assert.equal(await check(token, {}), 64_285);
+  assert.equal(await check(token, { ret: 'SUCESS' }), 64_285);
+  assert.equal(await check(other, {}), null);
+  assert.equal(await check(token, { contractRet: 'REVERT' }), null);
+  assert.equal(await check(token, true), null);
+});
+
+test('a solid registration needs the exact owner and slug hash in the controller event', async () => {
+  const { TronWeb } = require('tronweb');
+  const owner = '41' + '3'.repeat(40);
+  const controller = TronWeb.address.toHex(require('../../config/env').FOURTEEN_CONTROLLER_CONTRACT).toLowerCase();
+  const slugHash = 'ab'.repeat(32);
+  const hash = 'd'.repeat(64);
+  const tx = { txID: hash, raw_data: { contract: [{ type: 'TriggerSmartContract', parameter: { value: {
+    owner_address: owner, contract_address: controller,
+    data: TronWeb.sha3('registerAsAmbassador(bytes32,bytes32)').slice(2, 10) + slugHash + '0'.repeat(64), call_value: 0,
+  } } }] } };
+  const event = { address: controller.slice(2), topics: [
+    TronWeb.sha3('AmbassadorRegistered(address,bytes32,bool)').slice(2).toLowerCase(),
+    owner.slice(2).padStart(64, '0'),
+  ], data: slugHash + '1'.padStart(64, '0') };
+  let log = [{ ...event, data: 'bc'.repeat(32) + '1'.padStart(64, '0') }];
+  const connected = chain.makeChain({ solidityNode: { request: async path =>
+    path.endsWith('gettransactionbyid') ? tx : { id: hash, blockNumber: 123, receipt: { result: 'SUCCESS' }, log },
+  } }, {});
+  const check = call => connected.receipt(call, null, null, null, 'ambassador_registration');
+  assert.equal(await check(tx), 'solid-failed');
+  log = [event];
+  assert.equal(await check(tx), 'solid-success');
+  assert.equal(await check({ txID: hash, raw_data: { contract: [{ type: 'TriggerSmartContract' }] } }), 'solid-success');
+});
+
+test('an Energy-only Send rental may burn only the explicitly budgeted Bandwidth, not Energy', async () => {
+  const swap = { raw_data_hex: '00', raw_data: { fee_limit: 10_000,
+    contract: [{ parameter: { value: { contract_address: 'token', owner_address: 'wallet', data: '00' } } }] } };
+  const payment = { txID: 'a'.repeat(64), raw_data_hex: '00', raw_data: {} };
+  const order = { id: 'fixture', paymentAddress: 'broker', amountSun: 1_000, energy: 100, bandwidth: 0, expiresAt: 50_000 };
+  const job = { kind: 'send_transfer', wallet: 'wallet', feeBudgetSun: 1_000_000, order,
+    paymentBurnSun: 134_000, burnBudgetSun: 134_000, steps: { swap, payment } };
+  let availableEnergy = 100;
+  let paid = false;
+  const connected = chain.makeChain({
+    address: { fromHex: value => value },
+    fullNode: { request: async () => ({ result: { result: true },
+      energy_used: 100, constant_result: [''], transaction: { ret: [{}] } }) },
+    trx: {
+      getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
+      getContract: async () => ({ contract_address: 'token', origin_address: 'wallet' }),
+      getAccountResources: async () => ({ EnergyLimit: paid ? availableEnergy : 0, NetLimit: 0 }),
+      getAccount: async () => ({ address: 'broker' }),
+      getBalance: async () => 1_000_000,
+    },
+  }, { now: () => 10_000, readOrder: async () => ({
+    orderId: order.id, receiverAddress: job.wallet, paymentAddress: order.paymentAddress,
+    paymentAmountSun: String(order.amountSun), energyAmount: order.energy, bandwidthAmount: order.bandwidth,
+    providerCode: 'wallet-funded', expiresAt: new Date(order.expiresAt).toISOString(),
+    paymentStatus: paid ? 'confirmed' : 'unpaid', paymentTxHash: paid ? payment.txID : null,
+    fulfillmentStatus: paid ? 'completed' : 'pending', walletExecutionReady: paid,
+    walletExecutionExpiresAt: new Date(50_000).toISOString(),
+  }) });
+  assert.equal(chain.signedBytes(swap), 134);
+  assert.equal(await connected.readiness(job, 'payment', payment), true);
+  paid = true;
+  assert.equal(await connected.readiness(job, 'swap', swap), true);
+  assert.equal(await connected.readiness({ ...job, burnBudgetSun: 133_999 }, 'swap', swap), false);
+  availableEnergy = 99;
+  assert.equal(await connected.readiness(job, 'swap', swap), false);
 });
 
 test('absence requires complete transaction lists from the signed TAPOS block through a solid expiry block', async () => {

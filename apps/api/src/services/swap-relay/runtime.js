@@ -11,6 +11,8 @@ const enabled = () => process.env.WALLET_SWAP_RELAY_ENABLED === 'true' && Boolea
 let store, tron;
 let lastQueueRead = 0;
 let started = false;
+let wake = () => {};
+const wakeSwapRelayWorker = () => wake();
 const workerReady = () => lastQueueRead > 0 && Date.now() - lastQueueRead < 60_000;
 function getStore() {
   if (!enabled()) throw new Error('Swap relay disabled');
@@ -47,6 +49,8 @@ function startSwapRelayWorker() {
   const db = getStore();
   started = true;
   let running = false;
+  let queued = false;
+  let nudgePending = false;
   let lastPrune = 0;
   async function tick() {
     if (running) return;
@@ -62,7 +66,7 @@ function startSwapRelayWorker() {
           const outcome = await advance(job, journal, { now: Date.now, stage: row.stage,
             receipt: (tx, proof) => chain.receipt(tx, proof, time => {
               if (tx.txID === row.swap_hash) timestamp = time;
-            }, tx.txID === row.swap_hash ? journal.transfer : undefined),
+            }, tx.txID === row.swap_hash ? journal.transfer : undefined, tx.txID === row.swap_hash ? journal.kind : undefined),
             readiness: (stage, tx) => chain.readiness(job, stage, tx),
             claimDispatch: claim, submit: (_stage, tx) => chain.submit(tx) });
           if (outcome.state !== 'pending') {
@@ -73,10 +77,25 @@ function startSwapRelayWorker() {
           return { ...outcome, timestamp };
         })));
       }
-    } catch { lastQueueRead = 0; console.error('[swap-relay] tick failed'); } finally { running = false; }
+    } catch { lastQueueRead = 0; console.error('[swap-relay] tick failed'); }
+    finally {
+      running = false;
+      if (nudgePending) wake();
+    }
   }
+  wake = () => {
+    nudgePending = true;
+    if (running || queued) return;
+    queued = true;
+    setImmediate(() => {
+      queued = false;
+      if (running) return; // The active tick will consume the nudge.
+      nudgePending = false;
+      void tick();
+    });
+  };
   void tick();
   setInterval(tick, 2500).unref();
 }
 
-module.exports = { enabled, workerReady, getStore, getRelayTron, startSwapRelayWorker };
+module.exports = { enabled, workerReady, getStore, getRelayTron, startSwapRelayWorker, wakeSwapRelayWorker };

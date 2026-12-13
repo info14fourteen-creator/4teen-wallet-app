@@ -203,3 +203,73 @@ test('a finalized relay swap queues one result for an opted-in device without an
     assert.equal((await repo.claimJobs()).filter(row => row.token === input.token).length, 0);
   } finally { await pool.end(); }
 });
+
+test('a contract job reserves the same wallet fence and settles with its purpose after payload shredding', {
+  skip: !process.env.SWAP_RELAY_TEST_DATABASE_URL,
+}, async () => {
+  const connectionString = process.env.SWAP_RELAY_TEST_DATABASE_URL;
+  assert.match(connectionString, /^postgres(?:ql)?:\/\/[^/]*@(?:127\.0\.0\.1|localhost):\d+\/swap_relay_test$/);
+  const pool = new Pool({ connectionString });
+  const codec = createCodec('42'.repeat(32));
+  const store = createStore(pool, codec, { outgoingPush: () => true });
+  const successor = createStore(pool, codec, { outgoingPush: () => true });
+  const capability = 'ab'.repeat(32);
+  try {
+    for (const file of ['20261209_incoming_push.sql', '20261210_outgoing_push.sql', '20261210_wallet_swap_relay.sql',
+      '20261211_incoming_push_revocation_fence.sql']) {
+      await pool.query(fs.readFileSync(require.resolve('../../db/migrations/' + file), 'utf8'));
+    }
+    const tron = new TronWeb({ fullHost: 'https://no-chain.invalid' });
+    const { address, privateKey } = await tron.createAccount();
+    const wallet = address.base58;
+    const repo = createRepository(pool);
+    const input = { wallet, token: 'ExpoPushToken[' + wallet + ']', secret: 'cd'.repeat(32), outgoing: true };
+    const challenge = await repo.challenge(input);
+    const proof = await tron.trx.signMessageV2(challenge.message, privateKey);
+    assert.equal(await repo.register({ ...input, proof, challengeId: challenge.id }), true);
+
+    const expiresAt = Date.now() + 120_000;
+    const makeJob = (kind, intent) => {
+      const id = randomUUID();
+      return { id, wallet, kind, intent, order: null, expiresAt, feeBudgetSun: 42,
+        steps: { swap: { txID: id.replaceAll('-', '').repeat(2), raw_data: { expiration: expiresAt } } } };
+    };
+    const registration = makeJob('ambassador_registration', { slugHash: 'ad'.repeat(32) });
+    const execution = makeJob('liquidity_execute', {});
+    const [regRow, execRow] = await Promise.all([store.accept(registration, capability), successor.accept(execution, capability)]);
+    assert.equal(Number(Boolean(regRow)) + Number(Boolean(execRow)), 1, 'only one concurrent operation may reserve the wallet');
+    if (execRow) {
+      // The winner is nondeterministic. Release execution so registration can
+      // exercise shredding and settlement with a nonempty intent below.
+      assert.equal((await successor.cancel(execution.id, capability)).state, 'cancelled');
+      assert.equal((await store.accept(registration, capability)).kind, 'ambassador_registration');
+    }
+    assert.equal((await successor.accept(registration, capability)).id, registration.id, 'an exact retry is idempotent');
+    assert.equal((await successor.status(registration.id, capability)).kind, 'ambassador_registration');
+    assert.equal(await successor.accept({ ...registration, kind: 'liquidity_execute' }, capability), null);
+    assert.equal(await successor.accept({ ...registration, intent: { slugHash: 'be'.repeat(32) } }, capability), null);
+
+    const record = async () => (await pool.query('SELECT journal,payload FROM wallet_swap_relay WHERE id=$1', [registration.id])).rows[0];
+    const { journal, payload } = await record();
+    assert.deepEqual(journal, { kind: 'ambassador_registration' });
+    assert.equal(payload.includes(registration.intent.slugHash), false);
+    assert.deepEqual(codec.open(registration.id, payload).intent, registration.intent);
+    await pool.query("UPDATE wallet_swap_relay SET expires_at=now() - interval '1 second' WHERE id=$1", [registration.id]);
+    await store.shredExpired();
+    assert.equal((await record()).payload, null);
+
+    const fresh = makeJob('direct_buy', { callValueSun: 100 });
+    assert.equal(await successor.accept(fresh, capability), null, 'shredding must not release a pending wallet fence');
+    const timestamp = Date.now();
+    await successor.withJob(registration.id, async (saved, durable) => {
+      assert.equal(saved, null);
+      assert.equal(durable.kind, 'ambassador_registration');
+      return { state: 'confirmed', stage: 'swap', timestamp };
+    });
+    const events = await repo.feed(wallet, input.secret, '0', true);
+    assert.deepEqual(events.map(({ key, type, purpose }) => ({ key, type, purpose })),
+      [{ key: registration.steps.swap.txID, type: 'success', purpose: 'ambassador_registration' }]);
+    assert.deepEqual((await record()).journal, { kind: 'ambassador_registration' });
+    assert.equal((await store.accept(fresh, capability)).kind, 'direct_buy');
+  } finally { await pool.end(); }
+});

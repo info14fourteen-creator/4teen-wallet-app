@@ -1,5 +1,6 @@
 const { createHash } = require('node:crypto');
 const { TronWeb, utils } = require('tronweb');
+const { parseContractIntent, isRelayContractKind, getRelayContractCall } = require('./contract-intent');
 
 // Same deployed contracts and command subset used by the mobile SUN planner.
 const ROUTER = TronWeb.address.toHex('TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4').toLowerCase();
@@ -199,12 +200,14 @@ function validateTransfer(tx, intent) {
 function validateEnvelope(input, now = Date.now(), { version = 1 } = {}) {
   try {
     uint(now, 1, 'invalid validation time');
-    const send = version === 2 && input?.kind === 'send_transfer';
     const body = object(input, ['id', 'wallet', 'expiresAt', 'order', 'feeBudgetSun', 'steps',
-      ...(send ? ['kind', 'intent'] : [])], ['createdAt', 'burnBudgetSun', 'paymentBurnSun',
-      ...(version === 2 && !send ? ['kind'] : [])]);
-    check(version === 1 || send || body.kind === 'swap', 'invalid operation kind');
-    const intent = send ? normalizeTransferIntent(body.intent) : undefined;
+      ...(version === 2 ? ['kind'] : [])], ['createdAt', 'burnBudgetSun', 'paymentBurnSun',
+      ...(version === 2 ? ['intent'] : [])]);
+    const send = version === 2 && body.kind === 'send_transfer';
+    const contract = version === 2 && isRelayContractKind(body.kind);
+    check(version === 1 || send || contract || body.kind === 'swap', 'invalid operation kind');
+    check(Object.hasOwn(body, 'intent') === (send || contract), 'unexpected or missing intent');
+    const intent = send ? normalizeTransferIntent(body.intent) : contract ? parseContractIntent(body.kind, body.intent) : undefined;
     const id = identifier(body.id);
     const owner = address(body.wallet);
     const expiresAt = time(body.expiresAt);
@@ -213,7 +216,7 @@ function validateEnvelope(input, now = Date.now(), { version = 1 } = {}) {
     const burnBudgetSun = inputUint(body.burnBudgetSun ?? 0, 0, 'invalid burn budget');
     const paymentBurnSun = inputUint(body.paymentBurnSun ?? 0, 0, 'invalid payment burn budget');
     check(burnBudgetSun <= feeBudgetSun && paymentBurnSun <= feeBudgetSun, 'burn budget exceeds fee ceiling');
-    const given = object(body.steps, ['swap'], send ? ['payment'] : ['payment', 'approval']);
+    const given = object(body.steps, ['swap'], send || contract ? ['payment'] : ['payment', 'approval']);
     let order = null;
     const steps = {};
     let cost = 0n;
@@ -231,8 +234,14 @@ function validateEnvelope(input, now = Date.now(), { version = 1 } = {}) {
       cost += BigInt(amount);
     }
     const swap = canonicalStep(given.swap, 'TriggerSmartContract', owner, now, expiresAt);
+    let permit = null;
     if (send) validateTransfer(swap, intent);
-    const permit = send ? null : validateSwap(swap, owner);
+    else if (contract) {
+      const call = getRelayContractCall(body.kind, intent);
+      const { contract_address, data, call_value } = swap.raw_data.contract[0].parameter.value;
+      check(contract_address === address(call.contract) && data === call.data && call_value === call.callValue,
+        'contract call does not match intent');
+    } else permit = validateSwap(swap, owner);
     if (Object.hasOwn(given, 'approval')) {
       steps.approval = canonicalStep(given.approval, 'TriggerSmartContract', owner, now, expiresAt);
       validateApproval(steps.approval, permit);

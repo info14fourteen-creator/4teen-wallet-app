@@ -2,6 +2,7 @@ const { createHash } = require('node:crypto');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { TronWeb, utils } = require('tronweb');
+const env = require('../../config/env');
 
 const now = 1_800_000_000_000;
 const router = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4';
@@ -68,6 +69,7 @@ function envelope({ order = null, steps = { swap: trigger() }, ...rest } = {}) {
 const rental = { id: 'ord_fixture', paymentAddress: other.address.base58, amountSun: '2765157',
   expiresAt: new Date(now + 100_000).toISOString(), energy: 130_000, bandwidth: 350 };
 const validate = input => require('./validate').validateEnvelope(input, now);
+const validateV2 = input => require('./validate').validateEnvelope(input, now, { version: 2 });
 const rejects = input => assert.throws(() => validate(input), { name: 'SwapRelayValidationError' });
 
 test('normalizes a swap-only envelope and preserves broadcast bytes without aliasing input', () => {
@@ -211,4 +213,103 @@ test('v2 Send accepts only the exact approved TRC20 transfer and v1 remains Swap
     { ...send, steps: { swap: payment() } },
     { ...send, steps: { swap: trigger({ target: usdt, data: approve(permit2, 100) }) } },
   ]) assert.throws(() => v2(bad), { name: 'SwapRelayValidationError' });
+});
+
+const bootstrapper = 'TWfUee6qFV91t7KbFdYLEfpi8nprUaJ7dc';
+const slugHash = 'ab'.repeat(32);
+const registrationData = '3c465932' + slugHash + '00'.repeat(32);
+const contractFixtures = [
+  ['direct_buy', { callValueSun: 42 }, env.FOURTEEN_TOKEN_CONTRACT, 'd0febe4c', 42],
+  ['ambassador_registration', { slugHash }, env.FOURTEEN_CONTROLLER_CONTRACT, registrationData, 0],
+  ['ambassador_withdraw', {}, env.FOURTEEN_CONTROLLER_CONTRACT, 'c7b8981c', 0],
+  ['liquidity_execute', {}, bootstrapper, '5d65cc8b', 0],
+];
+
+test('v2 accepts the four canonical contract calls and v1 remains Swap only', () => {
+  for (const [kind, intent, target, data, callValue] of contractFixtures) {
+    const swap = trigger({ target, data, callValue });
+    const order = kind === 'direct_buy' ? rental : null;
+    const steps = order ? { payment: payment(), swap } : { swap };
+    const body = envelope({ kind, intent, order, steps });
+    const accepted = validateV2(body);
+    assert.equal(accepted.kind, kind);
+    assert.deepEqual(accepted.intent, intent);
+    assert.notEqual(accepted.intent, intent);
+    assert.equal(accepted.steps.swap.raw_data_hex, swap.raw_data_hex);
+    assert.ok(utils.transaction.txCheck(accepted.steps.swap));
+    assert.equal(Boolean(accepted.steps.payment), Boolean(order));
+    rejects(body);
+  }
+  const swapOnly = validateV2(envelope({ kind: 'swap' }));
+  assert.equal(swapOnly.kind, 'swap');
+  assert.equal(Object.hasOwn(swapOnly, 'intent'), false);
+});
+
+test('contract intent parser accepts only exact canonical shapes', () => {
+  const { isRelayContractKind, parseContractIntent } = require('./contract-intent');
+  for (const [kind, intent] of contractFixtures) {
+    assert.equal(isRelayContractKind(kind), true);
+    assert.deepEqual(parseContractIntent(kind, intent), intent);
+    for (const bad of [null, undefined, [], { ...intent, slug: 'do-not-send' },
+      Object.assign(Object.create({ inherited: true }), intent)]) {
+      assert.throws(() => parseContractIntent(kind, bad), { status: 400 });
+    }
+  }
+  assert.deepEqual(parseContractIntent('direct_buy', { callValueSun: Number.MAX_SAFE_INTEGER }),
+    { callValueSun: Number.MAX_SAFE_INTEGER });
+  for (const callValueSun of [0, -1, 0.5, '42', Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => parseContractIntent('direct_buy', { callValueSun }), { status: 400 });
+  }
+  const accessor = { get callValueSun() { assert.fail('intent accessor must not be read'); } };
+  assert.throws(() => parseContractIntent('direct_buy', accessor), { status: 400 });
+  for (const badHash of [slugHash.toUpperCase(), '0x' + slugHash, slugHash + '\n', 'g'.repeat(64), slugHash.slice(1), 42]) {
+    assert.throws(() => parseContractIntent('ambassador_registration', { slugHash: badHash }), { status: 400 });
+  }
+  for (const kind of ['toString', 'swap', 'send_transfer', undefined]) {
+    assert.equal(isRelayContractKind(kind), false);
+    assert.throws(() => parseContractIntent(kind, {}), { status: 400 });
+  }
+});
+
+test('contract call builder uses configured targets and a fixed liquidity bootstrapper', t => {
+  const { getRelayContractCall } = require('./contract-intent');
+  const previous = [env.FOURTEEN_TOKEN_CONTRACT, env.FOURTEEN_CONTROLLER_CONTRACT];
+  t.after(() => { [env.FOURTEEN_TOKEN_CONTRACT, env.FOURTEEN_CONTROLLER_CONTRACT] = previous; });
+  const token = other.address.base58;
+  const controller = usdt;
+  env.FOURTEEN_TOKEN_CONTRACT = address(token);
+  env.FOURTEEN_CONTROLLER_CONTRACT = controller;
+  for (const [kind, intent, , data, callValue] of contractFixtures) {
+    const contract = kind === 'direct_buy' ? token : kind === 'liquidity_execute' ? bootstrapper : controller;
+    assert.deepEqual(getRelayContractCall(kind, intent), { contract, data, callValue });
+    const swap = trigger({ target: contract, data, callValue });
+    assert.equal(validateV2(envelope({ kind, intent, steps: { swap } })).kind, kind);
+  }
+  env.FOURTEEN_TOKEN_CONTRACT = '41' + '00'.repeat(20);
+  assert.throws(() => getRelayContractCall('direct_buy', { callValueSun: 42 }));
+});
+
+test('v2 rejects signed contract calls with the wrong target, calldata, value, or approval', () => {
+  const invalid = input => assert.throws(() => validateV2(input), { name: 'SwapRelayValidationError', status: 400 });
+  for (const [kind, intent, target, data, callValue] of contractFixtures) {
+    const tx = (overrides = {}) => trigger({ target, data, callValue, ...overrides });
+    const job = envelope({ kind, intent, steps: { swap: tx() } });
+    invalid({ ...job, intent: { ...intent, slug: 'do-not-send' } });
+    invalid({ ...job, pin: 'do-not-send' });
+    const noIntent = { ...job };
+    delete noIntent.intent;
+    invalid(noIntent);
+    invalid({ ...job, steps: { swap: tx(), approval: trigger({ target: usdt, data: approve(permit2, 50) }) } });
+    invalid({ ...job, steps: { swap: tx(), payment: payment() } });
+    invalid({ ...job, steps: { swap: tx({ target: other.address.base58 }) } });
+    invalid({ ...job, steps: { swap: tx({ data: approve(permit2, 50) }) } });
+    invalid({ ...job, steps: { swap: tx({ data: data + '00' }) } });
+    invalid({ ...job, steps: { swap: tx({ callValue: callValue + 1 }) } });
+    invalid({ ...job, steps: { swap: tx({ flags: { token_id: 1000001, call_token_value: 1 } }) } });
+  }
+  const registration = envelope({ kind: 'ambassador_registration', intent: { slugHash },
+    steps: { swap: trigger({ target: env.FOURTEEN_CONTROLLER_CONTRACT, data: registrationData }) } });
+  invalid({ ...registration, intent: { slugHash: 'cd'.repeat(32) } });
+  invalid({ ...registration, steps: { swap: trigger({ target: env.FOURTEEN_CONTROLLER_CONTRACT,
+    data: registrationData.slice(0, -2) + '01' }) } });
 });

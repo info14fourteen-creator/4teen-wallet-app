@@ -2,12 +2,13 @@ const { randomUUID } = require('node:crypto');
 const { TronWeb, utils } = require('tronweb');
 const { normalizeTransferIntent } = require('./validate');
 const { normalizeTronixQuoteRequirements } = require('../tronixRent/quoteRequirements');
+const { readTransferSimulation } = require('./token-transfer-output');
 
 const KIND = 'send_transfer';
 const MAX_TTL_MS = 8 * 60_000;
 const MIN_TIME_LEFT_MS = 4_000;
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
-const ABI_TRUE = '0'.repeat(63) + '1';
+const MAX_PAYMENT_SUFFIX_SUN = 99_999n;
 const TRANSFER_SELECTOR = 'a9059cbb';
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -66,24 +67,27 @@ function price(params, key) {
   return value;
 }
 
-async function simulate(tron, trigger) {
+async function simulate(tron, trigger, transfer) {
   const result = await read(() => tron.fullNode.request('wallet/triggerconstantcontract', {
-    ...trigger, visible: false, call_value: 0,
+    ...trigger, visible: false, call_value: trigger.call_value ?? 0,
   }, 'post'), 'Send simulation is unavailable');
-  const ret = result?.transaction?.ret;
-  const output = result?.constant_result;
+  const energy = transfer ? readTransferSimulation(result, trigger) : readContractSimulation(result, trigger);
+  if (energy === null) fail('Operation failed simulation', 422);
+  // energy_used already contains energy_penalty.
+  return energy;
+}
+
+function readContractSimulation(result) {
+  const entry = result?.transaction?.ret?.[0];
+  const used = result?.energy_used;
   if (result?.result?.result !== true || result.result.message ||
       (result.result.code !== undefined && result.result.code !== 'SUCCESS') ||
-      !Array.isArray(ret) || ret.length !== 1 || !ret[0] || typeof ret[0] !== 'object' || Array.isArray(ret[0]) ||
-      (ret[0].ret !== undefined && !['SUCESS', 'SUCCESS'].includes(ret[0].ret)) ||
-      (ret[0].contractRet !== undefined && ret[0].contractRet !== 'SUCCESS') ||
-      !uint(result.energy_used, 1) || !uint(result.energy_penalty ?? 0) ||
-      (result.energy_penalty ?? 0) > result.energy_used ||
-      !Array.isArray(output) || output.length !== 1 || !['', ABI_TRUE].includes(output[0])) {
-    fail('Token transfer failed simulation', 422);
-  }
-  // energy_used already contains energy_penalty.
-  return result.energy_used;
+      !Array.isArray(result?.transaction?.ret) || result.transaction.ret.length !== 1 ||
+      !entry || typeof entry !== 'object' || Array.isArray(entry) ||
+      (entry.ret !== undefined && !['SUCCESS', 'SUCESS'].includes(entry.ret)) ||
+      (entry.contractRet !== undefined && entry.contractRet !== 'SUCCESS') ||
+      !uint(used, 1) || !uint(result.energy_penalty ?? 0) || (result.energy_penalty ?? 0) > used) return null;
+  return used;
 }
 
 async function callerEnergy(tron, wallet, token, total) {
@@ -141,11 +145,18 @@ function checkedOffer(offer, request, asOf) {
  * exact eligible offer (no replacement) and returns the EnergyResaleQuote.
  * This module does not pay, sign or broadcast either transaction.
  */
-async function prepareSend(input, { tron, quoteRental, openRental, now = Date.now }) {
-  if (input?.kind !== KIND) fail('Invalid Send operation kind', 400);
+async function prepareOperation(input, { tron, quoteRental, openRental, now = Date.now }) {
+  const kind = input?.kind;
+  const transfer = kind === KIND;
+  const typed = transfer ? null : require('./contract-intent');
+  if (!transfer && !typed.isRelayContractKind(kind)) fail('Invalid operation kind', 400);
   const wallet = address(input.wallet);
-  if (!wallet) fail('Invalid Send wallet', 400);
-  const intent = normalizeTransferIntent({ token: input.token, recipient: input.recipient, amountRaw: input.amountRaw });
+  if (!wallet) fail('Invalid operation wallet', 400);
+  const intent = transfer ? normalizeTransferIntent({ token: input.token, recipient: input.recipient, amountRaw: input.amountRaw })
+    : typed.parseContractIntent(kind, input.intent);
+  const call = transfer ? null : typed.getRelayContractCall(kind, intent);
+  const contract = transfer ? intent.token : call.contract;
+  const callValue = call?.callValue ?? 0;
   const start = now();
   const deadline = start + MAX_TTL_MS;
   if (!uint(start, 1) || !uint(deadline, 1)) fail('Invalid Send preparation time');
@@ -156,12 +167,13 @@ async function prepareSend(input, { tron, quoteRental, openRental, now = Date.no
   };
   const toHex = value => TronWeb.address.toHex(value).toLowerCase();
   const trigger = {
-    owner_address: toHex(wallet), contract_address: toHex(intent.token),
-    data: TRANSFER_SELECTOR + toHex(intent.recipient).slice(2).padStart(64, '0') +
-      BigInt(intent.amountRaw).toString(16).padStart(64, '0'),
+    owner_address: toHex(wallet), contract_address: toHex(contract),
+    data: transfer ? TRANSFER_SELECTOR + toHex(intent.recipient).slice(2).padStart(64, '0') +
+      BigInt(intent.amountRaw).toString(16).padStart(64, '0') : call.data,
+    ...(callValue && { call_value: callValue }),
   };
   const [total, params, snapshot, balance] = await Promise.all([
-    simulate(tron, trigger),
+    simulate(tron, trigger, transfer),
     read(() => tron.trx.getChainParameters(), 'Send chain fees are unavailable'),
     read(() => tron.trx.getAccountResources(wallet), 'Send account resources are unavailable'),
     read(() => tron.trx.getBalance(wallet), 'Send wallet balance is unavailable'),
@@ -171,8 +183,8 @@ async function prepareSend(input, { tron, quoteRental, openRental, now = Date.no
   const energyPriceSun = price(params, 'getEnergyFee');
   const bandwidthPriceSun = price(params, 'getTransactionFee');
   const maxFeeLimit = price(params, 'getMaxFeeLimit');
-  const energy = await callerEnergy(tron, wallet, intent.token, total);
-  const feeLimitSun = bounded(BigInt(Math.max(1, energy)) * BigInt(energyPriceSun));
+  const energy = await callerEnergy(tron, wallet, contract, total);
+  const feeLimitSun = energy ? bounded(BigInt(energy) * BigInt(energyPriceSun)) : 1;
   if (feeLimitSun > maxFeeLimit) fail('Send fee limit exceeds the chain maximum', 422);
   const earliest = Math.max(1, start - MAX_TTL_MS);
   const bandwidth = signedBytes('TriggerSmartContract', trigger, deadline, feeLimitSun);
@@ -184,20 +196,20 @@ async function prepareSend(input, { tron, quoteRental, openRental, now = Date.no
   const baseBudget = BigInt(feeLimitSun) + BigInt(bandwidth) * netFee;
   const requireFunds = budget => {
     const result = bounded(budget);
-    if (balance < result) fail('Insufficient TRX for the Send fee budget', 409);
+    if (BigInt(balance) < BigInt(callValue) + BigInt(result)) fail('Insufficient TRX for the operation budget', 409);
     return result;
   };
   const direct = () => ({
     burnBudgetSun: estimatedBurnSun, paymentBurnSun: 0,
     feeBudgetSun: requireFunds(baseBudget), expiresAt: deadline, quote: null,
   });
-  const base = { kind: KIND, wallet, ...intent, energy, bandwidth, energyPriceSun, bandwidthPriceSun,
+  const base = { kind, wallet, ...(transfer ? intent : { intent }), energy, bandwidth, energyPriceSun, bandwidthPriceSun,
     feeLimitSun, estimatedBurnSun };
   assertFresh(deadline);
   if (!estimatedBurnSun) return { ...base, ...direct(), id: randomUUID() };
 
   const paymentBytes = (time, amount) => signedBytes('TransferContract', {
-    owner_address: trigger.owner_address, to_address: toHex(intent.recipient), amount,
+    owner_address: trigger.owner_address, to_address: toHex(transfer ? intent.recipient : contract), amount,
   }, time);
   const paymentScenarios = (min, max) => Array.from({ length: max - min + 1 }, (_, i) => ({
     ...afterPayment(pools, min + i), bytes: min + i,
@@ -205,18 +217,54 @@ async function prepareSend(input, { tron, quoteRental, openRental, now = Date.no
   // Size the payment before asking for a quote. A smaller encoding can consume
   // a bucket that a larger one would skip; max bytes alone would miss that case.
   const scenarios = paymentScenarios(paymentBytes(earliest, 1), paymentBytes(deadline, Number.MAX_SAFE_INTEGER));
-  const request = Object.freeze({ wallet, purpose: KIND,
+  const request = Object.freeze({ wallet, purpose: kind,
     requiredEnergy: energy > 0 ? bounded(BigInt(energy) - BigInt(Math.min(energy, pools.energy))) : 0,
     requiredBandwidth: Math.max(...scenarios.map(p => bandwidthDeficit(p, bandwidth))),
   });
-  const offer = await read(() => quoteRental(request), 'Send rental preview is unavailable');
-  const locked = checkedOffer(offer, request, assertFresh(deadline));
-  const maxPaymentAmount = bounded(BigInt(locked.amount) + 99_999n);
+  // Existing builds reject nonzero execution burn for a rental; only offer
+  // mixed pricing to clients that explicitly know how to show and sign it.
+  const score = ({ offer, request }, time) => {
+    const locked = checkedOffer(offer, request, time);
+    const maxAmount = bounded(BigInt(locked.amount) + MAX_PAYMENT_SUFFIX_SUN);
+    const costs = paymentScenarios(paymentBytes(earliest, locked.amount), paymentBytes(deadline, maxAmount))
+      .map(p => BigInt(locked.amount) + (p.burns ? BigInt(p.bytes) * netFee : 0n) +
+        (bandwidthDeficit({ ...p, staked: p.staked + locked.bandwidth }, bandwidth) ? BigInt(bandwidth) * netFee : 0n));
+    // Order creation assigns the actual payment suffix. Rank by the
+    // maximum possible total under the preview, not just the principal.
+    const maximum = costs.reduce((highest, cost) => cost > highest ? cost : highest, 0n) + MAX_PAYMENT_SUFFIX_SUN;
+    return { offer, request, locked, maximum };
+  };
+  let selected;
+  if (input.allowNetworkBandwidth === true && request.requiredEnergy && request.requiredBandwidth) {
+    const energyOnly = Object.freeze({ ...request, requiredBandwidth: 0 });
+    const options = await Promise.allSettled([
+      Promise.resolve().then(async () => {
+        const offer = await quoteRental(request);
+        return score({ offer, request }, assertFresh(deadline));
+      }),
+      Promise.resolve().then(async () => {
+        const preview = await quoteRental(energyOnly);
+        const candidate = score({ offer: preview, request: energyOnly }, assertFresh(deadline));
+        if (candidate.locked.bandwidth !== 0) fail('Unexpected Bandwidth in Energy-only offer');
+        return candidate;
+      }),
+    ]);
+    selected = options.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+      .sort((a, b) => a.maximum < b.maximum ? -1 : a.maximum > b.maximum ? 1 : 0)[0];
+    if (!selected || selected.maximum >= burnAt(minBandwidth)) return { ...base, ...direct(), id: randomUUID() };
+  } else {
+    const offer = await read(() => quoteRental(request), 'Send rental preview is unavailable');
+    selected = score({ offer, request }, assertFresh(deadline));
+  }
+  const { locked } = selected;
+  const mixed = selected.request.requiredBandwidth === 0 && request.requiredBandwidth > 0;
+  const maxPaymentAmount = bounded(BigInt(locked.amount) + MAX_PAYMENT_SUFFIX_SUN);
   const maxPaymentBytes = paymentBytes(deadline, maxPaymentAmount);
   const possiblePaymentBurn = paymentScenarios(paymentBytes(earliest, locked.amount), maxPaymentBytes)
     .map(p => p.burns ? BigInt(p.bytes) * netFee : 0n);
-  const rentCosts = possiblePaymentBurn.map(cost => cost + BigInt(locked.amount));
-  if (rentCosts.every(cost => cost > BigInt(estimatedBurnSun))) return { ...base, ...direct(), id: randomUUID() };
+  const executionReserve = mixed ? BigInt(bandwidth) * netFee : 0n;
+  const rentCosts = possiblePaymentBurn.map(cost => cost + BigInt(locked.amount) + executionReserve);
+  if (rentCosts.every(cost => cost >= BigInt(estimatedBurnSun))) return { ...base, ...direct(), id: randomUUID() };
   if (!rentCosts.every(cost => cost < burnAt(minBandwidth))) fail('Send rental is not demonstrably cheaper than burn', 409);
 
   const paymentReserve = BigInt(maxPaymentBytes) * netFee;
@@ -225,11 +273,11 @@ async function prepareSend(input, { tron, quoteRental, openRental, now = Date.no
   requireFunds(baseBudget + BigInt(locked.amount) + paymentReserve);
   const rentalDeadline = Math.min(deadline, locked.until);
   assertFresh(rentalDeadline);
-  const quote = await read(() => openRental(offer, request), 'Send rental could not be opened safely');
+  const quote = await read(() => openRental(selected.offer, selected.request), 'Send rental could not be opened safely');
   const payee = address(quote?.paymentAddress);
   const expiresAt = Math.min(rentalDeadline, expiry(quote?.expiresAt));
   const exact = typeof quote?.amountSun === 'string' && /^[1-9]\d{0,15}$/.test(quote.amountSun) ? Number(quote.amountSun) : 0;
-  if (!payee || payee === wallet || quote.wallet !== wallet || quote.purpose !== KIND || quote.mode !== 'tronix' ||
+  if (!payee || payee === wallet || quote.wallet !== wallet || quote.purpose !== kind || quote.mode !== 'tronix' ||
       quote.paymentAddress !== payee || typeof quote.orderId !== 'string' || !ID.test(quote.orderId) ||
       quote.quoteId !== locked.quoteId || !uint(exact, locked.amount) || exact > maxPaymentAmount ||
       quote.energyQuantity !== locked.energy || quote.bandwidthQuantity !== locked.bandwidth) {
@@ -243,18 +291,25 @@ async function prepareSend(input, { tron, quoteRental, openRental, now = Date.no
   // Derive the review display from the same exact sun amount as the payment.
   const exactBytes = paymentBytes(deadline, exact);
   const exactScenarios = paymentScenarios(paymentBytes(earliest, exact), exactBytes);
-  if (exactScenarios.some(scenario => BigInt(exact) + (scenario.burns ? BigInt(scenario.bytes) * netFee : 0n) >= burnAt(minBandwidth)))
+  if (exactScenarios.some(scenario => BigInt(exact) + executionReserve +
+      (scenario.burns ? BigInt(scenario.bytes) * netFee : 0n) >= burnAt(minBandwidth)))
     return { ...base, ...direct(), id: randomUUID() }; // Unpaid quote; no user charge.
   const exactReserve = BigInt(exactBytes) * netFee;
-  const paymentBurnSun = BigInt(exact) + exactReserve < burnAt(minBandwidth) ? bounded(exactReserve) : 0;
+  const paymentBurnSun = mixed && exactScenarios.every(scenario => !scenario.burns) ? 0 :
+    BigInt(exact) + executionReserve + exactReserve < burnAt(minBandwidth) ? bounded(exactReserve) : 0;
   const feeBudgetSun = requireFunds(baseBudget + BigInt(exact) + exactReserve);
   const sun = quote.amountSun.padStart(7, '0');
   const fraction = sun.slice(-6).replace(/0+$/, '');
   const amountTrx = sun.slice(0, -6) + (fraction ? '.' + fraction : '');
   return {
-    ...base, burnBudgetSun: 0, paymentBurnSun, feeBudgetSun, expiresAt, id: randomUUID(),
+    ...base, burnBudgetSun: bounded(executionReserve), paymentBurnSun, feeBudgetSun, expiresAt, id: randomUUID(),
     quote: { ...quote, amountTrx },
   };
 }
 
-module.exports = { prepareSend };
+async function prepareSend(input, deps) {
+  if (input?.kind !== KIND) fail('Invalid Send operation kind', 400);
+  return prepareOperation(input, deps);
+}
+
+module.exports = { prepareSend, prepareOperation, readContractSimulation };

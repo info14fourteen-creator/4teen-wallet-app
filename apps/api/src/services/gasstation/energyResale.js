@@ -339,17 +339,18 @@ async function previewWalletRental({ wallet, requiredEnergy, requiredBandwidth }
     bandwidthAmount: quote.bandwidthAmount, amountSun: quote.amountSun, expiresAt: quote.expiresAt };
 }
 
-async function quoteRelaySendRental({ wallet, requiredEnergy, requiredBandwidth }) {
+async function quoteRelaySendRental({ wallet, purpose, requiredEnergy, requiredBandwidth }) {
   if (getEnergyRentalMode() !== 'tronix' || !isTronixRentEnabled() ||
       env.TRONIX_RENT_PREFUNDED_WALLET !== 'true') {
     throw Object.assign(new Error('Managed wallet rental unavailable'), { status: 503 });
   }
   return selectWalletRentalQuote({
     receiverAddress: wallet, ...normalizeTronixQuoteRequirements(requiredEnergy, requiredBandwidth),
+    ...(purpose === 'direct_buy' && { walletSwap: true }),
   }, { quote: createTronixEnergyQuote, autoRoute: env.TRONIX_RENT_AUTO_ROUTE === 'true', fallbackOnPoolUnavailable: true });
 }
 
-async function openRelaySendRental(quote, { wallet, requiredEnergy, requiredBandwidth }) {
+async function openRelaySendRental(quote, { wallet, purpose = 'send_transfer', requiredEnergy, requiredBandwidth }) {
   const created = await createTronixEnergyOrder(quote.quoteId);
   if (!/^ord_[a-f0-9-]{36}$/i.test(created?.orderId ?? '') || created.receiverAddress !== wallet ||
       String(created.amountSun) !== quote.amountSun || created.paymentStatus !== 'unpaid') {
@@ -362,7 +363,7 @@ async function openRelaySendRental(quote, { wallet, requiredEnergy, requiredBand
       String(order.paymentAmountSun) !== String(created.paymentAmountSun) || Date.parse(order.expiresAt) <= Date.now()) {
     throw Object.assign(new Error('Rental order did not match the selected offer'), { status: 409 });
   }
-  return mapTronixOrderToPackage({ purpose: 'send_transfer', wallet, quote,
+  return mapTronixOrderToPackage({ purpose, wallet, quote,
     order: { ...order, quoteId: quote.quoteId }, requiredEnergy, requiredBandwidth });
 }
 

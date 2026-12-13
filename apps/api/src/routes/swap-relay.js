@@ -23,7 +23,8 @@ function authorized(envelope, proof, secret, version) {
   const ids = ['payment', 'approval', 'swap'].map(step => envelope.steps[step]?.txID ?? '-');
   const { order } = envelope;
   const prefix = version === 1 ? ['4TEEN Swap Relay v1'] : ['4TEEN Operation Relay v2', envelope.kind,
-    ...(envelope.intent ? [envelope.intent.token, envelope.intent.recipient, envelope.intent.amountRaw] : [])];
+    ...(envelope.kind === 'send_transfer' ? [envelope.intent.token, envelope.intent.recipient, envelope.intent.amountRaw] :
+      envelope.intent ? [JSON.stringify(envelope.intent)] : [])];
   const message = [...prefix, envelope.id, digest, String(envelope.expiresAt), String(envelope.feeBudgetSun),
     String(envelope.burnBudgetSun ?? 0), String(envelope.paymentBurnSun ?? 0),
     ...(order ? [order.id, order.paymentAddress, order.amountSun, order.expiresAt, order.energy, order.bandwidth] : ['-']),
@@ -72,9 +73,9 @@ if (version === 2) {
   router.post('/prepare', planningGate, async (req, res) => {
     if (!runtime.workerReady()) return res.sendStatus(503);
     try {
-      const { prepareSend } = require('../services/swap-relay/prepare-send');
+      const { prepareOperation } = require('../services/swap-relay/prepare-send');
       const { quoteRelaySendRental, openRelaySendRental } = require('../services/gasstation/energyResale');
-      const plan = await prepareSend(req.body, { tron: runtime.getRelayTron(),
+      const plan = await prepareOperation(req.body, { tron: runtime.getRelayTron(),
         quoteRental: quoteRelaySendRental, openRental: openRelaySendRental });
       return res.json({ plan });
     } catch (error) {
@@ -95,6 +96,7 @@ router.post('/jobs', async (req, res) => {
   } catch { return res.sendStatus(400); }
   try {
     const row = await runtime.getStore().accept(envelope, secret);
+    if (row?.state === 'pending') runtime.wakeSwapRelayWorker();
     return row ? res.status(202).json(status(row)) : res.sendStatus(409);
   } catch { return res.sendStatus(503); }
 });
@@ -105,10 +107,10 @@ async function read(req, res, action) {
     const store = runtime.getStore();
     if (version === 1 && action === 'cancel') {
       const existing = await store.status(req.params.id, secret);
-      if (!existing || existing.kind === 'send_transfer') return res.sendStatus(404);
+      if (!existing || (existing.kind ?? 'swap') !== 'swap') return res.sendStatus(404);
     }
     const row = await store[action](req.params.id, secret);
-    return row && (version !== 1 || row.kind !== 'send_transfer') ? res.json(status(row)) : res.sendStatus(404);
+    return row && (version !== 1 || (row.kind ?? 'swap') === 'swap') ? res.json(status(row)) : res.sendStatus(404);
   } catch { return res.sendStatus(503); }
 }
 router.get('/jobs/:id', (req, res) => read(req, res, 'status'));

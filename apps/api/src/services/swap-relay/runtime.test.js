@@ -11,7 +11,12 @@ test('relay readiness stays unavailable until the worker reads the queue', async
   const { pool } = require('../../db/pool');
   let release;
   const delay = new Promise(resolve => { release = resolve; });
-  t.mock.method(pool, 'query', async () => { await delay; return { rows: [] }; });
+  let queueReads = 0;
+  t.mock.method(pool, 'query', async sql => {
+    await delay;
+    if (sql.includes('SELECT id FROM wallet_swap_relay')) queueReads++;
+    return { rows: [] };
+  });
   const app = express();
   app.use('/swap-relay', require('../../routes/swap-relay'));
   const server = app.listen(0, '127.0.0.1');
@@ -25,6 +30,13 @@ test('relay readiness stays unavailable until the worker reads the queue', async
   const response = await fetch(endpoint);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { version: 1 });
+  // A durable accepted job can nudge the worker without waiting on the next
+  // interval. Bursts are coalesced rather than creating concurrent ticks.
+  const readsBeforeWake = queueReads;
+  runtime.wakeSwapRelayWorker();
+  runtime.wakeSwapRelayWorker();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(queueReads, readsBeforeWake + 1);
 });
 
 test('relay status preserves pending for old clients until a stop is reconciled', async t => {
