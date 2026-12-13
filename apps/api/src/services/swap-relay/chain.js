@@ -178,7 +178,18 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadine
             Date.parse(row.expiresAt) !== job.order.expiresAt || balance < exposure + principal || !coversQuota(projected, stages)) return false;
         const preflight = job.steps.approval ?? job.steps.swap;
         const estimate = await callerEnergy(tron, job, preflight, await simulate(tron, preflight));
-        return Boolean(estimate && estimate * energySun <= preflight.raw_data.fee_limit);
+        if (!estimate || estimate * energySun > preflight.raw_data.fee_limit) return false;
+        if (job.steps.approval) {
+          // Allowance might already be sufficient, even though the signed
+          // package includes Approve. Don't pay for an already measurable
+          // swap that cannot fit its immutable signed limit. A pre-Approve VM
+          // revert can't estimate the future call: check it again afterwards.
+          const swap = job.steps.swap;
+          const swapEstimate = await callerEnergy(tron, job, swap, await simulate(tron, swap));
+          if (swapEstimate && swapEstimate * energySun > swap.raw_data.fee_limit)
+            return blocked('swap_fee_limit_insufficient');
+        }
+        return true;
       }
       if (job.order) {
         let row;

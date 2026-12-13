@@ -86,6 +86,73 @@ test('a delivered paid order with insufficient live Energy does not bypass the p
   assert.deepEqual(blockers[1], { jobId: 'fixture', stage: 'swap', reason: 'rental_status_unavailable' });
 });
 
+test('do not pay for a queued Approve plus Swap if the exact swap already simulates over its signed fee limit', async () => {
+  const contract = (to, fee) => ({ raw_data_hex: '00', raw_data: { fee_limit: fee,
+    contract: [{ parameter: { value: { contract_address: to, owner_address: 'wallet', data: '00' } } }] } });
+  const expiry = Date.parse('2026-12-13T16:00:00.000Z');
+  const payment = { raw_data_hex: '00', raw_data: {} };
+  const job = { wallet: 'wallet', order: { id: 'ord_fixture', paymentAddress: 'broker', amountSun: 2000,
+    energy: 64000, bandwidth: 1846, expiresAt: expiry }, feeBudgetSun: 10_000_000,
+    steps: { payment, approval: contract('token', 3_376_400), swap: contract('router', 147_000) } };
+  let swapSimulation = { result: { result: true }, energy_used: 375327, transaction: { ret: [{}] } };
+  const blockers = [];
+  const tron = {
+    fullNode: { request: async (_path, payload) => payload.contract_address === 'router' ? swapSimulation :
+      { result: { result: true }, energy_used: 33764, transaction: { ret: [{}] } } },
+    address: { fromHex: value => value },
+    trx: {
+      getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
+      getContract: async to => ({ contract_address: to, origin_address: to === 'router' ? 'sponsor' : 'wallet',
+        consume_user_resource_percent: 1, origin_energy_limit: 1_000_000 }),
+      getAccountResources: async wallet => ({ EnergyLimit: wallet === 'sponsor' ? 1_000_000 : 0, NetLimit: 2000 }),
+      getAccount: async () => ({ address: 'broker' }),
+      getBalance: async () => 100_000_000,
+    },
+  };
+  const connected = chain.makeChain(tron, {
+    readOrder: async () => ({ orderId: job.order.id, receiverAddress: job.wallet, providerCode: 'wallet-funded',
+      paymentAddress: 'broker', paymentAmountSun: '2000', energyAmount: 64000, bandwidthAmount: 1846,
+      expiresAt: new Date(expiry).toISOString(), paymentStatus: 'unpaid' }),
+    onReadinessBlocked: event => blockers.push(event),
+  });
+  assert.equal(await connected.readiness(job, 'payment', payment), false);
+  assert.deepEqual(blockers, [{ stage: 'payment', reason: 'swap_fee_limit_insufficient' }]);
+  job.steps.swap.raw_data.fee_limit = 375400;
+  assert.equal(await connected.readiness(job, 'payment', payment), true);
+  swapSimulation = { result: { result: false }, transaction: { ret: [{ ret: 'FAILED' }] } };
+  assert.equal(await connected.readiness(job, 'payment', payment), true,
+    'the future calldata may not execute on current state until the separately preflighted Approve');
+});
+
+test('a funded staged swap waits on the signed limit, not the preliminary Energy estimate', async () => {
+  const swap = { raw_data_hex: '00', raw_data: { fee_limit: 375400,
+    contract: [{ parameter: { value: { contract_address: 'router', owner_address: 'wallet', data: 'deadbeef' } } }] } };
+  const job = { wallet: 'wallet', feeBudgetSun: 10_000_000, steps: { approval: swap, swap } };
+  const request = async (path, body, method) => {
+    assert.deepEqual(body, { owner_address: 'wallet', contract_address: 'router',
+      data: 'deadbeef', visible: false, call_value: 0 });
+    assert.equal(method, 'post');
+    assert.equal(path, 'wallet/triggerconstantcontract');
+    return { result: { result: true }, energy_used: 375327, constant_result: [''], transaction: { ret: [{}] } };
+  };
+  const tron = {
+    fullNode: { request },
+    address: { fromHex: value => value },
+    trx: {
+      getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
+      getContract: async () => ({ contract_address: 'router', origin_address: 'sponsor',
+        consume_user_resource_percent: 1, origin_energy_limit: 1_000_000 }),
+      getAccountResources: async () => ({ EnergyLimit: 1_000_000, NetLimit: 1846 }),
+      getBalance: async () => 100_000_000,
+    },
+  };
+  const connected = chain.makeChain(tron, {});
+  swap.raw_data.fee_limit = 147_000;
+  assert.equal(await connected.readiness(job, 'swap', swap), false);
+  swap.raw_data.fee_limit = 375_400;
+  assert.equal(await connected.readiness(job, 'swap', swap), true);
+});
+
 test('absence requires complete transaction lists from the signed TAPOS block through a solid expiry block', async () => {
   assert.equal(typeof chain?.verifyAbsence, 'function');
   const h = (n, suffix) => n.toString(16).padStart(16, '0') + suffix.repeat(48);
