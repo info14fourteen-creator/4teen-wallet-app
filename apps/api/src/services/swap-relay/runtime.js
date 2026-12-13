@@ -25,11 +25,21 @@ function startSwapRelayWorker() {
   const http = new providers.HttpProvider(env.TRON_FULL_HOST, 3500);
   const tron = new TronWeb({ fullNode: http, solidityNode: http, eventServer: http,
     headers: rpcKey ? { 'TRON-PRO-API-KEY': rpcKey } : undefined });
+  const readinessBlockers = new Map();
   const chain = makeChain(tron, {
     readOrder: (id, ready) => rental.getEnergyOrder(id, { walletExecution: ready, timeoutMs: 3800 }),
     registerPayment: (orderId, paymentTxHash) => rental.submitEnergyOrderPayment({
       orderId, paymentTxHash, walletAdvanceRecoveryVersion: 1,
     }, { timeoutMs: 4000, retryRateLimit: false }),
+    onReadinessBlocked: ({ jobId, stage, reason }) => {
+      const key = stage + ':' + reason;
+      if (readinessBlockers.get(jobId) === key) return;
+      const maxTrackedJobs = 256;
+      if (readinessBlockers.size >= maxTrackedJobs) readinessBlockers.delete(readinessBlockers.keys().next().value);
+      readinessBlockers.set(jobId, key);
+      // IDs and bounded reason codes only; never log calldata, signed bytes or provider payloads.
+      console.warn('[swap-relay] dispatch deferred', { jobId, stage, reason });
+    },
   });
   const db = getStore();
   started = true;
@@ -52,6 +62,11 @@ function startSwapRelayWorker() {
             }),
             readiness: (stage, tx) => chain.readiness(job, stage, tx),
             claimDispatch: claim, submit: (_stage, tx) => chain.submit(tx) });
+          if (outcome.state !== 'pending') {
+            const lastBlocker = readinessBlockers.get(id);
+            if (lastBlocker && outcome.state === 'expired') console.warn('[swap-relay] expired', { jobId: id, lastBlocker });
+            readinessBlockers.delete(id);
+          }
           return { ...outcome, timestamp };
         })));
       }

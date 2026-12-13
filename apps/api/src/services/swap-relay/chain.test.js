@@ -42,11 +42,48 @@ test('a successful RPC envelope with a VM error cannot mark a swap ready', async
       getBalance: async () => 1_000_000,
     },
   };
-  const connected = chain.makeChain(tron, {});
+  const blockers = [];
+  const connected = chain.makeChain(tron, { onReadinessBlocked: event => blockers.push(event) });
   const job = { wallet: 'wallet', feeBudgetSun: 1_000_000, steps: { swap: tx } };
   assert.equal(await connected.readiness(job, 'swap', tx), true);
   result = { result: true, message: 'REVERT opcode executed' };
   assert.equal(await connected.readiness(job, 'swap', tx), false);
+  assert.deepEqual(blockers, [{ stage: 'swap', reason: 'simulation_failed' }]);
+});
+
+test('a delivered paid order with insufficient live Energy does not bypass the post-Approve gate', async () => {
+  const payment = { txID: 'a'.repeat(64) };
+  const swap = { raw_data_hex: '00', raw_data: { fee_limit: 12000,
+    contract: [{ parameter: { value: { contract_address: 'router', owner_address: 'wallet', data: '00' } } }] } };
+  const order = { id: 'ord_fixture', paymentAddress: 'broker', amountSun: 2000, energy: 64000, bandwidth: 1846 };
+  const job = { id: 'fixture', wallet: 'wallet', order, feeBudgetSun: 1_000_000,
+    steps: { payment: { ...payment, raw_data_hex: '00', raw_data: {} }, approval: swap, swap } };
+  const blockers = [];
+  let ledgerReadFails = false;
+  const tron = {
+    fullNode: { request: async () => ({ result: { result: true }, energy_used: 100,
+      transaction: { ret: [{ ret: 'SUCCESS' }] } }) },
+    address: { fromHex: value => value },
+    trx: {
+      getChainParameters: async () => [{ key: 'getTransactionFee', value: 1000 }, { key: 'getEnergyFee', value: 100 }],
+      getContract: async () => ({ contract_address: 'router', origin_address: 'wallet' }),
+      getAccountResources: async () => ({ EnergyLimit: 110, EnergyUsed: 20, NetLimit: 10000 }),
+    },
+  };
+  const connected = chain.makeChain(tron, {
+    readOrder: async () => {
+      if (ledgerReadFails) throw new Error('upstream private response must not be logged');
+      return { orderId: order.id, receiverAddress: job.wallet, providerCode: 'wallet-funded',
+        paymentAddress: order.paymentAddress, paymentAmountSun: '2000', energyAmount: 64000, bandwidthAmount: 1846,
+        paymentTxHash: payment.txID, paymentStatus: 'confirmed', fulfillmentStatus: 'completed' };
+    },
+    onReadinessBlocked: event => blockers.push(event),
+  });
+  assert.equal(await connected.readiness(job, 'swap', swap), false);
+  assert.deepEqual(blockers, [{ jobId: 'fixture', stage: 'swap', reason: 'energy_shortfall' }]);
+  ledgerReadFails = true;
+  assert.equal(await connected.readiness(job, 'swap', swap), false);
+  assert.deepEqual(blockers[1], { jobId: 'fixture', stage: 'swap', reason: 'rental_status_unavailable' });
 });
 
 test('absence requires complete transaction lists from the signed TAPOS block through a solid expiry block', async () => {

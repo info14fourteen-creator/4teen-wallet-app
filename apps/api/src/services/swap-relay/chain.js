@@ -20,22 +20,25 @@ function orderReady(job, row, now, approvalConsumed = false) {
       (['submitted', 'confirmed'].includes(row.paymentStatus) && row.fulfillmentStatus === 'partial' &&
         row.walletExecutionStage === 'included'));
 }
-function coversQuota(resources, stages) {
-  if (!resources || typeof resources !== 'object' || resources.Error) return false;
+function quotaBlocker(resources, stages) {
+  if (!resources || typeof resources !== 'object' || resources.Error) return 'quota_unavailable';
   const values = ['EnergyLimit', 'EnergyUsed', 'NetLimit', 'NetUsed', 'freeNetLimit', 'freeNetUsed']
     .map(key => resources[key] ?? 0);
-  if (!values.every(n => Number.isSafeInteger(n) && n >= 0)) return false;
+  if (!values.every(n => Number.isSafeInteger(n) && n >= 0)) return 'quota_unavailable';
   const [limit, used, net, netUsed, freeNet, freeUsed] = values;
   let energy = Math.max(0, limit - used), staked = Math.max(0, net - netUsed), free = Math.max(0, freeNet - freeUsed);
   for (const step of stages) {
-    if (![step.energy, step.bytes].every(n => Number.isSafeInteger(n) && n >= 0)) return false;
-    if (energy < step.energy) return false;
+    if (![step.energy, step.bytes].every(n => Number.isSafeInteger(n) && n >= 0)) return 'quota_unavailable';
+    if (energy < step.energy) return 'energy_shortfall';
     energy -= step.energy;
     if (staked >= step.bytes) staked -= step.bytes;
     else if (free >= step.bytes) free -= step.bytes;
-    else return false;
+    else return 'bandwidth_shortfall';
   }
-  return true;
+  return null;
+}
+function coversQuota(resources, stages) {
+  return quotaBlocker(resources, stages) === null;
 }
 function signedBytes(tx) {
   const raw = tx.raw_data_hex.length / 2;
@@ -115,7 +118,7 @@ async function verifyAbsence(proof, readSolidHead, readBlocks, readCount, readSo
   return false;
 }
 
-function makeChain(tron, { readOrder, registerPayment, now = Date.now }) {
+function makeChain(tron, { readOrder, registerPayment, now = Date.now, onReadinessBlocked }) {
   async function receipt(tx, proof, onSolidReceipt) {
     const body = { value: tx.txID };
     const info = await tron.solidityNode.request('walletsolidity/gettransactioninfobyid', body, 'post');
@@ -143,13 +146,17 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now }) {
   return {
     receipt,
     async readiness(job, stage, tx) {
+      const blocked = reason => {
+        onReadinessBlocked?.({ ...(job.id && { jobId: job.id }), stage, reason });
+        return false;
+      };
       const params = await tron.trx.getChainParameters();
       const unit = name => Number(params.find(item => item.key === name)?.value);
       const netSun = unit('getTransactionFee'), energySun = unit('getEnergyFee');
-      if (![netSun, energySun, job.feeBudgetSun].every(x => Number.isSafeInteger(x) && x > 0)) return false;
+      if (![netSun, energySun, job.feeBudgetSun].every(x => Number.isSafeInteger(x) && x > 0)) return blocked('fee_parameters_unavailable');
       const exposure = (job.order?.amountSun ?? 0) + Object.values(job.steps).reduce((sum, step) =>
         sum + (step.raw_data.fee_limit ?? 0) + signedBytes(step) * netSun, 0);
-      if (!Number.isSafeInteger(exposure) || exposure > job.feeBudgetSun) return false;
+      if (!Number.isSafeInteger(exposure) || exposure > job.feeBudgetSun) return blocked('fee_budget_exceeded');
       if (stage === 'payment') {
         const [row, live, account, balance] = await Promise.all([readOrder(job.order.id),
           tron.trx.getAccountResources(job.wallet), tron.trx.getAccount(job.order.paymentAddress),
@@ -174,15 +181,26 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now }) {
         return Boolean(estimate && estimate * energySun <= preflight.raw_data.fee_limit);
       }
       if (job.order) {
-        let row = await readOrder(job.order.id, true);
-        if (row?.paymentStatus === 'unpaid' && !row.paymentTxHash && matchesOrder(job, row)) {
-          await registerPayment(job.order.id, job.steps.payment.txID).catch(() => {});
+        let row;
+        try {
           row = await readOrder(job.order.id, true);
+          if (row?.paymentStatus === 'unpaid' && !row.paymentTxHash && matchesOrder(job, row)) {
+            await registerPayment(job.order.id, job.steps.payment.txID).catch(() => {});
+            row = await readOrder(job.order.id, true);
+          }
+        } catch {
+          return blocked('rental_status_unavailable');
         }
-        if (!orderReady(job, row, now(), stage === 'swap' && Boolean(job.steps.approval))) return false;
+        if (!orderReady(job, row, now(), stage === 'swap' && Boolean(job.steps.approval))) return blocked('rental_not_ready');
       }
-      const estimate = await callerEnergy(tron, job, tx, await simulate(tron, tx));
-      if (!estimate || estimate * energySun > tx.raw_data.fee_limit) return false;
+      let estimate;
+      try {
+        estimate = await callerEnergy(tron, job, tx, await simulate(tron, tx));
+      } catch {
+        return blocked('simulation_unavailable');
+      }
+      if (!estimate) return blocked('simulation_failed');
+      if (estimate * energySun > tx.raw_data.fee_limit) return blocked('fee_limit_insufficient');
       const stages = [{ energy: estimate, bytes: signedBytes(tx) }];
       if (stage === 'approval') {
         // An exact call can revert until the pending Approve takes effect.
@@ -193,8 +211,12 @@ function makeChain(tron, { readOrder, registerPayment, now = Date.now }) {
         if (!Number.isSafeInteger(nextCapacity) || nextCapacity <= 0) return false;
         stages.push({ energy: nextCapacity, bytes: signedBytes(next) });
       }
-      const available = await tron.trx.getAccountResources(job.wallet);
-      if (job.order) return coversQuota(available, stages);
+      const available = await tron.trx.getAccountResources(job.wallet).catch(() => null);
+      if (!available) return blocked('quota_unavailable');
+      if (job.order) {
+        const reason = quotaBlocker(available, stages);
+        return reason ? blocked(reason) : true;
+      }
       // For a no-rental quote, bound even total on-chain burn to the approved
       // caps; Bandwidth is accounted for separately from fee_limit.
       const accountBalance = await tron.trx.getBalance(job.wallet);
