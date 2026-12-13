@@ -392,6 +392,17 @@ test('before Approve the relay budgets the swap too; after Approve it deducts th
   assert.equal(await connected.readiness(job, 'swap', swap), false);
 });
 
+test('the same post-delivery limit applies to a single-step Buy, including its principal', async () => {
+  const { job, swap, connected, chainCalls } = rentalFallbackFixture();
+  job.kind = 'direct_buy';
+  swap.raw_data.contract[0].parameter.value.call_value = 6_000_000;
+  job.rentalFallbackSun = 1000;
+  chainCalls.balance = 6_001_000;
+  assert.equal(await connected.readiness(job, 'swap', swap), true);
+  chainCalls.balance--;
+  assert.equal(await connected.readiness(job, 'swap', swap), false);
+});
+
 test('the worker dispatches only the original signed swap when the paid delivery is slightly short', async () => {
   const { advance } = require('./worker');
   const { job, swap, approval, connected } = rentalFallbackFixture();
