@@ -218,9 +218,22 @@ test('supports BW-only quotes and treats staked and free Bandwidth as separate b
   assert.equal(result.feeBudgetSun, result.feeLimitSun + result.bandwidth * 1000 + result.paymentBurnSun + 1);
   assert.equal(result.estimatedBurnSun, result.bandwidth * 1000);
   assert.equal(result.burnBudgetSun, 0);
-  assert.equal(result.expiresAt, start + 50_000);
+  assert.equal(result.expiresAt, start + 8 * 60_000);
+  assert.equal(result.quote.expiresAt, expiry(50_000));
   assert.equal(result.quote.orderId, 'order-1');
   assert.equal(result.quote.amountTrx, '0.000001');
+});
+
+test('a Send with paid Energy and budgeted network Bandwidth can outlive its rental payment window', async () => {
+  const { deps } = setup({ live: { EnergyLimit: 715, freeNetLimit: 481 }, offer: { energyAmount: 64_285 } });
+  const plan = await prepare(deps, { ...input, allowNetworkBandwidth: true, allowRentalFallback: true });
+  assert.equal(plan.quote.bandwidthQuantity, 0);
+  assert.equal(plan.burnBudgetSun, plan.bandwidth * plan.bandwidthPriceSun);
+  assert.equal(plan.quote.expiresAt, expiry(50_000));
+  // Preserve the original payment deadline, but the originally signed Send
+  // must still be usable when the delegation is verified more than 2 min later.
+  assert.ok(plan.expiresAt >= start + 150_000);
+  assert.equal(plan.expiresAt, start + 8 * 60_000);
 });
 
 test('does not silently substitute a bundled Energy package for a Bandwidth-only request', async () => {

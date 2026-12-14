@@ -76,6 +76,34 @@ test('ambiguous payment can only retry the original signed hash, with a time bou
   assert.deepEqual(s.events.filter(x => x[0] === 'submit').map(x => x[2]), ['1'.repeat(64), '1'.repeat(64)]);
 });
 
+test('a paid single-step Send survives the payment deadline and never opens or retries a rental', async () => {
+  const s = scenario();
+  delete s.job.steps.approval;
+  s.job.kind = 'send_transfer';
+  s.job.order.expiresAt = 50_000;
+  s.job.steps.payment.raw_data.expiration = 50_000;
+  s.job.expiresAt = s.job.steps.swap.raw_data.expiration = 480_000;
+  await s.run();
+  s.confirm('payment');
+  s.now(51_000);
+  s.ready(false);
+  assert.deepEqual(await s.run(), { state: 'pending', stage: 'swap' });
+  s.now(148_000);
+  s.ready(true);
+  await s.run();
+  s.confirm('swap');
+  assert.deepEqual(await s.run(), { state: 'confirmed', stage: 'swap', paymentOutcome: 'paid',
+    approvalOutcome: 'not-attempted' });
+  assert.deepEqual(s.events.filter(x => x[0] === 'submit').map(x => x.slice(1)), [
+    ['payment', s.job.steps.payment.txID], ['swap', s.job.steps.swap.txID],
+  ]);
+  const unpaid = scenario();
+  unpaid.now(unpaid.job.order.expiresAt + 1);
+  assert.deepEqual(await unpaid.run(), { state: 'expired', stage: 'payment', paymentOutcome: 'not-attempted',
+    approvalOutcome: 'not-attempted' });
+  assert.deepEqual(unpaid.events, []);
+});
+
 test('revoked Energy after approval and an unsuccessful attempt to claim never send the swap', async () => {
   assert.equal(typeof load(), 'function');
   const s = scenario();

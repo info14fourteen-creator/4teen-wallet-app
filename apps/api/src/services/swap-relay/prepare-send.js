@@ -290,7 +290,7 @@ async function prepareOperation(input, { tron, quoteRental, openRental, reservat
   assertFresh(rentalDeadline);
   const quote = await read(() => openRental(selected.offer, selected.request), 'Send rental could not be opened safely');
   const payee = address(quote?.paymentAddress);
-  const expiresAt = Math.min(rentalDeadline, expiry(quote?.expiresAt));
+  const paymentDeadline = Math.min(rentalDeadline, expiry(quote?.expiresAt));
   const exact = typeof quote?.amountSun === 'string' && /^[1-9]\d{0,15}$/.test(quote.amountSun) ? Number(quote.amountSun) : 0;
   if (!payee || payee === wallet || quote.wallet !== wallet || quote.purpose !== kind || quote.mode !== 'tronix' ||
       quote.paymentAddress !== payee || typeof quote.orderId !== 'string' || !ID.test(quote.orderId) ||
@@ -298,11 +298,11 @@ async function prepareOperation(input, { tron, quoteRental, openRental, reservat
       quote.energyQuantity !== locked.energy || quote.bandwidthQuantity !== locked.bandwidth) {
     fail('Opened Send rental does not match the winning offer');
   }
-  assertFresh(expiresAt);
+  assertFresh(paymentDeadline);
   // A payment that activates a TRON account uses a different fee schedule.
   const account = await read(() => tron.trx.getAccount(payee), 'Send rental payee account is unavailable');
   if (address(account?.address) !== payee) fail('Send rental payee is not an active account');
-  assertFresh(expiresAt);
+  assertFresh(paymentDeadline);
   // Derive the review display from the same exact sun amount as the payment.
   const exactBytes = paymentBytes(deadline, exact);
   const exactScenarios = paymentScenarios(paymentBytes(earliest, exact), exactBytes);
@@ -323,7 +323,10 @@ async function prepareOperation(input, { tron, quoteRental, openRental, reservat
   const fraction = sun.slice(-6).replace(/0+$/, '');
   const amountTrx = sun.slice(0, -6) + (fraction ? '.' + fraction : '');
   return {
-    ...base, burnBudgetSun: bounded(executionReserve), paymentBurnSun, feeBudgetSun, expiresAt, id: randomUUID(),
+    // The immutable broker deadline still caps the signed rental payment.
+    // Do not also apply it to the execution, which may need to wait for
+    // provider delivery and chain verification after that payment settles.
+    ...base, burnBudgetSun: bounded(executionReserve), paymentBurnSun, feeBudgetSun, expiresAt: deadline, id: randomUUID(),
     ...(rentalFallbackSun > 0 && { rentalFallbackSun }),
     quote: { ...quote, amountTrx },
   };
