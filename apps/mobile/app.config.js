@@ -1,6 +1,7 @@
 module.exports = ({ config }) => {
-  const on = process.env.WALLET_INCOMING_PUSH === 'true';
-  if (!on) return config;
+  // Local Xcode and Gradle builds also embed this config. Only an explicit
+  // opt-out (e.g. an offline fixture) may disable Wallet alerts.
+  if (process.env.WALLET_INCOMING_PUSH === 'false') return config;
   const firebaseFile = process.env.WALLET_GOOGLE_SERVICES_FILE;
   return {
     ...config,

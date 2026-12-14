@@ -10,12 +10,20 @@
     },
     "preview": {
       "distribution": "internal",
+      "env": {
+        "WALLET_INCOMING_PUSH": "true",
+        "WALLET_APNS_ENV": "production"
+      },
       "android": {
         "buildType": "apk"
       }
     },
     "production": {
       "autoIncrement": true,
+      "env": {
+        "WALLET_INCOMING_PUSH": "true",
+        "WALLET_APNS_ENV": "production"
+      },
       "ios": {
         "resourceClass": "m-medium"
       },
