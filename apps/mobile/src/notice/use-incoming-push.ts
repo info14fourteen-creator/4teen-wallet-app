@@ -67,9 +67,8 @@ export function useIncomingPush(enabled: boolean) {
       // Native payloads are wake hints only; import only the authenticated feeds.
       const push = sdk.addNotificationReceivedListener(() => wake(true, false));
       const opened = sdk.addNotificationResponseReceivedListener(() => wake(true, false));
-      const rotation = sdk.addPushTokenListener(() => {
-        invalidateIncomingPushDeviceToken();
-        wake(false, true);
+      const rotation = sdk.addPushTokenListener(native => {
+        if (invalidateIncomingPushDeviceToken(native)) wake(false, true);
       });
       remove = () => { push.remove(); opened.remove(); rotation.remove(); };
     }).catch(() => {});

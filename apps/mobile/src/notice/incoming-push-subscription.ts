@@ -30,11 +30,16 @@ let setupForegroundHandler = false;
 let tokenVersion = 0;
 type DeviceToken = { token: string; version: number; checkedAt: number };
 let deviceToken: DeviceToken | undefined;
-let tokenLookup: Promise<DeviceToken> | undefined;
+let tokenLookup: Promise<DeviceToken | null> | undefined;
+let latestNativeToken: string | undefined;
 
-export function invalidateIncomingPushDeviceToken() {
+export function invalidateIncomingPushDeviceToken(native?: { data: unknown }) {
+  const value = native?.data;
+  if (typeof value !== 'string' || !value || latestNativeToken === value) return false;
+  latestNativeToken = value;
   tokenVersion++;
   deviceToken = undefined;
+  return true;
 }
 
 async function notifications() {
@@ -53,19 +58,28 @@ async function getDeviceToken(sdk: Awaited<ReturnType<typeof notifications>>) {
   if (!tokenLookup) {
     const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
     if (typeof projectId !== 'string' || !projectId) throw new Error('Missing Expo project');
-    const version = tokenVersion;
-    const pending = sdk.getExpoPushTokenAsync({ projectId }).then(({ data: token }) => {
+    const startedAt = tokenVersion;
+    const pending = (async () => {
+      // Both APNs and FCM can emit a native-token callback as part of this
+      // read. Capture the version AFTER the read and exchange that exact token;
+      // only a genuinely different native token should invalidate the result.
+      const native = await sdk.getDevicePushTokenAsync();
+      if (typeof native.data !== 'string' || !native.data ||
+          (startedAt !== tokenVersion && latestNativeToken !== native.data)) return null;
+      invalidateIncomingPushDeviceToken(native);
+      const version = tokenVersion;
+      const { data: token } = await sdk.getExpoPushTokenAsync({ projectId, devicePushToken: native });
       const result = { token, version, checkedAt: Date.now() };
       if (version === tokenVersion) deviceToken = result;
       return result;
-    });
+    })();
     tokenLookup = pending;
     void pending.finally(() => { if (tokenLookup === pending) tokenLookup = undefined; }).catch(() => {});
   }
   // Expo's native token lookup has no cancel API. Bound how long a caller
   // waits, but don't start overlapping native lookups after a timeout.
   const result = await withDeadline(() => tokenLookup!, 9_000);
-  return result.version === tokenVersion ? result : null;
+  return result?.version === tokenVersion ? result : null;
 }
 
 function exclusive<T>(wallet: string, run: () => Promise<T>) {

@@ -26,11 +26,12 @@ const cursorKey = wallet => `incoming-push-cursor:v1:${wallet}`;
 
 function fixture({
   wallets = [meta('A'), meta('B')], stale = false, readFeed = async () => [],
-  readToken, beforeChallenge = async () => {}, revoke = async () => {},
+  readToken, emitNativeOnRead = false, beforeChallenge = async () => {}, revoke = async () => {},
 } = {}) {
   let now = 1_800_000_000_000;
   let selected = wallets[0];
   let token = 'synthetic-token-1';
+  const native = () => ({ type: 'ios', data: 'native-' + token });
   let tokenReads = 0;
   let language = 'en';
   let hookIndex = 0;
@@ -66,8 +67,17 @@ function fixture({
     setNotificationHandler() {},
     getPermissionsAsync: async () => ({ granted: true }),
     requestPermissionsAsync: () => assert.fail('automatic sync must not prompt'),
-    getExpoPushTokenAsync: async () => {
+    getDevicePushTokenAsync: async () => {
+      const value = native();
+      if (emitNativeOnRead) queueMicrotask(() => tokenListeners.forEach(fn => fn(value)));
+      return value;
+    },
+    getExpoPushTokenAsync: async ({ devicePushToken } = {}) => {
       tokenReads++;
+      if (emitNativeOnRead && !devicePushToken) {
+        const value = native();
+        tokenListeners.forEach(fn => fn(value));
+      }
       return { data: readToken ? await readToken() : token };
     },
     addNotificationReceivedListener: fn => listen(pushListeners, fn),
@@ -175,7 +185,7 @@ function fixture({
     push: () => pushListeners.forEach(listener => listener({ content: { data: { wallet: 'untrusted-payload' } } })),
     rotate(next = token) {
       token = next;
-      tokenListeners.forEach(listener => listener({ data: 'native-token-not-expo-token' }));
+      tokenListeners.forEach(listener => listener(native()));
     },
     async advance(ms) {
       await flush();
@@ -194,6 +204,30 @@ function fixture({
     },
   };
 }
+
+test('native first-registration callback does not invalidate the token being exchanged', async () => {
+  const f = fixture({ wallets: [meta('D')], emitNativeOnRead: true });
+  f.render();
+  await flush();
+  assert.equal(await f.service.startOrRefreshIncomingPush(meta('D'), 'en', true, () => true), true);
+  assert.equal(await f.service.incomingPushStatus('D'), 'on');
+  assert.equal(f.api.filter(({ path }) => path === 'register').length, 1);
+  f.unmount();
+});
+
+test('a true native rotation during Expo exchange cannot register the obsolete token', async () => {
+  const token = deferred();
+  const f = fixture({ wallets: [meta('D')], emitNativeOnRead: true, readToken: () => token.promise });
+  f.render();
+  await flush();
+  const registration = f.service.startOrRefreshIncomingPush(meta('D'), 'en', true, () => true);
+  await flush();
+  f.rotate('synthetic-token-2');
+  token.resolve('synthetic-token-1');
+  assert.equal(await registration, false);
+  assert.equal(f.api.filter(({ path }) => path === 'register').length, 0);
+  f.unmount();
+});
 
 test('while A is selected, B imports its own feed and advances only its own cursor', async () => {
   const first = deferred();
