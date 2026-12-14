@@ -26,7 +26,7 @@ const cursorKey = wallet => `incoming-push-cursor:v1:${wallet}`;
 
 function fixture({
   wallets = [meta('A'), meta('B')], stale = false, readFeed = async () => [],
-  readToken, emitNativeOnRead = false, beforeChallenge = async () => {}, revoke = async () => {},
+  readToken, emitNativeOnRead = false, storedKeyPrefix = '', beforeChallenge = async () => {}, revoke = async () => {},
 } = {}) {
   let now = 1_800_000_000_000;
   let selected = wallets[0];
@@ -118,7 +118,7 @@ function fixture({
     '../services/wallet/storage': {
       getActiveWallet: async () => selected, listWallets: async () => wallets,
       subscribeActiveWalletChange: fn => listen(selectionListeners, fn).remove,
-      getWalletSecret: async id => ({ privateKey: 'fake-key-for-' + id }),
+      getWalletSecret: async id => ({ privateKey: storedKeyPrefix + 'fake-key-for-' + id }),
     },
     '../services/wallet/operation-receipts': { operationLabels: { send_transfer: 'Send' } },
     '../privacy/deletion-barrier': { isLocalDeletionInProgress: () => false },
@@ -206,10 +206,10 @@ function fixture({
 }
 
 test('native first-registration callback does not invalidate the token being exchanged', async () => {
-  const f = fixture({ wallets: [meta('D')], emitNativeOnRead: true });
+  const f = fixture({ wallets: [meta('D', 'mnemonic')], emitNativeOnRead: true, storedKeyPrefix: '0x' });
   f.render();
   await flush();
-  assert.equal(await f.service.startOrRefreshIncomingPush(meta('D'), 'en', true, () => true), true);
+  assert.equal(await f.service.startOrRefreshIncomingPush(meta('D', 'mnemonic'), 'en', true, () => true), true);
   assert.equal(await f.service.incomingPushStatus('D'), 'on');
   assert.equal(f.api.filter(({ path }) => path === 'register').length, 1);
   f.unmount();

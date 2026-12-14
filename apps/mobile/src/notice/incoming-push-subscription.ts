@@ -216,7 +216,9 @@ export async function startOrRefreshIncomingPush(wallet: WalletMeta, locale: str
     const challenge = await api('challenge', input, secret);
     if (!stillCurrent()) return false;
     const local = await getWalletSecret(wallet.id);
-    const key = local?.privateKey || (local?.mnemonic ? TronWeb.fromMnemonic(local.mnemonic.trim(), "m/44'/195'/0'/0/0").privateKey : null);
+    const key = (local?.privateKey || (local?.mnemonic
+      ? TronWeb.fromMnemonic(local.mnemonic.trim(), "m/44'/195'/0'/0/0").privateKey : ''))
+      .trim().replace(/^0x/i, '');
     if (!key || TronWeb.address.fromPrivateKey(key) !== wallet.address ||
         typeof challenge?.id !== 'string' || typeof challenge?.message !== 'string' ||
         !challenge.message.startsWith((outgoing ? '4TEEN Wallet incoming and outgoing notifications' : '4TEEN Wallet incoming notifications') +
