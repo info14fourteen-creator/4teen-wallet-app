@@ -186,7 +186,7 @@ export default function WhitepaperScreen() {
           </SectionCardPlain>
 
           <SectionCard eyebrow="6. TRX Flow on Purchase" title="Every direct buy routes value atomically by rule">
-            <SplitCard overline="90% TRX" title="Liquidity System" body={t('Forwarded to FourteenLiquidityController for scheduled release and DEX execution flow.')} accent />
+            <SplitCard overline="90% TRX" title="Liquidity System" body={t('Forwarded to FourteenLiquidityReserve for scheduled release and DEX execution flow.')} accent />
             <SplitCard overline="7% TRX" title="Controller Layer" body={t('Forwarded to FourteenController for control, attribution, reward accounting, and ambassador settlement logic.')} />
             <SplitCard overline="3% TRX" title="Airdrop Layer" body={t('Forwarded to AirdropVault for staged ecosystem distribution and campaign infrastructure.')} />
           </SectionCard>
@@ -202,10 +202,10 @@ export default function WhitepaperScreen() {
               ]}
             />
             <SoftCard
-              title="Layer Two — FourteenLiquidityController"
+              title="Layer Two — FourteenLiquidityReserve"
               items={[
                 'Accumulates TRX forwarded by the token contract',
-                'Releases liquidity at most once per UTC day',
+                'Allocates the daily budget across two independent routes',
                 'Calculates release amount from current balance',
                 'Dispatches funds to DEX executors',
               ]}
@@ -215,7 +215,7 @@ export default function WhitepaperScreen() {
           <SectionCard eyebrow="8. Liquidity Execution Logic" title="Daily release with hard conditions">
             <RuleList
               items={[
-                'Execution has not already occurred for the current UTC day',
+                'Each route can execute at most once per UTC day',
                 'Controller balance meets the minimum threshold of 100 TRX',
                 'A valid on-chain execution call is made',
               ]}
@@ -227,19 +227,21 @@ export default function WhitepaperScreen() {
 
           <SectionCardPlain eyebrow="9. DEX Executors" title="Exchange-specific execution, isolated from core logic">
             <SoftCard
-              title="LiquidityExecutorSunV3"
+              title="SunV4LiquidityExecutor"
               items={[
-                'Reads current pool price from Sun.io V3',
+                'Reads current pool price from SunSwap V4',
                 'Calculates token amount dynamically',
                 'Adds liquidity in a concentrated-liquidity format',
+                'The executor retains custody of the V4 position',
               ]}
             />
             <SoftCard
-              title="LiquidityExecutorJustMoney"
+              title="FourteenJustMoneyExecutor"
               items={[
                 'Reads reserve balances from the pool',
                 'Calculates proportional token amount',
                 'Adds liquidity through the AMM router',
+                'The executor retains custody of the JustMoney LP tokens',
               ]}
             />
           </SectionCardPlain>

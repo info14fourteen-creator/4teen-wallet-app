@@ -1596,7 +1596,7 @@ export const INFO_LIQUIDITY_SLICE_UZ = {
   'Token admin and referrals': 'Token boshqaruvi va referrallar',
   'Controls token admin functions and stores ambassador state, buyer binding, reward accounting, and processed purchase IDs.':
     'Token boshqaruv funksiyalarini nazorat qiladi va ambassador holati, xaridor bog‘lanishi, mukofot hisobi va qayta ishlangan purchase ID larni saqlaydi.',
-  'FourteenLiquidityController': 'FourteenLiquidityController',
+  'FourteenLiquidityReserve': 'FourteenLiquidityReserve',
   'Liquidity-side TRX router': 'Likvidlik tomoni TRX yo‘naltirgichi',
   'Receives the liquidity share, checks execution conditions, releases 6.43% of balance, then splits the release between DEX executors.':
     'Likvidlik ulushini qabul qiladi, bajarilish shartlarini tekshiradi, balansning 6.43% ini chiqaradi va keyin bu chiqarishni DEX ijrochilari o‘rtasida taqsimlaydi.',
@@ -1620,7 +1620,7 @@ export const INFO_LIQUIDITY_SLICE_TR = {
   'Token admin and referrals': 'Token yönetimi ve referrallar',
   'Controls token admin functions and stores ambassador state, buyer binding, reward accounting, and processed purchase IDs.':
     'Token yönetim işlevlerini kontrol eder ve ambassador durumu, alıcı bağlama, ödül muhasebesi ve işlenmiş purchase ID’lerini saklar.',
-  'FourteenLiquidityController': 'FourteenLiquidityController',
+  'FourteenLiquidityReserve': 'FourteenLiquidityReserve',
   'Liquidity-side TRX router': 'Likidite tarafı TRX yönlendiricisi',
   'Receives the liquidity share, checks execution conditions, releases 6.43% of balance, then splits the release between DEX executors.':
     'Likidite payını alır, yürütme koşullarını kontrol eder, bakiyenin %6.43’ünü serbest bırakır ve ardından bu çıkışı DEX yürütücüleri arasında böler.',
@@ -1660,12 +1660,12 @@ export const EARN_RUNTIME_SLICE_UZ = {
     'Oddiy ekran ochilishlari keshlangan runtime ma’lumotlaridan foydalanadi. Faqat backend va chain dan jonli o‘qishni majburlamoqchi bo‘lsangiz pastga torting.',
   'LIQUIDITY MODULE': 'LIKVIDLIK MODULI',
   'Execution is split into three layers': 'Ijro uch qatlamga bo‘lingan',
-  'LiquidityController holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.':
+  'Liquidity reserve holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.':
     'LiquidityController likvidlik tomoni TRX ni ushlab turadi va minimal balansni, kuniga bir marta cadence ni hamda 6.43% release qoidasini majburlaydi.',
   'LiquidityBootstrapper prepares executor token balances from FourteenVault before triggering controller execution.':
     'LiquidityBootstrapper controller ijrosini ishga tushirishdan oldin executor token balanslarini FourteenVault dan tayyorlaydi.',
-  'JustMoney Executor and Sun.io V3 Executor receive the split TRX release and perform the DEX-specific liquidity calls.':
-    'JustMoney Executor va Sun.io V3 Executor bo‘lingan TRX release ni qabul qiladi va DEX ga xos likvidlik chaqiruvlarini bajaradi.',
+  'JustMoney Executor and SunSwap V4 Executor receive the split TRX release and perform the DEX-specific liquidity calls.':
+    'JustMoney Executor va SunSwap V4 Executor bo‘lingan TRX release ni qabul qiladi va DEX ga xos likvidlik chaqiruvlarini bajaradi.',
   'VAULTS AND ACCOUNTING': 'VAULTLAR VA HISOB',
   'Where state lives': 'Holat qayerda saqlanadi',
   'FourteenVault': 'FourteenVault',
@@ -1740,12 +1740,12 @@ export const EARN_RUNTIME_SLICE_TR = {
     'Normal ekran açılışları önbellekteki runtime verisini kullanır. Sadece backend ve chain’den canlı okuma zorlamak istediğinizde aşağı çekin.',
   'LIQUIDITY MODULE': 'LİKİDİTE MODÜLÜ',
   'Execution is split into three layers': 'Yürütme üç katmana ayrılır',
-  'LiquidityController holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.':
+  'Liquidity reserve holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.':
     'LiquidityController likidite tarafındaki TRX’i tutar ve minimum bakiyeyi, günde bir kez cadence’i ve %6.43 release kuralını uygular.',
   'LiquidityBootstrapper prepares executor token balances from FourteenVault before triggering controller execution.':
     'LiquidityBootstrapper, controller yürütmesini tetiklemeden önce executor token bakiyelerini FourteenVault içinden hazırlar.',
-  'JustMoney Executor and Sun.io V3 Executor receive the split TRX release and perform the DEX-specific liquidity calls.':
-    'JustMoney Executor ve Sun.io V3 Executor bölünmüş TRX release’i alır ve DEX’e özel likidite çağrılarını yapar.',
+  'JustMoney Executor and SunSwap V4 Executor receive the split TRX release and perform the DEX-specific liquidity calls.':
+    'JustMoney Executor ve SunSwap V4 Executor bölünmüş TRX release’i alır ve DEX’e özel likidite çağrılarını yapar.',
   'VAULTS AND ACCOUNTING': 'VAULTLAR VE MUHASEBE',
   'Where state lives': 'Durumun yaşadığı yer',
   'FourteenVault': 'FourteenVault',
@@ -1895,7 +1895,7 @@ export const LIQUIDITY_TIMELINE_SLICE_UZ = {
     'Token sotuvlaridan kelgan controller tushumlari shu yerda ko‘rinadi.',
   'JUSTMONEY': 'JUSTMONEY',
   'JustMoney executor': 'JustMoney executor',
-  'JustMoney · Sun.io V3': 'JustMoney · Sun.io V3',
+  'JustMoney · SunSwap V4': 'JustMoney · SunSwap V4',
   'LAST EXECUTE': 'SO‘NGGI IJRO',
   'LATEST TRX RECEIVED': 'SO‘NGGI OLINGAN TRX',
   'LIQUIDITY CONTROLLER': 'LIKVIDLIK CONTROLLERI',
@@ -1919,7 +1919,7 @@ export const LIQUIDITY_TIMELINE_SLICE_UZ = {
   'Ready to move': 'Ko‘chirishga tayyor',
   'SUN.IO': 'SUN.IO',
   'SWAP': 'SWAP',
-  'Sun.io V3 executor': 'Sun.io V3 executor',
+  'SunSwap V4 executor': 'SunSwap V4 executor',
   'TARGET SPLIT': 'MAQSAD TAQSIMOTI',
   'TOTAL BALANCE': 'UMUMIY BALANS',
   'TRIGGER LIQUIDITY': 'LIKVIDLIKNI ISHGA TUSHIRISH',
@@ -1979,7 +1979,7 @@ export const LIQUIDITY_TIMELINE_SLICE_TR = {
     'Token satışlarından gelen controller yatırımları burada görünür.',
   'JUSTMONEY': 'JUSTMONEY',
   'JustMoney executor': 'JustMoney executor',
-  'JustMoney · Sun.io V3': 'JustMoney · Sun.io V3',
+  'JustMoney · SunSwap V4': 'JustMoney · SunSwap V4',
   'LAST EXECUTE': 'SON YÜRÜTME',
   'LATEST TRX RECEIVED': 'SON ALINAN TRX',
   'LIQUIDITY CONTROLLER': 'LİKİDİTE CONTROLLER',
@@ -2003,7 +2003,7 @@ export const LIQUIDITY_TIMELINE_SLICE_TR = {
   'Ready to move': 'Taşımaya hazır',
   'SUN.IO': 'SUN.IO',
   'SWAP': 'SWAP',
-  'Sun.io V3 executor': 'Sun.io V3 executor',
+  'SunSwap V4 executor': 'SunSwap V4 executor',
   'TARGET SPLIT': 'HEDEF BÖLÜŞÜM',
   'TOTAL BALANCE': 'TOPLAM BAKİYE',
   'TRIGGER LIQUIDITY': 'LİKİDİTEYİ TETİKLE',
@@ -2355,8 +2355,8 @@ export const SETTINGS_TERMS_SLICE_UZ = {
     '4TEEN Wallet blokcheyn asosidagi vositalar, tokenlar bilan ishlash va ekotizim funksiyalariga kirishni ta’minlaydigan non-custodial ilovadir.',
   'By using the application, you agree to these Terms of Service.':
     'Ilovadan foydalanish orqali siz ushbu Foydalanish shartlariga rozilik bildirasiz.',
-  'Contact: info@4teen.me • +1 646-217-8070 • https://4teen.me':
-    'Aloqa: info@4teen.me • +1 646-217-8070 • https://4teen.me',
+  'Contact:  support@4teen.me • +998 95 792 02 87 • https://4teen.me':
+    'Aloqa:  support@4teen.me • +998 95 792 02 87 • https://4teen.me',
   '2. Nature of the Application': '2. Ilovaning tabiati',
   'Interface, not control layer': 'Bu boshqaruv qatlami emas, interfeys qatlamidir',
   'The application acts as an interface layer. It does not control assets or execute transactions without user authorization.':
@@ -2407,8 +2407,8 @@ export const SETTINGS_TERMS_SLICE_TR = {
     '4TEEN Wallet, blokzincir tabanlı araçlara, token etkileşimine ve ekosistem özelliklerine erişim sağlayan non-custodial bir uygulamadır.',
   'By using the application, you agree to these Terms of Service.':
     'Uygulamayı kullanarak bu Hizmet Şartlarını kabul etmiş olursunuz.',
-  'Contact: info@4teen.me • +1 646-217-8070 • https://4teen.me':
-    'İletişim: info@4teen.me • +1 646-217-8070 • https://4teen.me',
+  'Contact:  support@4teen.me • +998 95 792 02 87 • https://4teen.me':
+    'İletişim:  support@4teen.me • +998 95 792 02 87 • https://4teen.me',
   '2. Nature of the Application': '2. Uygulamanın Niteliği',
   'Interface, not control layer': 'Kontrol katmanı değil, arayüz katmanı',
   'The application acts as an interface layer. It does not control assets or execute transactions without user authorization.':
@@ -2498,8 +2498,8 @@ export const HOME_WALLET_PROTOCOL_SLICE_UZ = {
     'Bosqichma-bosqich ekotizim taqsimoti va kampaniya infratuzilmasi uchun AirdropVault ga yuboriladi.',
   'Forwarded to FourteenController for control, attribution, reward accounting, and ambassador settlement logic.':
     'Nazorat, attribution, mukofot hisobi va ambassador settlement logikasi uchun FourteenController ga yuboriladi.',
-  'Forwarded to FourteenLiquidityController for scheduled release and DEX execution flow.':
-    'Rejalashtirilgan release va DEX ijrosi oqimi uchun FourteenLiquidityController ga yuboriladi.',
+  'Forwarded to FourteenLiquidityReserve for scheduled release and DEX execution flow.':
+    'Rejalashtirilgan release va DEX ijrosi oqimi uchun FourteenLiquidityReserve ga yuboriladi.',
   'Fourteen Token': 'Fourteen Token',
   'History': 'Tarix',
   'INFO': 'MA’LUMOT',
@@ -2653,8 +2653,8 @@ export const HOME_WALLET_PROTOCOL_SLICE_TR = {
     'Aşamalı ekosistem dağıtımı ve kampanya altyapısı için AirdropVault’a yönlendirilir.',
   'Forwarded to FourteenController for control, attribution, reward accounting, and ambassador settlement logic.':
     'Kontrol, attribution, ödül muhasebesi ve ambassador settlement mantığı için FourteenController’a yönlendirilir.',
-  'Forwarded to FourteenLiquidityController for scheduled release and DEX execution flow.':
-    'Planlı release ve DEX execution akışı için FourteenLiquidityController’a yönlendirilir.',
+  'Forwarded to FourteenLiquidityReserve for scheduled release and DEX execution flow.':
+    'Planlı release ve DEX execution akışı için FourteenLiquidityReserve’a yönlendirilir.',
   'Fourteen Token': 'Fourteen Token',
   'History': 'Geçmiş',
   'INFO': 'BİLGİ',

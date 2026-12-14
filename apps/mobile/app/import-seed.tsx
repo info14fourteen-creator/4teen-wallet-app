@@ -534,6 +534,7 @@ const styles = StyleSheet.create({
   },
 
   switchText: {
+    textTransform: 'uppercase',
     color: colors.textSoft,
     fontSize: 13,
     lineHeight: 16,
@@ -542,6 +543,7 @@ const styles = StyleSheet.create({
   },
 
   switchTextActive: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 13,
     lineHeight: 16,

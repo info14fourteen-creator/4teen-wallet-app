@@ -1,104 +1,149 @@
-import { useMemo, useState } from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useCallback, useRef, useState } from 'react';
+import { AppState, ScrollView, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
+import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useI18n, useLocaleLayout } from '../src/i18n';
 import NumericKeypad from '../src/ui/numeric-keypad';
-import { colors, layout, radius, spacing } from '../src/theme/tokens';
+import { colors, layout, radius } from '../src/theme/tokens';
 import { ui } from '../src/theme/ui';
-import { clearPasscodeDraft, getPasscodeDraft, savePasscode } from '../src/security/local-auth';
+import { clearPasscodeDraft, confirmPasscodeDraft, passcodeReturnPath } from '../src/security/local-auth';
 import { BackspaceIcon } from '../src/ui/ui-icons';
 import { useNotice } from '../src/notice/notice-provider';
-import { useNavigationInsets } from '../src/ui/navigation';
 import ScreenBrow from '../src/ui/screen-brow';
-import { useBottomInset } from '../src/ui/use-bottom-inset';
+import { getPasscodeContentInsets, getPasscodeLayoutMode } from '../src/ui/passcode-layout';
 
 export default function ConfirmPasscodeScreen() {
   const router = useRouter();
   const { t } = useI18n();
   const locale = useLocaleLayout();
   const params = useLocalSearchParams<{ next?: string; flow?: string }>();
-  const nextPath = typeof params.next === 'string' ? params.next : '/import-wallet';
-  const flow = typeof params.flow === 'string' ? params.flow : 'create-passcode';
+  const isChangeFlow = params.flow === 'change-passcode';
+  const nextPath = isChangeFlow ? '/authentication-method' : passcodeReturnPath(params.next);
   const notice = useNotice();
-  const navInsets = useNavigationInsets({ topExtra: 14 });
-  const contentBottomInset = useBottomInset();
+  const safeAreaInsets = useSafeAreaInsets();
+  const { width, height } = useWindowDimensions();
+  const layoutMode = getPasscodeLayoutMode(width, height);
+  const compact = layoutMode === 'compact';
+  const contentInsets = getPasscodeContentInsets(
+    safeAreaInsets.top,
+    safeAreaInsets.bottom,
+    layoutMode
+  );
 
   const [digits, setDigits] = useState('');
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const entry = useRef('');
+  const busy = useRef(false);
+  const live = useRef<object | null>(null);
+  const canContinue = digits.length === 6 && !submitting;
 
-  const canContinue = useMemo(() => digits.length === 6, [digits]);
-  const isChangeFlow = flow === 'change-passcode';
+  useFocusEffect(useCallback(() => {
+    const reset = () => {
+      live.current = null;
+      entry.current = '';
+      busy.current = false;
+      setSubmitting(false);
+      setDigits('');
+      setError('');
+    };
+    reset();
+    if (AppState.currentState === 'active') live.current = {};
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') live.current ??= {};
+      else reset();
+    });
+    return () => {
+      subscription.remove();
+      live.current = null;
+      entry.current = '';
+      clearPasscodeDraft();
+    };
+  }, []));
 
   const handleDigitPress = (digit: string) => {
+    if (!live.current || busy.current || entry.current.length >= 6) return;
     setError('');
-    setDigits((prev) => {
-      if (prev.length >= 6) return prev;
-      return `${prev}${digit}`;
-    });
+    entry.current += digit;
+    setDigits(entry.current);
   };
 
   const handleBackspace = () => {
+    if (!live.current || busy.current) return;
     setError('');
-    setDigits((prev) => prev.slice(0, -1));
+    entry.current = entry.current.slice(0, -1);
+    setDigits(entry.current);
   };
 
   const handleCancel = () => {
+    if (!live.current || busy.current) return;
+    clearPasscodeDraft();
     router.replace(nextPath as any);
   };
 
   const handleContinue = async () => {
-    if (!canContinue) return;
-
-    const original = getPasscodeDraft();
-
-    if (!original || original.length !== 6) {
-      setError(t('Passcode draft is missing. Start again.'));
-      return;
+    const visit = live.current;
+    const pin = entry.current;
+    if (!visit || AppState.currentState !== 'active' || pin.length !== 6 || busy.current) return;
+    const isCurrent = () => live.current === visit && AppState.currentState === 'active';
+    busy.current = true;
+    setSubmitting(true);
+    try {
+      const result = await confirmPasscodeDraft(pin);
+      if (!isCurrent()) return;
+      if (result === 'mismatch' || result === 'restart') {
+        setError(t(result === 'mismatch' ? 'Passcodes do not match.' : 'Passcode draft is missing. Start again.'));
+        return;
+      }
+      if (result === 'changed') {
+        notice.showSuccessNotice(t('Passcode updated.'), 2200);
+        router.replace('/authentication-method');
+        return;
+      }
+      router.replace({
+        pathname: '/enable-biometrics',
+        params: { next: nextPath, flow: 'enable-biometrics' },
+      });
+    } catch {
+      if (isCurrent()) setError(t('Failed to verify passcode.'));
+    } finally {
+      if (isCurrent()) {
+        busy.current = false;
+        entry.current = '';
+        setSubmitting(false);
+        setDigits('');
+      }
     }
-
-    if (original !== digits) {
-      setError(t('Passcodes do not match.'));
-      setDigits('');
-      return;
-    }
-
-    await savePasscode(digits);
-    clearPasscodeDraft();
-
-    if (flow === 'change-passcode') {
-      notice.showSuccessNotice(t('Passcode updated.'), 2200);
-      router.replace(nextPath as any);
-      return;
-    }
-
-    router.replace({
-      pathname: '/enable-biometrics',
-      params: {
-        next: nextPath,
-        flow: 'enable-biometrics',
-      },
-    } as any);
   };
 
   return (
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
       <Stack.Screen options={{ gestureEnabled: false, fullScreenGestureEnabled: false }} />
       <View style={styles.screen}>
-        <View style={[styles.content, { paddingTop: navInsets.top, paddingBottom: contentBottomInset }]}>
+        <ScrollView
+          style={styles.scroller}
+          bounces={false}
+          contentContainerStyle={[
+            styles.content,
+            compact && styles.contentCompact,
+            { paddingTop: contentInsets.contentPaddingTop },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <ScreenBrow label={isChangeFlow ? t('CHANGE PASSCODE') : t('CONFIRM PASSCODE')} rtl={locale.isRTL} />
-          <Text style={[styles.title, locale.textStart]}>
+          <Text style={[styles.title, compact && styles.titleCompact, locale.textStart]}>
             {isChangeFlow ? t('Confirm your new passcode') : t('Confirm your passcode')}
           </Text>
 
-          <Text style={[styles.lead, locale.textStart]}>
+          <Text style={[styles.lead, compact && styles.leadCompact, locale.textStart]}>
             {isChangeFlow
               ? t('Enter the same new 6 digits again. If they do not match, the confirm step resets.')
               : t('Enter the same 6 digits again. If they do not match, we reset the confirm step.')}
           </Text>
 
-          <View style={styles.card}>
+          <View style={[styles.card, compact && styles.cardCompact]}>
             <View style={styles.cardHeaderRow}>
               <Text style={[ui.sectionEyebrow, locale.textStart]}>{t('Confirm')}</Text>
               <Text style={[styles.cardHeaderErrorText, locale.textStart]} numberOfLines={1}>
@@ -117,6 +162,7 @@ export default function ConfirmPasscodeScreen() {
           </View>
 
           <NumericKeypad
+            compact={compact}
             onDigitPress={handleDigitPress}
             onBackspacePress={digits.length === 0 ? handleCancel : handleBackspace}
             backspaceIcon={
@@ -128,6 +174,9 @@ export default function ConfirmPasscodeScreen() {
             }
           />
 
+        </ScrollView>
+
+        <View style={[styles.actionWrap, { paddingBottom: contentInsets.actionPaddingBottom }]}>
           <TouchableOpacity
             activeOpacity={0.9}
             style={[styles.primaryButton, !canContinue && styles.primaryButtonDisabled]}
@@ -156,9 +205,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: layout.screenPaddingX,
   },
 
-  content: {
+  scroller: {
     flex: 1,
-    paddingBottom: spacing[7],
+  },
+
+  content: {
+    flexGrow: 1,
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+    paddingBottom: 12,
+  },
+
+  contentCompact: {
+    maxWidth: 920,
   },
 
   title: {
@@ -176,11 +236,23 @@ const styles = StyleSheet.create({
     fontFamily: 'Sora_700Bold',
   },
 
+  titleCompact: {
+    fontSize: 28,
+    lineHeight: 34,
+    minHeight: 0,
+  },
+
   lead: {
     ...ui.lead,
     marginTop: 14,
     marginBottom: 22,
     minHeight: 56,
+  },
+
+  leadCompact: {
+    marginTop: 8,
+    marginBottom: 12,
+    minHeight: 0,
   },
 
   card: {
@@ -190,6 +262,11 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     padding: 16,
     marginBottom: 20,
+  },
+
+  cardCompact: {
+    paddingVertical: 12,
+    marginBottom: 12,
   },
 
   cardHeaderRow: {
@@ -238,7 +315,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 20,
-    marginTop: 'auto',
+    marginTop: 4,
+  },
+
+  actionWrap: {
+    width: '100%',
+    maxWidth: 760,
+    alignSelf: 'center',
+    paddingTop: 4,
   },
 
   primaryButtonDisabled: {

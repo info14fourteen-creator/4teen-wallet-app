@@ -7,7 +7,7 @@ import {
   View,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import * as SecureStore from 'expo-secure-store';
+import * as SecureStore from '../src/privacy/secure-store';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import KeyboardView from '../src/ui/KeyboardView';
@@ -676,6 +676,7 @@ const styles = StyleSheet.create({
   },
 
   copyAction: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 13,
     lineHeight: 16,
@@ -683,6 +684,7 @@ const styles = StyleSheet.create({
   },
 
   sendAction: {
+    textTransform: 'uppercase',
     color: colors.green,
     fontSize: 13,
     lineHeight: 16,

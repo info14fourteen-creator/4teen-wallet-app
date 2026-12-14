@@ -1,4 +1,5 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../../privacy/async-storage';
+import { createWalletSnapshotStore } from './wallet-view-refresh';
 
 import { listWallets, type WalletMeta } from './storage';
 import { getDisplayCurrency, type DisplayCurrencyCode } from '../../settings/display-currency';
@@ -18,6 +19,8 @@ export type PortfolioAsset = {
   deltaTone: 'green' | 'red' | 'dim';
   logo?: string;
   amount: number;
+  amountRaw?: string;
+  decimals?: number;
   valueInUsd: number;
   priceChange24h?: number;
   deltaUsd24h: number;
@@ -56,13 +59,15 @@ type PortfolioCachePayload = {
   snapshot: WalletPortfolioSnapshot;
 };
 
-const PORTFOLIO_CACHE_PREFIX = 'fourteen_wallet_portfolio_cache_v3';
+const PORTFOLIO_CACHE_PREFIX = 'fourteen_wallet_portfolio_cache_v4';
 const PORTFOLIO_CACHE_PREFIX_ROOT = 'fourteen_wallet_portfolio_cache_';
 const PORTFOLIO_CACHE_TTL_MS = 2 * 60 * 1000;
 const PORTFOLIO_MARKET_VERSION = 'cmc-pool-v1';
 
 const portfolioMemoryCache = new Map<string, PortfolioCachePayload>();
-const portfolioInflight = new Map<string, Promise<WalletPortfolioSnapshot>>();
+const portfolioInflight = new Map<string, { force: boolean; promise: Promise<WalletPortfolioSnapshot> }>();
+const portfolioQueuedForce = new Map<string, Promise<WalletPortfolioSnapshot>>();
+export const walletPortfolioSnapshots = createWalletSnapshotStore<WalletPortfolioSnapshot>();
 
 function formatSignedPercent(value: number) {
   if (!Number.isFinite(value) || Math.abs(value) < 0.0000001) {
@@ -97,6 +102,8 @@ function buildAsset(input: {
   name: string;
   symbol: string;
   amount: number;
+  amountRaw: string;
+  decimals: number;
   amountDisplay: string;
   valueInUsd: number;
   priceChange24h?: number;
@@ -124,6 +131,8 @@ function buildAsset(input: {
     deltaTone: normalizeDeltaTone(safePriceChange),
     logo: input.logo,
     amount: input.amount,
+    amountRaw: input.amountRaw,
+    decimals: input.decimals,
     valueInUsd: safeValueInUsd,
     priceChange24h: safePriceChange,
     deltaUsd24h,
@@ -139,6 +148,8 @@ function buildTrxAsset(
     name: 'TRX',
     symbol: 'TRX',
     amount: snapshot.trx.balanceTrx,
+    amountRaw: String(Math.round(snapshot.trx.balanceTrx * 1_000_000)),
+    decimals: 6,
     amountDisplay: snapshot.trx.balanceTrx.toLocaleString(undefined, {
       minimumFractionDigits: 0,
       maximumFractionDigits: 6,
@@ -164,6 +175,8 @@ function buildTokenAsset(asset: Trc20Asset, currency: DisplayCurrencyCode): Port
     name: asset.tokenName || asset.tokenAbbr || 'TOKEN',
     symbol: asset.tokenAbbr || asset.tokenName || 'T',
     amount,
+    amountRaw: asset.balance,
+    decimals: asset.tokenDecimal,
     amountDisplay: asset.balanceFormatted,
     valueInUsd,
     priceChange24h: asset.priceChange24h,
@@ -199,18 +212,21 @@ async function readPortfolioCache(
       typeof parsed.savedAt !== 'number' ||
       parsed.marketVersion !== PORTFOLIO_MARKET_VERSION ||
       !parsed.snapshot ||
-      typeof parsed.snapshot.address !== 'string' ||
+      parsed.snapshot.address !== address.trim() ||
       !Array.isArray(parsed.snapshot.assets)
     ) {
       return null;
     }
 
     if (!options?.allowStale && now - parsed.savedAt >= PORTFOLIO_CACHE_TTL_MS) {
-      await AsyncStorage.removeItem(cacheKey);
       return null;
     }
 
+    // A force refresh may have completed while AsyncStorage was being read.
+    const latest = portfolioMemoryCache.get(cacheKey);
+    if (latest && latest.savedAt >= parsed.savedAt) return latest.snapshot;
     portfolioMemoryCache.set(cacheKey, parsed);
+    walletPortfolioSnapshots.publish(address, parsed.snapshot);
     return parsed.snapshot;
   } catch (error) {
     console.error('Failed to read wallet portfolio cache:', error);
@@ -230,6 +246,7 @@ async function writePortfolioCache(
   };
 
   portfolioMemoryCache.set(cacheKey, payload);
+  walletPortfolioSnapshots.publish(address, snapshot);
 
   try {
     await AsyncStorage.setItem(cacheKey, JSON.stringify(payload));
@@ -387,7 +404,9 @@ async function buildPortfolioSnapshot(
 
 export async function clearAllWalletPortfolioCaches(): Promise<void> {
   portfolioMemoryCache.clear();
+  walletPortfolioSnapshots.clear();
   portfolioInflight.clear();
+  portfolioQueuedForce.clear();
 
   try {
     const allKeys = await AsyncStorage.getAllKeys();
@@ -408,18 +427,30 @@ export async function getWalletPortfolio(
 ): Promise<WalletPortfolioSnapshot> {
   const normalizedAddress = address.trim();
   const force = Boolean(options?.force);
+  const key = normalizedAddress;
 
   if (!force) {
     const cached = await readPortfolioCache(normalizedAddress);
-    if (cached) {
+    // An older app's snapshot is still useful offline, but refresh it to fill
+    // exact on-chain units and decimals before an amount is used in Swap.
+    if (cached && cached.assets.every(asset => asset.amountRaw !== undefined && asset.decimals !== undefined)) {
       return cached;
     }
   }
 
-  const inflightKey = `${normalizedAddress.toLowerCase()}:${force ? 'force' : 'normal'}`;
-  const existingInflight = portfolioInflight.get(inflightKey);
+  const existingInflight = portfolioInflight.get(key);
   if (existingInflight) {
-    return existingInflight;
+    if (!force || existingInflight.force) return existingInflight.promise;
+    // The previous read may predate the receipt that triggered the force refresh.
+    const queued = portfolioQueuedForce.get(key);
+    if (queued) return queued;
+    const next = existingInflight.promise.catch(() => {}).then(() => getWalletPortfolio(key, { force: true }));
+    portfolioQueuedForce.set(key, next);
+    try {
+      return await next;
+    } finally {
+      if (portfolioQueuedForce.get(key) === next) portfolioQueuedForce.delete(key);
+    }
   }
 
   const request = (async () => {
@@ -440,12 +471,12 @@ export async function getWalletPortfolio(
     }
   })();
 
-  portfolioInflight.set(inflightKey, request);
+  portfolioInflight.set(key, { force, promise: request });
 
   try {
     return await request;
   } finally {
-    portfolioInflight.delete(inflightKey);
+    if (portfolioInflight.get(key)?.promise === request) portfolioInflight.delete(key);
   }
 }
 
@@ -478,6 +509,10 @@ export async function getAllWalletPortfolios(
     }
   }
 
+  return buildWalletPortfolioAggregate(items, currency);
+}
+
+export function buildWalletPortfolioAggregate(items: WalletPortfolioListItem[], currency: DisplayCurrencyCode): WalletPortfolioAggregate {
   const totalBalanceUsd = items.reduce((sum, item) => {
     if (!item.includedInTotal || !item.portfolio) return sum;
     return sum + item.portfolio.totalBalanceUsd;

@@ -26,7 +26,13 @@ import {
   type AssetWalletsSnapshot,
 } from '../src/services/asset-wallets';
 import { formatResourceAmount } from '../src/services/wallet/resources';
+import {
+  LIQUIDITY_CONTROLLER_ADDRESS, LIQUIDITY_BOOTSTRAPPER_ADDRESS, LIQUIDITY_JUSTMONEY_EXECUTOR_ADDRESS,
+  LIQUIDITY_SUN_V4_EXECUTOR_ADDRESS, LIQUIDITY_CONTROLLER_CONTRACT_URL, LIQUIDITY_BOOTSTRAPPER_CONTRACT_URL,
+  LIQUIDITY_JUSTMONEY_EXECUTOR_CONTRACT_URL, LIQUIDITY_SUN_V4_EXECUTOR_CONTRACT_URL,
+} from '../src/config/liquidity';
 
+const shortContract = (address: string) => `${address.slice(0, 6)}...${address.slice(-6)}`;
 const SMART_CONTRACTS_REPO_URL =
   'https://github.com/info14fourteen-creator/4teen-smart-contracts';
 const INFO_SCREEN_INFO_TITLE = 'How the protocol is wired';
@@ -47,28 +53,28 @@ const CONTRACT_LINKS = [
     url: 'https://tronscan.org/#/contract/TF8yhohRfMxsdVRr7fFrYLh5fxK8sAFkeZ',
   },
   {
-    label: 'LiquidityController',
-    address: 'TVKBLw...nvYEuZ',
+    label: 'Liquidity reserve',
+    address: shortContract(LIQUIDITY_CONTROLLER_ADDRESS),
     body: '100 TRX threshold, once-per-day 6.43% release',
-    url: 'https://tronscan.org/#/contract/TVKBLwg222skKnZ3F3boTiH35KC7nvYEuZ',
+    url: LIQUIDITY_CONTROLLER_CONTRACT_URL,
   },
   {
     label: 'LiquidityBootstrapper',
-    address: 'TWfUee...UaJ7dc',
-    body: 'prepares executor token balances, then triggers controller',
-    url: 'https://tronscan.org/#/contract/TWfUee6qFV91t7KbFdYLEfpi8nprUaJ7dc',
+    address: shortContract(LIQUIDITY_BOOTSTRAPPER_ADDRESS),
+    body: 'prepares token balances and attempts both routes independently',
+    url: LIQUIDITY_BOOTSTRAPPER_CONTRACT_URL,
   },
   {
     label: 'JustMoney Executor',
-    address: 'TWrz68...BxiHw7F',
+    address: shortContract(LIQUIDITY_JUSTMONEY_EXECUTOR_ADDRESS),
     body: 'JustMoney liquidity execution path',
-    url: 'https://tronscan.org/#/contract/TWrz68MRTf1m9vv8xpcdMD4z9kjBxiHw7F',
+    url: LIQUIDITY_JUSTMONEY_EXECUTOR_CONTRACT_URL,
   },
   {
-    label: 'Sun.io V3 Executor',
-    address: 'TU8EwE...uR46xh',
-    body: 'Sun.io V3 liquidity execution path',
-    url: 'https://tronscan.org/#/contract/TU8EwEWg4K594zwThvhTZxqzEuEYuR46xh',
+    label: 'SunSwap V4 Executor',
+    address: shortContract(LIQUIDITY_SUN_V4_EXECUTOR_ADDRESS),
+    body: 'SunSwap V4 liquidity execution path',
+    url: LIQUIDITY_SUN_V4_EXECUTOR_CONTRACT_URL,
   },
   {
     label: 'FourteenVault',
@@ -260,7 +266,7 @@ export default function EarnScreen() {
             body={t('Controls token admin functions and stores ambassador state, buyer binding, reward accounting, and processed purchase IDs.')}
           />
           <FlatInfoRow
-            eyebrow={t('FourteenLiquidityController')}
+            eyebrow={t('FourteenLiquidityReserve')}
             title={t('Liquidity-side TRX router')}
             body={t('Receives the liquidity share, checks execution conditions, releases 6.43% of balance, then splits the release between DEX executors.')}
             isLast
@@ -283,7 +289,7 @@ export default function EarnScreen() {
           <FlowStep
             index="03"
             title={t('TRX leaves by fixed contract split')}
-            body={t('90% goes to LiquidityController, 7% goes to FourteenController, and 3% goes to AirdropVault.')}
+            body={t('90% goes to FourteenLiquidityReserve, 7% goes to FourteenController, and 3% goes to AirdropVault.')}
           />
           <FlowStep
             index="04"
@@ -407,9 +413,9 @@ export default function EarnScreen() {
       <ProductSection eyebrow={t('LIQUIDITY MODULE')} title={t('Execution is split into three layers')}>
         <ProductBulletList
           items={[
-            t('LiquidityController holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.'),
+            t('Liquidity reserve holds liquidity-side TRX and enforces the minimum balance, once-per-day cadence, and 6.43% release rule.'),
             t('LiquidityBootstrapper prepares executor token balances from FourteenVault before triggering controller execution.'),
-            t('JustMoney Executor and Sun.io V3 Executor receive the split TRX release and perform the DEX-specific liquidity calls.'),
+            t('JustMoney Executor and SunSwap V4 Executor receive the split TRX release and perform the DEX-specific liquidity calls.'),
           ]}
         />
       </ProductSection>

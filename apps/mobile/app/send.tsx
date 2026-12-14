@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Keyboard,
-  LayoutChangeEvent,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -30,6 +29,7 @@ import SelectedWalletSwitcher, {
 import { useI18n } from '../src/i18n';
 import useChromeLoading from '../src/ui/use-chrome-loading';
 import { useBottomInset } from '../src/ui/use-bottom-inset';
+import { useAmountKeypadLayout } from '../src/ui/use-amount-keypad-layout';
 import { useSwipeDownDismiss } from '../src/ui/use-swipe-down-dismiss';
 import { colors, layout, radius } from '../src/theme/tokens';
 import { ui } from '../src/theme/ui';
@@ -50,6 +50,7 @@ import { getCachedDisplayCurrency } from '../src/settings/display-currency';
 import { formatDisplayCurrency } from '../src/ui/currency-format';
 import { setActiveWalletId, type WalletMeta } from '../src/services/wallet/storage';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { useWalletPortfolioSnapshot } from '../src/wallet/wallet-view';
 
 import NumericKeypad from '../src/ui/numeric-keypad';
 import { FOOTER_NAV_BOTTOM_OFFSET, FOOTER_NAV_RESERVED_SPACE } from '../src/ui/footer-nav';
@@ -166,7 +167,8 @@ export default function SendScreen() {
   const [errorText, setErrorText] = useState('');
   const [draft, setDraft] = useState<SendDraft | null>(null);
   const [walletChoices, setWalletChoices] = useState<WalletSwitcherItem[]>([]);
-  const [tokenChoices, setTokenChoices] = useState<PortfolioAsset[]>([]);
+  const portfolio = useWalletPortfolioSnapshot(draft?.wallet.address);
+  const tokenChoices = useMemo(() => sortSendableAssets(getNonZeroAssets(portfolio?.assets ?? [])), [portfolio]);
   const [savedContacts, setSavedContacts] = useState<SavedContact[]>([]);
   const [recentRecipients, setRecentRecipients] = useState<RecentRecipient[]>([]);
   const [recipient, setRecipient] = useState('');
@@ -175,8 +177,7 @@ export default function SendScreen() {
   const [amountKeyboardVisible, setAmountKeyboardVisible] = useState(false);
   const [systemKeyboardVisible, setSystemKeyboardVisible] = useState(false);
   const [infoExpanded, setInfoExpanded] = useState(false);
-  const scrollRef = useRef<any>(null);
-  const [amountSectionY, setAmountSectionY] = useState(0);
+  const amountKeypad = useAmountKeypadLayout(amountKeyboardVisible);
 
   const initialTokenId =
     typeof params.tokenId === 'string'
@@ -207,7 +208,7 @@ export default function SendScreen() {
   const displayCurrency = getCachedDisplayCurrency();
   useChromeLoading((loading && !draft) || refreshing);
 
-  const contentBottomInset = useBottomInset(amountKeyboardVisible ? 312 : 0);
+  const contentBottomInset = useBottomInset(0);
 
   const recipientFontSize = useMemo(() => {
     if (recipientTrimmed.length > 32) return 11;
@@ -317,15 +318,12 @@ export default function SendScreen() {
             balanceDisplay: item.portfolio?.totalBalanceDisplay ?? formatDisplayCurrency(0),
           }));
 
-        const activePortfolio = await getWalletPortfolio(nextDraft.wallet.address, {
+        await getWalletPortfolio(nextDraft.wallet.address, {
           force: Boolean(refreshing),
         });
 
-        const sendableAssets = sortSendableAssets(getNonZeroAssets(activePortfolio.assets));
-
         setDraft(nextDraft);
         setWalletChoices(fullAccessWallets);
-        setTokenChoices(sendableAssets);
         setSavedContacts(contacts);
         setRecentRecipients(recents);
 
@@ -340,7 +338,6 @@ export default function SendScreen() {
         console.warn(error);
         setDraft(null);
         setWalletChoices([]);
-        setTokenChoices([]);
         setSavedContacts([]);
         setRecentRecipients([]);
         setErrorText(error instanceof Error ? error.message : t('Failed to load send screen.'));
@@ -542,17 +539,7 @@ export default function SendScreen() {
     setContactsOpen(false);
     Keyboard.dismiss();
     setAmountKeyboardVisible(true);
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        const targetY = Math.max(0, amountSectionY - 120);
-        if (typeof scrollRef.current?.scrollToPosition === 'function') {
-          scrollRef.current.scrollToPosition(0, targetY, true);
-          return;
-        }
-        scrollRef.current?.scrollTo?.({ y: targetY, animated: true });
-      }, 60);
-    });
-  }, [amountSectionY]);
+  }, []);
 
   const closeAmountKeyboard = useCallback(() => {
     setAmountKeyboardVisible(false);
@@ -563,10 +550,6 @@ export default function SendScreen() {
     setWalletOptionsOpen(false);
     setTokenOptionsOpen(false);
     setContactsOpen(false);
-  }, []);
-
-  const handleAmountSectionLayout = useCallback((event: LayoutChangeEvent) => {
-    setAmountSectionY(event.nativeEvent.layout.y);
   }, []);
 
   const handleSetMax = useCallback(() => {
@@ -814,13 +797,11 @@ export default function SendScreen() {
       <View style={styles.screen}>
         <ScreenLoadingOverlay visible={refreshing || Boolean(switchingWalletId)} />
         <KeyboardView
-          innerRef={(ref: any) => {
-            scrollRef.current = ref;
-          }}
+          {...amountKeypad.scrollProps}
           style={styles.scroll}
           contentContainerStyle={[
             styles.content,
-            { paddingTop: navInsets.top, paddingBottom: contentBottomInset },
+            { paddingTop: navInsets.top, paddingBottom: amountKeyboardVisible ? 12 : contentBottomInset },
           ]}
           keyboardShouldPersistTaps="handled"
           enableAutomaticScroll={false}
@@ -925,7 +906,7 @@ export default function SendScreen() {
                       {selectedTokenAsset?.valueDisplay || formatDisplayCurrency(0)}
                     </Text>
                     <Text style={styles.assetAction}>
-                      {selectedTokenAsset?.amountDisplay || draft.token.balanceFormatted}
+                      {selectedTokenAsset?.amountDisplay ?? (portfolio ? '0' : draft.token.balanceFormatted)}
                     </Text>
                   </View>
                 </TouchableOpacity>
@@ -977,7 +958,7 @@ export default function SendScreen() {
                 </View>
               ) : null}
 
-              <View style={styles.sectionBlock} onLayout={handleAmountSectionLayout}>
+              <View style={styles.sectionBlock}>
                 <View style={styles.fieldHeaderRow}>
                   <Text style={styles.sectionFieldTitle}>{t('RECIPIENT')}</Text>
 
@@ -1149,7 +1130,7 @@ export default function SendScreen() {
                 ) : null}
               </View>
 
-              <View style={styles.sectionBlock}>
+              <View style={styles.sectionBlock} onLayout={amountKeypad.onAmountSectionLayout}>
                 <View style={styles.amountHeaderRow}>
                   <Text style={styles.sectionFieldTitle}>{t('AMOUNT')}</Text>
 
@@ -1169,6 +1150,7 @@ export default function SendScreen() {
                 <TouchableOpacity
                   activeOpacity={1}
                   onPress={openAmountKeyboard}
+                  onLayout={amountKeypad.onAmountFieldLayout}
                   style={[styles.inputShell, styles.inputShellAmount]}
                 >
                   <TextInput
@@ -1580,6 +1562,7 @@ const styles = StyleSheet.create({
   },
 
   addressBookButtonText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 11,
     lineHeight: 14,
@@ -1629,10 +1612,9 @@ const styles = StyleSheet.create({
   },
 
   amountKeyboardDock: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: FOOTER_NAV_RESERVED_SPACE + FOOTER_NAV_BOTTOM_OFFSET - 23,
+    flexShrink: 0,
+    marginHorizontal: -layout.screenPaddingX,
+    marginBottom: FOOTER_NAV_RESERVED_SPACE + FOOTER_NAV_BOTTOM_OFFSET - 23,
     backgroundColor: colors.bg,
     borderTopWidth: 1,
     borderTopColor: colors.lineSoft,
@@ -1787,6 +1769,7 @@ const styles = StyleSheet.create({
   },
 
   manageContactsButtonText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 11,
     lineHeight: 14,
@@ -1834,6 +1817,7 @@ const styles = StyleSheet.create({
   },
 
   inputMaxButtonText: {
+    textTransform: 'uppercase',
     color: 'rgba(255,105,0,0.78)',
     fontSize: 11,
     lineHeight: 14,
@@ -1873,6 +1857,7 @@ const styles = StyleSheet.create({
   },
 
   sendButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,

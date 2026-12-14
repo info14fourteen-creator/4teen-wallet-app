@@ -1,7 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   Keyboard,
-  LayoutChangeEvent,
   Pressable,
   RefreshControl,
   StyleSheet,
@@ -26,6 +25,7 @@ import SelectedWalletSwitcher, {
 } from '../src/ui/selected-wallet-switcher';
 import { useNavigationInsets } from '../src/ui/navigation';
 import { useBottomInset } from '../src/ui/use-bottom-inset';
+import { useAmountKeypadLayout } from '../src/ui/use-amount-keypad-layout';
 import { useSwipeDownDismiss } from '../src/ui/use-swipe-down-dismiss';
 import useChromeLoading from '../src/ui/use-chrome-loading';
 import {
@@ -37,7 +37,7 @@ import { ui } from '../src/theme/ui';
 import { useNotice } from '../src/notice/notice-provider';
 import { useI18n } from '../src/i18n';
 import {
-  DEFAULT_DIRECT_BUY_BURN_BUFFER_TRX,
+  estimateMaxDirectBuyAmount,
   computeDirectBuySplit,
   computeEstimatedDirectBuyTokens,
   formatDirectBuyAmountValue,
@@ -151,7 +151,7 @@ type WalletSwitcherItem = {
   balanceDisplay: string;
 };
 
-export default function BuyScreen() {
+function AndroidBuyScreen() {
   const { t } = useI18n();
   const router = useRouter();
   const params = useLocalSearchParams<{ amount?: string | string[] }>();
@@ -159,7 +159,6 @@ export default function BuyScreen() {
   const { setPendingWalletSelectionId } = useWalletSession();
   const insets = useSafeAreaInsets();
   const navInsets = useNavigationInsets({ topExtra: 14 });
-  const scrollRef = useRef<any>(null);
   const initialAmount = resolveParam(params.amount).trim();
 
   const [loading, setLoading] = useState(true);
@@ -171,17 +170,16 @@ export default function BuyScreen() {
   const [amount, setAmount] = useState(normalizeAmountInput(initialAmount));
   const [errorText, setErrorText] = useState('');
   const [amountKeyboardVisible, setAmountKeyboardVisible] = useState(false);
-  const [amountSectionY, setAmountSectionY] = useState(0);
+  const amountKeypad = useAmountKeypadLayout(amountKeyboardVisible);
   const [infoExpanded, setInfoExpanded] = useState(false);
+  const [estimatingMax, setEstimatingMax] = useState(false);
 
   useChromeLoading(loading || refreshing);
 
-  const contentBottomInset = useBottomInset(amountKeyboardVisible ? 312 : 0);
+  const contentBottomInset = useBottomInset(0);
   const amountBackspaceActsAsClose = amount === '' || amount === '0';
   const enteredAmount = useMemo(() => parseDirectBuyAmount(amount), [amount]);
-  const spendableTrxBalance = useMemo(() => {
-    return Math.max(0, (context?.trxBalance ?? 0) - DEFAULT_DIRECT_BUY_BURN_BUFFER_TRX);
-  }, [context?.trxBalance]);
+  const spendableTrxBalance = Math.max(0, context?.trxBalance ?? 0);
   const estimatedTokens = useMemo(() => {
     return computeEstimatedDirectBuyTokens(
       enteredAmount,
@@ -276,20 +274,6 @@ export default function BuyScreen() {
     setWalletOptionsOpen(false);
     Keyboard.dismiss();
     setAmountKeyboardVisible(true);
-    requestAnimationFrame(() => {
-      setTimeout(() => {
-        const targetY = Math.max(0, amountSectionY - 120);
-        if (typeof scrollRef.current?.scrollToPosition === 'function') {
-          scrollRef.current.scrollToPosition(0, targetY, true);
-          return;
-        }
-        scrollRef.current?.scrollTo?.({ y: targetY, animated: true });
-      }, 60);
-    });
-  }, [amountSectionY]);
-
-  const handleAmountSectionLayout = useCallback((event: LayoutChangeEvent) => {
-    setAmountSectionY(event.nativeEvent.layout.y);
   }, []);
 
   const handleAmountDigitPress = useCallback((digit: string) => {
@@ -357,9 +341,17 @@ export default function BuyScreen() {
     }
   }, [closeAmountKeyboard, context, enteredAmount, notice, router, spendableTrxBalance, t]);
 
-  const handleSelectMax = useCallback(() => {
-    setAmount(formatInputNumber(spendableTrxBalance, 6));
-  }, [spendableTrxBalance]);
+  const handleSelectMax = useCallback(async () => {
+    if (!context || estimatingMax) return;
+    setEstimatingMax(true);
+    try {
+      setAmount(formatInputNumber(await estimateMaxDirectBuyAmount(context), 6));
+    } catch {
+      notice.showErrorNotice(t('Unable to calculate transaction fee. Please try again.'), 2800);
+    } finally {
+      setEstimatingMax(false);
+    }
+  }, [context, estimatingMax, notice, t]);
 
   if (loading) {
     return <ScreenLoadingState label={t('Loading buy...')} />;
@@ -370,13 +362,11 @@ export default function BuyScreen() {
       <View style={styles.screen}>
         <ScreenLoadingOverlay visible={refreshing || Boolean(switchingWalletId)} />
         <KeyboardView
-          innerRef={(ref: any) => {
-            scrollRef.current = ref;
-          }}
+          {...amountKeypad.scrollProps}
           style={styles.scroll}
           contentContainerStyle={[
             styles.content,
-            { paddingTop: navInsets.top, paddingBottom: contentBottomInset },
+            { paddingTop: navInsets.top, paddingBottom: amountKeyboardVisible ? 12 : contentBottomInset },
           ]}
           enableAutomaticScroll={false}
           extraScrollHeight={0}
@@ -440,12 +430,13 @@ export default function BuyScreen() {
             />
           </View>
 
-          <View style={styles.sectionBlock} onLayout={handleAmountSectionLayout}>
+          <View style={styles.sectionBlock} onLayout={amountKeypad.onAmountSectionLayout}>
             <View style={styles.fieldHeaderRow}>
               <Text style={styles.sectionEyebrow}>{t('BUY AMOUNT')}</Text>
             </View>
 
-            <View style={[styles.inputShell, exceedsBalance ? styles.inputShellError : null]}>
+            <View onLayout={amountKeypad.onAmountFieldLayout}
+              style={[styles.inputShell, exceedsBalance ? styles.inputShellError : null]}>
               <Pressable onPress={openAmountKeyboard} style={styles.amountTapArea}>
                 <TextInput
                   value={amount}
@@ -464,6 +455,7 @@ export default function BuyScreen() {
               <TouchableOpacity
                 activeOpacity={0.85}
                 onPress={handleSelectMax}
+                disabled={estimatingMax}
                 style={styles.inputMaxButton}
                 hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
               >
@@ -592,6 +584,10 @@ export default function BuyScreen() {
       </View>
     </SafeAreaView>
   );
+}
+
+export default function BuyScreen() {
+  return <AndroidBuyScreen />;
 }
 
 const styles = StyleSheet.create({
@@ -833,6 +829,7 @@ const styles = StyleSheet.create({
   },
 
   inputMaxButtonText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 11,
     lineHeight: 14,
@@ -1001,6 +998,7 @@ const styles = StyleSheet.create({
   },
 
   continueButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,
@@ -1018,10 +1016,9 @@ const styles = StyleSheet.create({
   },
 
   amountKeyboardDock: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    bottom: FOOTER_NAV_RESERVED_SPACE + FOOTER_NAV_BOTTOM_OFFSET - 23,
+    flexShrink: 0,
+    marginHorizontal: -layout.screenPaddingX,
+    marginBottom: FOOTER_NAV_RESERVED_SPACE + FOOTER_NAV_BOTTOM_OFFSET - 23,
     backgroundColor: colors.bg,
     borderTopWidth: 1,
     borderTopColor: colors.lineSoft,

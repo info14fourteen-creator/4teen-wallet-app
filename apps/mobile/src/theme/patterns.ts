@@ -79,6 +79,7 @@ export const patterns = StyleSheet.create({
   },
 
   textButton: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 15,
     lineHeight: 18,
@@ -147,6 +148,7 @@ export const patterns = StyleSheet.create({
   },
 
   textButtonOnAccent: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 14,
     lineHeight: 18,

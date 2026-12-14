@@ -1,6 +1,10 @@
+import { formatOperationSun } from '../src/services/wallet/operation-fee';
+import { OperationFeeDetails } from '../src/ui/operation-fee-details';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  AppState,
+  Linking,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -8,17 +12,25 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { Image } from 'expo-image';
 
 import ScreenBrow from '../src/ui/screen-brow';
 import ScreenLoadingOverlay from '../src/ui/screen-loading-overlay';
+import { useBriefOperationOverlay } from '../src/ui/use-brief-operation-overlay';
+import { useApprovedOperationReview } from '../src/ui/use-approved-operation-review';
+import { useOperationNotice } from '../src/ui/use-operation-notice';
+import { usePendingDebitLabel } from '../src/ui/wallet-operation-status';
+import { archiveUnsentTransfer, isSupersededOperation, readCompletedOperation, readOperationLedger } from '../src/services/wallet/operation-ledger';
+import { matchPaidSend, paidSendResourcesReady, resolvePaidSendForReview, samePaidSend, type PaidSendResume } from '../src/services/wallet/paid-send-resume';
+import { matchesSavedTransferIntent, readSavedTransferIntent } from '../src/services/wallet/transfer-fee';
+import { isApprovedOperationActive } from '../src/services/wallet/approved-operation';
+import { operationLabels } from '../src/services/wallet/operation-receipts';
+import { operationHashFromJournal, pendingDebits, type PendingDebit } from '../src/services/wallet/pending-debit';
 import ScreenLoadingState from '../src/ui/screen-loading-state';
 import ApprovalAuthModal from '../src/ui/approval-auth-modal';
-import EnergyResaleCard from '../src/ui/energy-resale-card';
-import ConfirmNetworkLoadCard from '../src/ui/confirm-network-load-card';
 import { useNavigationInsets } from '../src/ui/navigation';
 import { useBottomInset } from '../src/ui/use-bottom-inset';
 import useChromeLoading from '../src/ui/use-chrome-loading';
@@ -29,23 +41,42 @@ import { useNotice } from '../src/notice/notice-provider';
 import { useI18n } from '../src/i18n';
 import {
   clearWalletRuntimeCaches,
+  getTokenDetails,
   prependTokenHistoryCacheItem,
   prependWalletHistoryCacheItem,
+  TRX_TOKEN_ID,
 } from '../src/services/tron/api';
-import { applyOutgoingTransferToPortfolioCache } from '../src/services/wallet/portfolio';
 import {
+  decimalToRaw,
   estimateAssetTransfer,
+  rawToDecimalString,
+  readSolidTransferReceipt,
   sendAssetTransfer,
   type SendAssetTransferEstimate,
 } from '../src/services/wallet/send';
+import { assertApprovedTokenSend, prepareTokenSend, tokenSendFeeReview, type PreparedTokenSend } from '../src/services/wallet/send-planner';
+import { getActiveTokenSend } from '../src/services/swap/relay-client';
+import { sendWithResources } from '../src/services/wallet/resource-transfer';
+import { ConfirmationPendingError, TransactionFailedError } from '../src/services/wallet/confirmation-poll';
+import { acknowledgeRecordedTransfer, checkRecordedSend, getRecordedTransfer } from '../src/services/wallet/recorded-transfer';
+import { getActiveWallet } from '../src/services/wallet/storage';
 import {
-  getEnergyResaleQuote,
-  rentEnergyForPurpose,
-  type EnergyResaleQuote,
+  closeExpiredSendTransfer,
+  closeSettledSendTransfer,
+  detachSettledTransferRental,
+  getPendingEnergyRentalQuote,
+  prepareSettledTransferRentalDetach,
+  RentalDeliveryFailedError,
+  RentalDeliveryPendingError,
+  releaseAbsentRentalIntent,
+  readRecordedRental,
+  recoverSendRentalForReview,
+  verifyDeliveredRental,
+  completeEnergyRental,
+  reconcileConfirmedSendRental,
 } from '../src/services/energy-resale';
 import {
   formatTrxFromSunAmount,
-  getAvailableResource,
 } from '../src/services/wallet/resources';
 import { rememberRecentRecipient } from '../src/services/recent-recipients';
 import {
@@ -60,9 +91,34 @@ function resolveParam(value: string | string[] | undefined) {
   return '';
 }
 
+type SendAuthRequest = { review: SendAssetTransferEstimate } & (
+  | { kind: 'relay'; prepared: PreparedTokenSend }
+  | { kind: 'legacy'; resume: PaidSendResume | null; approvedFeeSun: number }
+);
+const sendPreviewIdentity = (review: SendAssetTransferEstimate) => JSON.stringify([
+  review.wallet.address, review.token.tokenId, review.recipientAddress, review.token.amount,
+]);
+type PaidSendState = { review: SendAssetTransferEstimate; resume: PaidSendResume | null;
+  status: 'ready' | 'resources_unavailable' | 'unverified' };
+
+async function readPaidSendEvidence(wallet: string) {
+  const [ledger, pending, send, execute] = await Promise.all([
+    readOperationLedger(wallet, 'send_transfer'), getPendingEnergyRentalQuote('send_transfer', wallet),
+    getRecordedTransfer(`send:${wallet}`), getRecordedTransfer(`operation:${wallet}:send_transfer:execute`),
+  ]);
+  const prior = pending ?? ledger?.approval.quote;
+  const [payment, completed, superseded] = await Promise.all([
+    prior ? readRecordedRental(prior) : null,
+    ledger ? readCompletedOperation(ledger.approval) : null,
+    ledger ? isSupersededOperation(ledger.approval) : false,
+  ]);
+  return { ledger, pending, prior, payment, hasFinalTransfer: !!(send || execute || completed), superseded };
+}
+
 export default function SendConfirmScreen() {
   const router = useRouter();
   const notice = useNotice();
+  const confirmedNotice = useOperationNotice();
   const { t } = useI18n();
   const { setChromeHidden, triggerWalletDataRefresh } = useWalletSession();
   const navInsets = useNavigationInsets({ topExtra: 14 });
@@ -72,18 +128,30 @@ export default function SendConfirmScreen() {
     address?: string | string[];
     amount?: string | string[];
     contactName?: string | string[];
+    historyTxId?: string | string[];
+    historyWalletId?: string | string[];
+    historyRentalOrderId?: string | string[];
   }>();
 
   const tokenId = resolveParam(params.tokenId).trim();
   const address = resolveParam(params.address).trim();
   const amount = resolveParam(params.amount).trim();
   const contactName = resolveParam(params.contactName).trim();
+  const historyTxId = resolveParam(params.historyTxId).trim();
+  const historyWalletId = resolveParam(params.historyWalletId).trim();
+  const historyRentalOrderId = resolveParam(params.historyRentalOrderId).trim();
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const statusActionInFlight = useRef(false);
+  const [closeBlocked, setCloseBlocked] = useState(false);
   const [sending, setSending] = useState(false);
   const [estimate, setEstimate] = useState<SendAssetTransferEstimate | null>(null);
   const [errorText, setErrorText] = useState('');
+  const [previousTxId, setPreviousTxId] = useState<string | null>(null);
+  const [checkingPrevious, setCheckingPrevious] = useState(false);
+  const [confirmedRecovery, setConfirmedRecovery] = useState(false);
+  const recoveredDraft = useRef<{ identity: string; txId: string } | null>(null);
   const [passcodeOpen, setPasscodeOpen] = useState(false);
   const [passcodeEntryOpen, setPasscodeEntryOpen] = useState(false);
   const [passcodeDigits, setPasscodeDigits] = useState('');
@@ -91,14 +159,25 @@ export default function SendConfirmScreen() {
   const [biometricsEnabled, setBiometricsEnabled] = useState(false);
   const [biometricLabel, setBiometricLabel] = useState(t('Biometrics'));
   const [biometricAvailable, setBiometricAvailable] = useState(false);
-  const [energyQuote, setEnergyQuote] = useState<EnergyResaleQuote | null>(null);
-  const [energyQuoteLoading, setEnergyQuoteLoading] = useState(false);
-  const [energyRenting, setEnergyRenting] = useState(false);
+  const [pendingTransfer, setPendingTransfer] = useState<{
+    recipient?: string; rental?: { orderId: string; paymentConfirmed: boolean };
+  } | null>(null);
+  const [rentalFailure, setRentalFailure] = useState<RentalDeliveryFailedError | null>(null);
+  const [paidSend, setPaidSend] = useState<PaidSendState | null>(null);
+  const visiblePaidSend = paidSend?.review === estimate ? paidSend : null;
+  const [priced, setPriced] = useState<{ review: SendAssetTransferEstimate; prepared: PreparedTokenSend | null } | null>(null);
+  const feeIsCurrent = estimate !== null && priced?.review === estimate;
+  const preparedTokenSend = feeIsCurrent ? priced?.prepared ?? null : null;
+  const relayFee = preparedTokenSend ? tokenSendFeeReview(preparedTokenSend.plan) : null;
+  const transactionFeeSun = feeIsCurrent && estimate.token.isNative ? estimate.resources.estimatedBurnSun : null;
+  const energyRenting = sending;
+  const sendLock = useRef(false);
+  const authRequest = useRef<SendAuthRequest | null>(null);
   const [approvalStatusTitle, setApprovalStatusTitle] = useState('');
   const [approvalStatusMessage, setApprovalStatusMessage] = useState('');
-  const [pendingApprovalMode, setPendingApprovalMode] = useState<'send' | 'rent'>('send');
   const burnWarningShownRef = useRef(false);
   const preserveNoticeOnExitRef = useRef(false);
+  const { runApproved, continueApproved, warnIfActive } = useApprovedOperationReview('/wallet', preserveNoticeOnExitRef);
   const canUseBiometrics = biometricAvailable && biometricsEnabled;
 
   useChromeLoading(loading || refreshing);
@@ -107,17 +186,92 @@ export default function SendConfirmScreen() {
     try {
       setLoading(true);
       setErrorText('');
+      setPreviousTxId(null);
+      setCheckingPrevious(false);
+      setConfirmedRecovery(false);
+      setRentalFailure(null);
+      setEstimate(null);
+      setPriced(null);
 
-      if (!tokenId || !address || !amount) {
-        throw new Error(
-          t('Send request is incomplete. Go back and enter address and amount again.')
-        );
+      const wallet = await getActiveWallet();
+      if ((historyRentalOrderId || (historyTxId && historyWalletId)) &&
+          (!historyWalletId || wallet?.id !== historyWalletId)) {
+        throw new Error(t('The original wallet is no longer available.'));
       }
-
+      if (wallet) {
+        if (tokenId && tokenId !== TRX_TOKEN_ID && await getActiveTokenSend(wallet.address)) {
+          setCheckingPrevious(true);
+          throw new Error(t('In progress: {{operation}}. Do not submit it again.', { operation: t(operationLabels.send_transfer) }));
+        }
+        const identity = JSON.stringify([wallet.address, tokenId, address, amount]);
+        if (recoveredDraft.current?.identity === identity &&
+            (!historyTxId || historyTxId === recoveredDraft.current.txId)) {
+          setPreviousTxId(recoveredDraft.current.txId);
+          setConfirmedRecovery(true);
+          return;
+        }
+        const [ledger, stage] = await Promise.all([readOperationLedger(wallet.address, 'send_transfer'),
+          getRecordedTransfer(`operation:${wallet.address}:send_transfer:execute`)]);
+        const txId = ledger?.stages.execute?.txId ?? stage?.txId;
+        const outcome = await checkRecordedSend({ wallet: wallet.address,
+          expectedTxId: historyTxId || undefined,
+          nextIdentity: identity,
+          contract: txId ? { txId, identity: ledger?.identity } : null, readReceipt: readSolidTransferReceipt,
+          isBusy: () => isApprovedOperationActive(wallet.address, 'send_transfer'),
+          matchesCurrentContract: async saved => {
+            const original = readSavedTransferIntent(saved);
+            if (!original) return true; // Do not offer to resend an unclassifiable draft.
+            if (original.tokenId !== tokenId || original.recipient !== address) return false;
+            try {
+              const token = await getTokenDetails(wallet.address, tokenId, false, wallet.id);
+              if (token.tokenId !== tokenId) return true;
+              return matchesSavedTransferIntent(saved, { tokenId, recipient: address, amountRaw: decimalToRaw(amount, token.decimals) });
+            } catch { return true; }
+          },
+          finalize: (hash, receipt, isContract) => isContract
+            ? reconcileConfirmedSendRental(wallet.address, hash, receipt) : Promise.resolve(true),
+          finalizeFailed: (hash, receipt, isContract) => isContract
+            ? reconcileConfirmedSendRental(wallet.address, hash, receipt, 'failed') : Promise.resolve(true),
+        });
+        if (outcome.status === 'confirmed' && outcome.txId) {
+          if (outcome.belongsToCurrent) {
+            recoveredDraft.current = { identity, txId: outcome.txId };
+            setPreviousTxId(outcome.txId);
+            setConfirmedRecovery(true);
+          }
+          clearWalletRuntimeCaches(wallet.address);
+          triggerWalletDataRefresh(wallet.address);
+          pendingDebits.settleReceipt(wallet.address, 'send_transfer', outcome.txId, 'confirmed');
+          preserveNoticeOnExitRef.current = true;
+          confirmedNotice(outcome.txId, wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', true);
+          if (outcome.belongsToCurrent) return;
+        } else if (outcome.status === 'failed' && outcome.txId) {
+          const message = t('{{operation}} failed on TRON.', { operation: t('Operation: Send') });
+          pendingDebits.settleReceipt(wallet.address, 'send_transfer', outcome.txId, 'failed');
+          preserveNoticeOnExitRef.current = true;
+          notice.showOperationResult(outcome.txId, 'error', message, wallet.address);
+          if (outcome.belongsToCurrent) {
+            setPreviousTxId(outcome.txId);
+            setErrorText(message);
+            return;
+          }
+          // The failed hash has a terminal chain receipt; the new draft will
+          // obtain its own fresh price and still requires approval.
+        } else if (outcome.status !== 'none') {
+          setCheckingPrevious(true);
+          if (outcome.txId && /^[a-f0-9]{64}$/i.test(outcome.txId)) setPreviousTxId(outcome.txId);
+          throw new Error(isApprovedOperationActive(wallet.address, 'send_transfer')
+            ? t('In progress: {{operation}}. Do not submit it again.', { operation: t(operationLabels.send_transfer) })
+            : t('A previous transfer needs confirmation. No new payment was sent.'));
+        }
+      }
+      if (historyTxId || !tokenId || !address || !amount) throw new Error(t('Send request is incomplete. Go back and enter address and amount again.'));
       const nextEstimate = await estimateAssetTransfer({
         tokenId,
         toAddress: address,
         amount,
+        ...(historyRentalOrderId || tokenId !== TRX_TOKEN_ID
+          ? { expectedWalletId: wallet?.id, expectedWalletAddress: wallet?.address } : {}),
       });
 
       setEstimate(nextEstimate);
@@ -128,7 +282,7 @@ export default function SendConfirmScreen() {
     } finally {
       setLoading(false);
     }
-  }, [address, amount, t, tokenId]);
+  }, [address, amount, confirmedNotice, historyRentalOrderId, historyTxId, historyWalletId, notice, t, tokenId, triggerWalletDataRefresh]);
 
   const loadBiometricsState = useCallback(async () => {
     try {
@@ -168,14 +322,14 @@ export default function SendConfirmScreen() {
   }, [loadBiometricsState]);
 
   useEffect(() => {
-    if (!estimate) return;
+    if (!estimate?.token.isNative || pendingTransfer || rentalFailure || visiblePaidSend || !feeIsCurrent) return;
 
-    if (!estimate.trxCoverage.canCoverBurn) {
+    if (!estimate.trxCoverage.canCoverBurn && estimate.resources.energyShortfall === 0 && estimate.resources.bandwidthShortfall === 0) {
       if (burnWarningShownRef.current) return;
 
       burnWarningShownRef.current = true;
       notice.showErrorNotice(
-        t('Not enough TRX for network burn. Top up at least {{amount}} TRX first.', {
+        t('Not enough TRX. Top up at least {{amount}} TRX first.', {
           amount: formatTrxFromSunAmount(estimate.trxCoverage.missingTrxSun),
         }),
         3200
@@ -185,7 +339,7 @@ export default function SendConfirmScreen() {
 
     burnWarningShownRef.current = false;
     notice.hideNotice();
-  }, [estimate, notice, t]);
+  }, [estimate, feeIsCurrent, notice, pendingTransfer, rentalFailure, t, visiblePaidSend]);
 
   useEffect(() => {
     return () => {
@@ -202,52 +356,123 @@ export default function SendConfirmScreen() {
     setChromeHidden(passcodeOpen);
   }, [passcodeOpen, setChromeHidden]);
 
-  const energyAvailable = estimate
-    ? getAvailableResource(estimate.resources.available, 'energy')
-    : 0;
-  const bandwidthAvailable = estimate
-    ? getAvailableResource(estimate.resources.available, 'bandwidth')
-    : 0;
+  useEffect(() => () => { authRequest.current = null; }, [estimate]);
 
-  const hasResourceShortfall = Boolean(
-    estimate &&
-      (estimate.resources.energyShortfall > 0 || estimate.resources.bandwidthShortfall > 0)
-  );
-  const canRentEnergyForSend = Boolean(
-    estimate &&
-      !estimate.token.isNative &&
-      (estimate.resources.estimatedEnergy > 0 || estimate.resources.estimatedBandwidth > 0)
-  );
-  const hasTrxForBurn = Boolean(estimate?.trxCoverage.canCoverBurn);
-  const isApproveDisabled = sending || !estimate || !hasTrxForBurn;
+  const isApproveDisabled = sending || loading || refreshing || !estimate || !feeIsCurrent ||
+    !!pendingTransfer || !!rentalFailure || !!visiblePaidSend || (estimate.token.isNative ? transactionFeeSun === null : !preparedTokenSend);
+  const feeText = visiblePaidSend?.resume ? `${formatOperationSun(visiblePaidSend.resume.approval.feeSun)} TRX`
+    : pendingTransfer || rentalFailure ? '—' : !feeIsCurrent ? t('Calculating...') : estimate?.token.isNative
+    ? (transactionFeeSun === null ? t('Calculating...') : `${formatTrxFromSunAmount(transactionFeeSun)} TRX`)
+    : relayFee
+      ? `${formatOperationSun(relayFee.feeSun)} TRX`
+      : t('Calculating...');
   const approvalProcessing = !passcodeOpen && (sending || energyRenting);
+  const pendingDebitLabel = usePendingDebitLabel(estimate?.wallet.address, 'send_transfer');
+  const briefApprovalOverlay = useBriefOperationOverlay(approvalProcessing);
 
   useEffect(() => {
     let cancelled = false;
 
-    if (!estimate || !canRentEnergyForSend || estimate.wallet.kind === 'watch-only') {
-      setEnergyQuote(null);
-      setEnergyQuoteLoading(false);
+    if (!estimate || estimate.wallet.kind === 'watch-only') {
+      setPendingTransfer(null);
       return;
     }
 
-    setEnergyQuoteLoading(true);
-    getEnergyResaleQuote({
-      purpose: 'send_transfer',
-      wallet: estimate.wallet.address,
-      requiredEnergy: estimate.resources.energyShortfall || estimate.resources.estimatedEnergy,
-      requiredBandwidth:
-        estimate.resources.bandwidthShortfall || estimate.resources.estimatedBandwidth,
-    }).then((quote) => {
-      if (!cancelled) setEnergyQuote(quote);
-    }).finally(() => {
-      if (!cancelled) setEnergyQuoteLoading(false);
+    if (estimate.token.isNative && !historyRentalOrderId) {
+      setPendingTransfer(null);
+      setPriced({ review: estimate, prepared: null });
+      return;
+    }
+
+    setPaidSend(null);
+    setPendingTransfer(null);
+    const { wallet } = estimate;
+    void (async () => {
+      const evidence = await readPaidSendEvidence(wallet.address);
+      const { pending, ledger, prior, payment, hasFinalTransfer } = evidence;
+      if (cancelled) return;
+      if (historyRentalOrderId && (!payment || prior?.orderId !== historyRentalOrderId ||
+          ledger?.approval.quote?.orderId !== historyRentalOrderId)) {
+        return showUnresolved({ orderId: historyRentalOrderId, paymentConfirmed: false });
+      }
+      if (hasFinalTransfer || (ledger && Object.keys(ledger.stages).length > 0)) return showUnresolved();
+      if (prior?.orderId && (payment || pending || ledger?.rentalReservedSun)) {
+        try {
+          if (payment) {
+            try {
+              const allowed = () => !cancelled && !isApprovedOperationActive(wallet.address, 'send_transfer');
+              const refreshEstimate = () => estimateAssetTransfer({ tokenId: estimate.token.tokenId, toAddress: estimate.recipientAddress,
+                amount: estimate.token.amount, expectedWalletAddress: wallet.address, expectedWalletId: wallet.id });
+              const rental = await recoverSendRentalForReview(prior, allowed, !historyRentalOrderId);
+              if (rental.status === 'closed') {
+                if (!cancelled) {
+                  clearWalletRuntimeCaches(wallet.address);
+                  const fresh = await refreshEstimate();
+                  if (!cancelled) setEstimate(fresh);
+                }
+                return;
+              }
+              const result = await resolvePaidSendForReview(estimate, evidence, {
+                historyOrderId: historyRentalOrderId,
+                verifyDelivery: async () => rental.txId,
+                readFreshReview: refreshEstimate,
+                releaseSettledDraft: async orderId => {
+                  if (!allowed()) return false;
+                  const active = await getActiveWallet();
+                  return active?.id === wallet.id && active.address === wallet.address && allowed()
+                    ? closeSettledSendTransfer(wallet.address, orderId) : false;
+                },
+              });
+              if (result.status === 'fresh') {
+                if (!cancelled) {
+                  clearWalletRuntimeCaches(wallet.address);
+                  const fresh = await refreshEstimate();
+                  if (!cancelled) setEstimate(fresh);
+                }
+                return;
+              }
+              if (!cancelled) {
+                setPendingTransfer({ recipient: ledger ? readSavedTransferIntent(ledger.identity)?.recipient : undefined,
+                  rental: { orderId: prior.orderId, paymentConfirmed: true } });
+                setPaidSend({ review: estimate, resume: 'resume' in result ? result.resume : null, status: result.status });
+              }
+              return;
+            } catch (error) {
+              // Only a verified refund can use the old settled-detach path.
+              if (historyRentalOrderId || !(error instanceof RentalDeliveryFailedError) || error.status !== 'refunded') throw error;
+            }
+          }
+          if (cancelled) return;
+          const closed = ledger ? await archiveUnsentTransfer(wallet.address, prior.orderId,
+            quote => prepareSettledTransferRentalDetach(wallet.address, prior.orderId!, quote))
+            : (await detachSettledTransferRental(wallet.address, prior.orderId, prior), true);
+          if (!closed) return showUnresolved({ orderId: prior.orderId, paymentConfirmed: false });
+        } catch (error) {
+          if (error instanceof RentalDeliveryFailedError) {
+            if (!cancelled) setRentalFailure(error);
+            return;
+          }
+          if (error instanceof RentalDeliveryPendingError) return showUnresolved(error);
+          throw error;
+        }
+      }
+      if (cancelled) return;
+      if (historyRentalOrderId) return showUnresolved({ orderId: historyRentalOrderId, paymentConfirmed: false });
+      const prepared = await prepareTokenSend(estimate);
+      if (!cancelled) setPriced({ review: estimate, prepared });
+
+      function showUnresolved(rental?: { orderId: string; paymentConfirmed: boolean }) {
+        const original = ledger ? readSavedTransferIntent(ledger.identity) : null;
+        if (!cancelled) setPendingTransfer({ recipient: original?.recipient, rental });
+      }
+    })().catch(() => {
+      if (!cancelled) setErrorText(t('Unable to calculate transaction fee. Please try again.'));
     });
 
     return () => {
       cancelled = true;
     };
-  }, [canRentEnergyForSend, estimate]);
+  }, [estimate, historyRentalOrderId, t]);
 
   const handleReject = useCallback(() => {
     if (sending) return;
@@ -256,55 +481,48 @@ export default function SendConfirmScreen() {
     goBackOrReplace(router, { fallback: '/send' });
   }, [notice, router, sending, t]);
 
-  const performRentEnergy = useCallback(async () => {
-    if (!estimate || !energyQuote || energyRenting) return false;
-
-    try {
-      setErrorText('');
-      setEnergyRenting(true);
-      setApprovalStatusTitle(t('Preparing transfer'));
-      setApprovalStatusMessage(t('Sending Energy rental payment...'));
-      await rentEnergyForPurpose({
-        purpose: 'send_transfer',
-        wallet: estimate.wallet.address,
-        quote: energyQuote,
-        onProgress: (progress) => {
-          setApprovalStatusTitle(
-            progress.step === 'energy-ready' ? t('Energy is ready') : t('Preparing transfer')
-          );
-          setApprovalStatusMessage(progress.message);
-        },
-      });
-      clearWalletRuntimeCaches(estimate.wallet.address);
-      preserveNoticeOnExitRef.current = true;
-      setApprovalStatusTitle(t('Sending transfer'));
-      setApprovalStatusMessage(t('Energy is live. Sending transfer...'));
-      await load();
-      return true;
-    } catch (error) {
-      console.warn(error);
-      setErrorText(error instanceof Error ? error.message : t('Energy rental failed.'));
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Energy rental failed.'),
-        4200
-      );
-      return false;
-    } finally {
-      setEnergyRenting(false);
-      setApprovalStatusTitle('');
-      setApprovalStatusMessage('');
-      setPasscodeOpen(false);
-      setPasscodeDigits('');
-      setPasscodeError('');
+  const executeApprovedSend = useCallback(async ({ isBackground, sendToBackground }: {
+    isBackground: () => boolean; sendToBackground: () => boolean;
+  }, request: SendAuthRequest, debit: PendingDebit) => {
+    const { review: estimate } = request;
+    if (sendLock.current) {
+      debit?.notSubmitted();
+      return;
     }
-  }, [energyQuote, energyRenting, estimate, load, notice, t]);
-
-  const performSend = useCallback(async () => {
-    if (!estimate || sending) return;
+    sendLock.current = true;
+    let completed = false;
+    const resume = request.kind === 'legacy' ? request.resume : null;
+    let verified = !resume;
 
     try {
       setSending(true);
       setApprovalStatusTitle(t('Sending transfer'));
+      if (request.kind === 'relay') {
+        setApprovalStatusMessage(t('Preparing transfer...'));
+        try {
+          const result = await sendAssetTransfer({ mode: 'relay', review: estimate, prepared: request.prepared });
+          // Relay acceptance (including an ambiguous HTTP result) is not a chain receipt.
+          // The Send relay monitor owns the terminal notice, refresh and debit settlement.
+          debit?.waitForReceipt(result.txId);
+        } catch (error) {
+          const job = await getActiveTokenSend(estimate.wallet.address).catch(() => undefined);
+          if (job?.id === request.prepared.plan.id) {
+            debit?.waitForReceipt(job.txId);
+          } else {
+            debit?.notSubmitted();
+            setCheckingPrevious(true);
+            const message = job !== null
+              ? t('In progress: {{operation}}. Do not submit it again.', { operation: t(operationLabels.send_transfer) })
+              : t(error instanceof Error ? error.message : 'Unable to build confirmation.');
+            if (isBackground()) notice.showNeutralNotice(message);
+            setErrorText(message);
+            return;
+          }
+        }
+        completed = true;
+        sendToBackground();
+        return;
+      }
       setApprovalStatusMessage(t('Submitting your transfer to the network...'));
 
       if (estimate.requestedTokenId !== estimate.token.tokenId) {
@@ -312,8 +530,46 @@ export default function SendConfirmScreen() {
           t('Selected token changed before approval. Go back and rebuild the transfer.')
         );
       }
+      if (!estimate.token.isNative && !resume) throw new Error(t('Unable to build confirmation.'));
 
-      const result = await sendAssetTransfer({
+      if (resume) {
+        setApprovalStatusMessage(t('Checking the paid rental before sending…'));
+        const wallet = await getActiveWallet();
+        if (wallet?.id !== resume.walletId || wallet.address !== resume.approval.wallet) {
+          debit?.notSubmitted();
+          setPaidSend({ review: estimate, resume: null, status: 'unverified' });
+          return;
+        }
+        const [paymentTxId, freshReview] = await Promise.all([
+          verifyDeliveredRental(resume.approval.quote),
+          estimateAssetTransfer({ tokenId: estimate.token.tokenId, toAddress: estimate.recipientAddress,
+            amount: estimate.token.amount, expectedWalletAddress: wallet.address, expectedWalletId: wallet.id }),
+        ]);
+        const fresh = matchPaidSend(freshReview, await readPaidSendEvidence(wallet.address));
+        const activeWallet = await getActiveWallet();
+        if (paymentTxId !== resume.resumePaidRental.paymentTxId || !samePaidSend(resume, fresh) ||
+            activeWallet?.id !== wallet.id || activeWallet.address !== wallet.address) {
+          debit?.notSubmitted();
+          setPaidSend({ review: estimate, resume: null, status: 'unverified' });
+          return;
+        }
+        if (!paidSendResourcesReady(resume, freshReview)) {
+          debit?.notSubmitted();
+          setPaidSend({ review: estimate, resume, status: 'resources_unavailable' });
+          return;
+        }
+        verified = true;
+      }
+      const result = await sendWithResources({
+        wallet: estimate.wallet.address,
+        quote: resume?.approval.quote ?? null,
+        review: estimate,
+        approvedFeeSun: request.approvedFeeSun,
+        feeApproval: estimate.token.isNative ? undefined : resume?.approval,
+        resumePaidRental: resume?.resumePaidRental,
+        allowBurnFallback: !resume,
+        onProgress: progress => setApprovalStatusMessage(progress.step === 'energy-ready'
+          ? t('Sending transfer...') : t('Preparing transfer...')),
         tokenId: estimate.token.tokenId,
         toAddress: estimate.recipientAddress,
         amount: estimate.token.amount,
@@ -322,84 +578,143 @@ export default function SendConfirmScreen() {
           : {}),
       });
 
+      completed = true;
+      debit?.complete();
+      preserveNoticeOnExitRef.current = true;
+      confirmedNotice(result.txId, estimate.wallet.address, t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') }), '/wallet', isBackground());
+
       setPasscodeOpen(false);
       setPasscodeDigits('');
       setPasscodeError('');
-      await rememberRecentRecipient({
-        name: contactName || estimate.recipientAddress,
-        address: estimate.recipientAddress,
-      });
-      const optimisticAmountFormatted = estimate.token.amount;
-      await prependWalletHistoryCacheItem(estimate.wallet.address, {
-        id: `${estimate.token.tokenId}:${result.txId}:SEND:${estimate.token.amountRaw}`,
-        txHash: result.txId,
-        type: 'OUT',
-        displayType: 'SEND',
-        amountRaw: estimate.token.amountRaw,
-        amountFormatted: optimisticAmountFormatted,
-        timestamp: Date.now(),
-        from: estimate.wallet.address,
-        to: estimate.recipientAddress,
-        counterpartyAddress: estimate.recipientAddress,
-        counterpartyLabel: contactName || estimate.recipientAddress,
-        isKnownContact: Boolean(contactName),
-        tronscanUrl: result.explorerUrl,
-        tokenId: estimate.token.tokenId,
-        tokenName: estimate.token.name,
-        tokenSymbol: estimate.token.symbol,
-        tokenLogo: estimate.token.logo || undefined,
-      });
-      await prependTokenHistoryCacheItem(estimate.wallet.address, estimate.token.tokenId, {
-        id: result.txId,
-        txHash: result.txId,
-        type: 'OUT',
-        displayType: 'SEND',
-        amountRaw: estimate.token.amountRaw,
-        amountFormatted: optimisticAmountFormatted,
-        timestamp: Date.now(),
-        from: estimate.wallet.address,
-        to: estimate.recipientAddress,
-        counterpartyAddress: estimate.recipientAddress,
-        counterpartyLabel: contactName || estimate.recipientAddress,
-        isKnownContact: Boolean(contactName),
-        tronscanUrl: result.explorerUrl,
-      });
-      await applyOutgoingTransferToPortfolioCache({
-        walletAddress: estimate.wallet.address,
-        tokenId: estimate.token.tokenId,
-        tokenDecimals: estimate.token.decimals,
-        amountRaw: estimate.token.amountRaw,
-        estimatedBurnSun: estimate.resources.estimatedBurnSun,
-      });
+      try {
+        await rememberRecentRecipient({
+          name: contactName || estimate.recipientAddress,
+          address: estimate.recipientAddress,
+        });
+        const optimisticAmountFormatted = estimate.token.amount;
+        await prependWalletHistoryCacheItem(estimate.wallet.address, {
+          id: `${estimate.token.tokenId}:${result.txId}:SEND:${estimate.token.amountRaw}`,
+          txHash: result.txId,
+          type: 'OUT',
+          displayType: 'SEND',
+          amountRaw: estimate.token.amountRaw,
+          amountFormatted: optimisticAmountFormatted,
+          timestamp: Date.now(),
+          from: estimate.wallet.address,
+          to: estimate.recipientAddress,
+          counterpartyAddress: estimate.recipientAddress,
+          counterpartyLabel: contactName || estimate.recipientAddress,
+          isKnownContact: Boolean(contactName),
+          tronscanUrl: result.explorerUrl,
+          tokenId: estimate.token.tokenId,
+          tokenName: estimate.token.name,
+          tokenSymbol: estimate.token.symbol,
+          tokenLogo: estimate.token.logo || undefined,
+        });
+        await prependTokenHistoryCacheItem(estimate.wallet.address, estimate.token.tokenId, {
+          id: result.txId,
+          txHash: result.txId,
+          type: 'OUT',
+          displayType: 'SEND',
+          amountRaw: estimate.token.amountRaw,
+          amountFormatted: optimisticAmountFormatted,
+          timestamp: Date.now(),
+          from: estimate.wallet.address,
+          to: estimate.recipientAddress,
+          counterpartyAddress: estimate.recipientAddress,
+          counterpartyLabel: contactName || estimate.recipientAddress,
+          isKnownContact: Boolean(contactName),
+          tronscanUrl: result.explorerUrl,
+        });
+      } catch (cacheError) {
+        // A local history error is not a failure of an already confirmed transfer.
+        console.warn('[4TEEN] Confirmed transfer history refresh pending', cacheError);
+      }
       clearWalletRuntimeCaches(estimate.wallet.address);
-      triggerWalletDataRefresh();
-      notice.showSuccessNotice(
-        t('{{token}} sent. It will appear in history shortly.', {
-          token: estimate.token.symbol,
-        }),
-        2800
-      );
-      preserveNoticeOnExitRef.current = true;
-
-      router.replace('/wallet');
+      triggerWalletDataRefresh(estimate.wallet.address);
+      try {
+        // A direct TRX transfer never uses the separate token rental journal.
+        if (!estimate.token.isNative) await completeEnergyRental('send_transfer', estimate.wallet.address, result.txId);
+        await acknowledgeRecordedTransfer(`send:${estimate.wallet.address}`, result.txId);
+      } catch (cleanupError) {
+        // The transfer has already confirmed. Retain recovery state and report success.
+        console.warn('[4TEEN] Confirmed transfer cleanup pending', cleanupError);
+      }
     } catch (error) {
       console.warn(error);
-      notice.showErrorNotice(
-        error instanceof Error ? error.message : t('Transaction broadcast failed.'),
-        3200
-      );
+      if (error instanceof RentalDeliveryFailedError) {
+        if (error.status === 'paused') debit?.waitForRental(error.orderId);
+        else debit?.complete();
+        notice.showOperationResult(`rental:${error.orderId}`, 'error',
+          t('{{operation}} was not sent. Check the original rental order.', { operation: t(operationLabels.send_transfer) }),
+          estimate.wallet.address);
+        setPaidSend(null);
+        setPasscodeOpen(false);
+        setPasscodeEntryOpen(false);
+        setRentalFailure(error);
+        return;
+      }
+      if (error instanceof RentalDeliveryPendingError) {
+        debit?.waitForRental(error.orderId);
+        setPaidSend(null);
+        setPendingTransfer({ rental: error });
+        return;
+      }
+      if (error instanceof ConfirmationPendingError) {
+        debit?.waitForReceipt(error.txId);
+        setPaidSend(null);
+        setPasscodeOpen(false);
+        // The app-wide receipt monitor will publish the confirmed or failed result.
+        sendToBackground();
+        return;
+      }
+      if (resume) setPaidSend({ review: estimate, resume: null, status: 'unverified' });
+      if (!verified) {
+        debit?.notSubmitted();
+        return; // Status recheck failed before submission; show it inline.
+      }
+      if (error instanceof TransactionFailedError) {
+        debit?.complete();
+        notice.showOperationResult(error.txId, 'error',
+          t('{{operation}} failed on TRON.', { operation: t('Operation: Send') }), estimate.wallet.address);
+      } else {
+        notice.showOperationError(estimate.wallet.address, error instanceof Error ? t(error.message) : t('Transaction broadcast failed.'),
+          t('Transaction broadcast failed.'));
+        await debit?.reconcileFailure(async () => {
+          const wallet = estimate.wallet.address;
+          const outer = await getRecordedTransfer(`send:${wallet}`);
+          if (outer?.identity === sendPreviewIdentity(estimate)) return outer.txId;
+          if (!estimate.token.isNative) return operationHashFromJournal(
+            await getRecordedTransfer(`operation:${wallet}:send_transfer:execute`),
+            resume?.approval.operationId,
+          );
+        });
+      }
     } finally {
+      sendLock.current = completed;
       setSending(false);
       setApprovalStatusTitle('');
       setApprovalStatusMessage('');
     }
-  }, [contactName, estimate, notice, router, sending, t, triggerWalletDataRefresh]);
+  }, [confirmedNotice, contactName, notice, t, triggerWalletDataRefresh]);
+
+  const performSend = useCallback(async (request: SendAuthRequest) => {
+    if (authRequest.current !== request || estimate !== request.review || sendLock.current) return;
+    authRequest.current = null;
+    const { wallet, token } = request.review;
+    await runApproved(wallet.address, 'send_transfer', (context, debit) => executeApprovedSend(context, request, debit), {
+      tokenId: token.tokenId, symbol: token.symbol, amount: rawToDecimalString(token.amountRaw, token.decimals),
+      intent: sendPreviewIdentity(request.review),
+    });
+  }, [estimate, executeApprovedSend, runApproved]);
 
   const handlePasscodeSubmit = useCallback(async () => {
-    if ((sending || energyRenting) || passcodeDigits.length !== 6) return;
+    const request = authRequest.current;
+    if (!request || (sending || energyRenting) || passcodeDigits.length !== 6) return;
 
     try {
       const ok = await verifyPasscode(passcodeDigits);
+      if (authRequest.current !== request) return;
 
       if (!ok) {
         setPasscodeError(t('Wrong passcode.'));
@@ -412,21 +727,13 @@ export default function SendConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (pendingApprovalMode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performSend();
-        }
-        return;
-      }
-
-      await performSend();
+      await performSend(request);
     } catch (error) {
       console.warn(error);
       setPasscodeError(t('Failed to verify passcode.'));
       setPasscodeDigits('');
     }
-  }, [energyRenting, passcodeDigits, pendingApprovalMode, performRentEnergy, performSend, sending, t]);
+  }, [energyRenting, passcodeDigits, performSend, sending, t]);
 
   useEffect(() => {
     if (passcodeOpen && passcodeDigits.length === 6) {
@@ -450,6 +757,7 @@ export default function SendConfirmScreen() {
   }, [energyRenting, sending]);
 
   const closeApprovalAuth = useCallback(() => {
+    authRequest.current = null;
     setPasscodeOpen(false);
     setPasscodeEntryOpen(false);
     setPasscodeDigits('');
@@ -467,7 +775,9 @@ export default function SendConfirmScreen() {
     closeApprovalAuth();
   }, [closeApprovalAuth]);
 
-  const handleBiometricApproval = useCallback(async (mode: 'send' | 'rent' = pendingApprovalMode) => {
+  const handleBiometricApproval = useCallback(async () => {
+    const request = authRequest.current;
+    if (!request) return;
     if (!canUseBiometrics) {
       openPasscodeEntry();
       return;
@@ -475,17 +785,17 @@ export default function SendConfirmScreen() {
 
     try {
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage:
-          mode === 'rent'
-            ? t('Confirm Energy Rental')
-            : t('Confirm Transaction'),
+        promptMessage: t('Confirm Transaction'),
         fallbackLabel: t('Use Passcode'),
         cancelLabel: t('Cancel'),
       });
+      if (authRequest.current !== request) return;
 
       if (!result.success) {
         if (result.error === 'user_fallback') {
           openPasscodeEntry();
+        } else if (!passcodeOpen) {
+          authRequest.current = null;
         }
         return;
       }
@@ -495,55 +805,113 @@ export default function SendConfirmScreen() {
       setPasscodeDigits('');
       setPasscodeError('');
 
-      if (mode === 'rent') {
-        const rented = await performRentEnergy();
-        if (rented) {
-          await performSend();
-        }
-        return;
-      }
-
-      await performSend();
+      await performSend(request);
     } catch (error) {
+      if (authRequest.current === request && !passcodeOpen) authRequest.current = null;
       console.warn(error);
     }
-  }, [canUseBiometrics, openPasscodeEntry, pendingApprovalMode, performRentEnergy, performSend, t]);
+  }, [canUseBiometrics, openPasscodeEntry, passcodeOpen, performSend, t]);
 
-  const openApprovalAuth = useCallback((mode: 'send' | 'rent', preferPasscode = false) => {
-    setPendingApprovalMode(mode);
+  const openApprovalAuth = useCallback(() => {
     setPasscodeError('');
     setPasscodeDigits('');
 
-    if (preferPasscode || !canUseBiometrics) {
+    if (!canUseBiometrics) {
       setPasscodeEntryOpen(true);
       setPasscodeOpen(true);
       return;
     }
 
-    void handleBiometricApproval(mode);
+    void handleBiometricApproval();
   }, [canUseBiometrics, handleBiometricApproval]);
 
   const handleApprove = useCallback(async () => {
-    if (!estimate || sending) return;
-    if (!estimate.trxCoverage.canCoverBurn) return;
-    openApprovalAuth('send');
-  }, [estimate, openApprovalAuth, sending]);
+    if (estimate && warnIfActive(estimate.wallet.address, 'send_transfer')) return;
+    if (isApproveDisabled || !estimate || authRequest.current || statusActionInFlight.current) return;
+    if (estimate.token.isNative) {
+      if (transactionFeeSun === null) return;
+      authRequest.current = { review: estimate, kind: 'legacy', resume: null, approvedFeeSun: transactionFeeSun };
+      openApprovalAuth();
+      return;
+    }
+    if (!preparedTokenSend) return;
+    try {
+      assertApprovedTokenSend(estimate, preparedTokenSend);
+    } catch {
+      void load();
+      return;
+    }
+    authRequest.current = { review: estimate, kind: 'relay', prepared: preparedTokenSend };
+    openApprovalAuth();
+  }, [isApproveDisabled, load, openApprovalAuth, transactionFeeSun, preparedTokenSend, estimate, warnIfActive]);
 
-  const handleRentEnergy = useCallback(async () => {
-    if (!estimate || !energyQuote || sending || energyRenting) return;
-    openApprovalAuth('rent');
-  }, [energyQuote, energyRenting, estimate, openApprovalAuth, sending]);
+  const handleResume = useCallback(() => {
+    if (estimate && warnIfActive(estimate.wallet.address, 'send_transfer')) return;
+    if (!estimate || visiblePaidSend?.status !== 'ready' || !visiblePaidSend.resume ||
+        sending || loading || refreshing || sendLock.current || authRequest.current || statusActionInFlight.current) return;
+    authRequest.current = { review: estimate, kind: 'legacy', resume: visiblePaidSend.resume,
+      approvedFeeSun: visiblePaidSend.resume.approval.maxFeeSun };
+    openApprovalAuth();
+  }, [estimate, loading, openApprovalAuth, refreshing, sending, visiblePaidSend, warnIfActive]);
 
   const handleRefresh = useCallback(async () => {
-    if (sending) return;
+    if (sending || authRequest.current || statusActionInFlight.current) return;
+    statusActionInFlight.current = true;
+    setCloseBlocked(false);
+    setRefreshing(true);
 
     try {
-      setRefreshing(true);
+      if (rentalFailure?.status === 'payment_absent' && estimate) {
+        const wallet = estimate.wallet.address;
+        const quote = await getPendingEnergyRentalQuote('send_transfer', wallet).catch(() => null);
+        if (quote?.orderId === rentalFailure.orderId) {
+          await releaseAbsentRentalIntent('send_transfer', wallet, quote).catch(() => false);
+        }
+      }
+      // Render the current status inline; don't queue a stale pending toast.
       await load();
     } finally {
+      statusActionInFlight.current = false;
       setRefreshing(false);
     }
-  }, [load, sending]);
+  }, [estimate, load, rentalFailure, sending]);
+
+  const checkingRental = Boolean(estimate && pendingTransfer?.rental && !visiblePaidSend && !rentalFailure);
+  useFocusEffect(useCallback(() => {
+    if (!checkingRental) return;
+    const onReturn = AppState.addEventListener('change', state => {
+      if (state === 'active') void handleRefresh();
+    });
+    return () => onReturn.remove();
+  }, [checkingRental, handleRefresh]));
+
+  const closeableOrderId = rentalFailure?.status === 'expired' ? rentalFailure.orderId :
+    visiblePaidSend?.status === 'resources_unavailable' ? visiblePaidSend.resume?.resumePaidRental.orderId : undefined;
+  const handleCloseExpired = useCallback(async () => {
+    if (!estimate || !closeableOrderId || sending || authRequest.current || statusActionInFlight.current) return;
+    statusActionInFlight.current = true;
+    setRefreshing(true);
+    setCloseBlocked(false);
+    try {
+      const wallet = await getActiveWallet();
+      const closed = wallet?.id === estimate.wallet.id && wallet.address === estimate.wallet.address &&
+        !isApprovedOperationActive(wallet.address, 'send_transfer') &&
+        await (rentalFailure?.status === 'expired' ? closeExpiredSendTransfer : closeSettledSendTransfer)(wallet.address, closeableOrderId);
+      if (closed) {
+        clearWalletRuntimeCaches(estimate.wallet.address);
+        triggerWalletDataRefresh(estimate.wallet.address);
+      } else {
+        setCloseBlocked(true);
+      }
+    } catch {
+      setCloseBlocked(true);
+    } finally {
+      try { await load(); } finally {
+        statusActionInFlight.current = false;
+        setRefreshing(false);
+      }
+    }
+  }, [closeableOrderId, estimate, load, rentalFailure?.status, sending, triggerWalletDataRefresh]);
 
   if (loading && !estimate) {
     return <ScreenLoadingState label={t('Loading send confirmation...')} />;
@@ -553,13 +921,13 @@ export default function SendConfirmScreen() {
     <SafeAreaView style={styles.safe} edges={['left', 'right']}>
       <View style={styles.screen}>
         <ScreenLoadingOverlay
-          visible={refreshing || approvalProcessing}
+          visible={refreshing || briefApprovalOverlay}
           title={
             refreshing
               ? t('Refreshing confirmation')
               : approvalStatusTitle || t('Processing')
           }
-          message={refreshing ? t('Updating transfer review...') : approvalStatusMessage}
+          message={refreshing ? t('Updating transfer review...') : [pendingDebitLabel, approvalStatusMessage].filter(Boolean).join('\n')}
         />
         <ScrollView
           style={styles.scroll}
@@ -582,7 +950,21 @@ export default function SendConfirmScreen() {
 
           {errorText || !estimate ? (
             <View style={styles.errorWrap}>
-              <Text style={styles.errorText}>{errorText || t('Unable to build confirmation.')}</Text>
+              <Text style={confirmedRecovery ? styles.detailLabel : styles.errorText}>
+                {confirmedRecovery ? t('{{operation}} confirmed on TRON.', { operation: t('Operation: Send') })
+                  : errorText || t('Unable to build confirmation.')}
+              </Text>
+              {checkingPrevious ? (
+                <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton} onPress={() => void handleRefresh()}>
+                  <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>
+                </TouchableOpacity>
+              ) : null}
+              {previousTxId ? (
+                <TouchableOpacity accessibilityRole="button" style={styles.secondaryButton}
+                  onPress={() => void Linking.openURL(`https://tronscan.org/#/transaction/${previousTxId}`).catch(() => {})}>
+                  <Text style={styles.secondaryButtonText}>{t('View on Tronscan').toUpperCase()}</Text>
+                </TouchableOpacity>
+              ) : null}
             </View>
           ) : (
             <>
@@ -609,14 +991,15 @@ export default function SendConfirmScreen() {
                   </View>
 
                   <View style={styles.heroTokenSide}>
-                    <Text style={styles.heroBurnSideLabel}>{t('BURN')}</Text>
+                    <Text style={styles.heroBurnSideLabel}>{t('Estimated total fee')}</Text>
                     <Text
                       style={[
                         styles.heroBurnSideValue,
-                        hasResourceShortfall ? styles.heroBurnValueRisk : null,
                       ]}
+                      numberOfLines={3}
+                      adjustsFontSizeToFit
                     >
-                      {formatTrxFromSunAmount(estimate.resources.estimatedBurnSun)} TRX
+                      {feeText}
                     </Text>
                   </View>
                 </View>
@@ -630,7 +1013,55 @@ export default function SendConfirmScreen() {
                 </View>
               </View>
 
-              <TouchableOpacity
+              {rentalFailure || pendingTransfer || visiblePaidSend ? (
+                <View style={[styles.detailCard, styles.rentalStatusCard]}>
+                  <View>
+                    <Text accessibilityLiveRegion="polite" style={styles.detailLabel}>{rentalFailure?.message ||
+                      (visiblePaidSend?.status === 'ready'
+                        ? t('Rental paid. Authenticate to resume the original transfer without paying for another rental.')
+                        : visiblePaidSend?.status === 'resources_unavailable'
+                        ? t('The paid rental was delivered, but the required resources are no longer available. The transfer was not sent.')
+                        : visiblePaidSend?.status === 'unverified'
+                        ? t('The original paid transfer could not be verified. Check its status before trying again.')
+                        : pendingTransfer?.rental ? pendingTransfer.rental.paymentConfirmed
+                        ? t('Rental payment sent. Waiting for Energy and Bandwidth…')
+                        : t('Rental delivery is pending. Do not pay again.')
+                        : t('A previous transfer needs confirmation. No new payment was sent.'))}</Text>
+                  </View>
+                  {rentalFailure || pendingTransfer?.rental ? (
+                    <Text style={styles.detailLabel}>{rentalFailure?.orderId ?? pendingTransfer?.rental?.orderId}</Text>
+                  ) : null}
+                  {pendingTransfer?.recipient ? <Text style={styles.detailLabel}>{pendingTransfer.recipient}</Text> : null}
+                  {visiblePaidSend?.status === 'ready' ? (
+                    <TouchableOpacity accessibilityRole="button"
+                      style={[styles.primaryButton, styles.rentalStatusAction, (refreshing || sending) && styles.primaryButtonDisabled]}
+                      disabled={refreshing || sending} onPress={handleResume}>
+                      {sending ? <ActivityIndicator color={colors.white} /> : (
+                        <Text style={styles.primaryButtonText}>{t('Resume paid transfer').toUpperCase()}</Text>
+                      )}
+                    </TouchableOpacity>
+                  ) : null}
+                  <TouchableOpacity accessibilityRole="button" style={[styles.secondaryButton, styles.rentalStatusAction]} disabled={refreshing || sending} onPress={() => void handleRefresh()}>
+                    <Text style={styles.secondaryButtonText}>{t('Check status').toUpperCase()}</Text>
+                  </TouchableOpacity>
+                  {closeableOrderId ? (
+                    <>
+                      <Text style={styles.detailLabel}>
+                        {t('Closing keeps the rental in history. No transfer, new payment, or refund is sent.')}
+                      </Text>
+                      {closeBlocked ? (
+                        <Text accessibilityLiveRegion="polite" style={styles.detailLabel}>
+                          {t('The previous transfer could not be closed. Check its status before trying again.')}
+                        </Text>
+                      ) : null}
+                      <TouchableOpacity accessibilityRole="button" style={[styles.secondaryButton, styles.rentalStatusAction]}
+                        disabled={refreshing || sending} onPress={() => void handleCloseExpired()}>
+                        <Text style={styles.secondaryButtonText}>{t('Close previous transfer').toUpperCase()}</Text>
+                      </TouchableOpacity>
+                    </>
+                  ) : null}
+                </View>
+              ) : <TouchableOpacity
                 activeOpacity={0.9}
                 style={[
                   styles.primaryButton,
@@ -648,21 +1079,10 @@ export default function SendConfirmScreen() {
                     adjustsFontSizeToFit
                     minimumFontScale={0.78}
                   >
-                    {hasTrxForBurn ? t('APPROVE & SEND') : t('TOP UP TRX')}
+                    {t('APPROVE & SEND')}
                   </Text>
                 )}
-              </TouchableOpacity>
-
-              <EnergyResaleCard
-                quote={energyQuote}
-                loading={energyQuoteLoading}
-                processing={energyRenting}
-                disabled={sending}
-                showUnavailable={canRentEnergyForSend}
-                actionLabel={t('SEND')}
-                estimatedBurnSun={estimate.resources.estimatedBurnSun}
-                onRent={() => void handleRentEnergy()}
-              />
+              </TouchableOpacity>}
 
               <View style={styles.sectionBlock}>
                 <Text style={styles.sectionEyebrow}>{t('TRANSFER REVIEW')}</Text>
@@ -678,48 +1098,39 @@ export default function SendConfirmScreen() {
                   </View>
 
                   <View style={styles.detailRow}>
-                    <Text style={styles.detailLabel}>{t('Estimated Burn')}</Text>
+                    <Text style={styles.detailLabel}>{t('Estimated total fee')}</Text>
                     <Text style={styles.detailValueAccent}>
-                      {formatTrxFromSunAmount(estimate.resources.estimatedBurnSun)} TRX
+                      {feeText}
                     </Text>
                   </View>
+                  {feeIsCurrent && !pendingTransfer && !rentalFailure && <OperationFeeDetails plan={relayFee} nativeFeeSun={transactionFeeSun} rowStyle={styles.detailRow}
+                    labelStyle={styles.detailLabel} valueStyle={styles.detailValue} />}
+                  {relayFee && !relayFee.rentalFallbackSun ? (
+                    <View style={styles.detailRow}>
+                      <Text style={styles.detailLabel}>{t('Maximum total fee')}</Text>
+                      <Text style={styles.detailValue}>{formatOperationSun(relayFee.maxFeeSun)} TRX</Text>
+                    </View>
+                  ) : null}
 
                   <View style={styles.detailRow}>
                     <Text style={styles.detailLabel}>{t('TRX Available')}</Text>
                     <Text style={styles.detailValue}>{estimate.trxCoverage.trxBalanceDisplay}</Text>
                   </View>
 
-                  {!estimate.token.isNative ? (
-                    <View style={styles.detailRow}>
-                      <Text style={styles.detailLabel}>{t('Fee Limit')}</Text>
-                      <Text style={styles.detailValue}>
-                        {formatTrxFromSunAmount(estimate.token.recommendedFeeLimitSun)} TRX
-                      </Text>
-                    </View>
-                  ) : null}
                 </View>
               </View>
-
-              <ConfirmNetworkLoadCard
-                estimatedEnergy={estimate.resources.estimatedEnergy}
-                estimatedBandwidth={estimate.resources.estimatedBandwidth}
-                availableEnergy={energyAvailable}
-                availableBandwidth={bandwidthAvailable}
-                energyShortfall={estimate.resources.energyShortfall}
-                bandwidthShortfall={estimate.resources.bandwidthShortfall}
-                message={
-                  hasResourceShortfall
-                    ? t('You are short on resources. The burn estimate above already includes this gap.')
-                    : t('You have enough resources for this action. Extra burn is unlikely.')
-                  }
-                messageRisk={hasResourceShortfall}
-              />
 
               <TouchableOpacity
                 activeOpacity={0.9}
                 style={styles.secondaryButton}
-                onPress={handleReject}
-                disabled={sending}
+                onPress={() => {
+                  if (sending || energyRenting) {
+                    if (continueApproved()) return;
+                    preserveNoticeOnExitRef.current = true;
+                    router.replace('/wallet');
+                  }
+                  else void handleReject();
+                }}
               >
                 <Text
                   style={styles.secondaryButtonText}
@@ -727,7 +1138,7 @@ export default function SendConfirmScreen() {
                   adjustsFontSizeToFit
                   minimumFontScale={0.8}
                 >
-                  {t('REJECT')}
+                  {sending || energyRenting ? t('Continue in background').toUpperCase() : t('REJECT')}
                 </Text>
               </TouchableOpacity>
             </>
@@ -736,11 +1147,7 @@ export default function SendConfirmScreen() {
         <ApprovalAuthModal
           visible={passcodeOpen}
           eyebrow={t('Transaction Approval')}
-          actionLabel={
-            pendingApprovalMode === 'rent'
-              ? t('Energy rental and transfer')
-              : t('transfer')
-          }
+          actionLabel={t('transfer')}
           passcodeError={passcodeError}
           digitsLength={passcodeDigits.length}
           canUseBiometrics={canUseBiometrics}
@@ -840,7 +1247,8 @@ const styles = StyleSheet.create({
   },
 
   heroTokenSide: {
-    width: 70,
+    width: 120,
+    maxWidth: '45%',
     alignItems: 'flex-end',
     justifyContent: 'flex-end',
     paddingBottom: 2,
@@ -851,7 +1259,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
     lineHeight: 13,
     fontFamily: 'Sora_700Bold',
-    letterSpacing: 0.5,
+    letterSpacing: 0,
     textAlign: 'right',
   },
 
@@ -934,6 +1342,14 @@ const styles = StyleSheet.create({
     borderColor: colors.lineSoft,
     backgroundColor: colors.surfaceSoft,
     paddingHorizontal: 14,
+  },
+  rentalStatusCard: {
+    marginTop: 14,
+    paddingVertical: 14,
+    gap: 10,
+  },
+  rentalStatusAction: {
+    marginTop: 0,
   },
 
   detailRow: {
@@ -1068,6 +1484,7 @@ const styles = StyleSheet.create({
   },
 
   secondaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 13,
     lineHeight: 18,
@@ -1092,6 +1509,7 @@ const styles = StyleSheet.create({
   },
 
   primaryButtonText: {
+    textTransform: 'uppercase',
     color: colors.white,
     fontSize: 13,
     lineHeight: 17,
@@ -1218,6 +1636,7 @@ const styles = StyleSheet.create({
   },
 
   authCancelButtonText: {
+    textTransform: 'uppercase',
     color: colors.textDim,
     fontSize: 14,
     lineHeight: 18,

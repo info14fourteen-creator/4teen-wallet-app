@@ -7,8 +7,10 @@ import { clearUnlockTimelineCaches } from './unlock-timeline';
 import { clearAllWalletPortfolioCaches } from './wallet/portfolio';
 import { clearWalletResourcePricingCache } from './wallet/resources';
 import { clearSendAssetCaches } from './wallet/send';
+import { clearSharedWalletHistory } from '../wallet/wallet-view';
 
 export async function clearAllAppCaches(): Promise<void> {
+  clearSharedWalletHistory();
   clearAssetWalletsCaches();
   clearDirectBuyCaches();
   clearLiquidityControllerCaches();

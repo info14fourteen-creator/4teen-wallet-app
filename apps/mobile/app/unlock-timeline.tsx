@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   RefreshControl,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -48,6 +49,7 @@ import ScreenLoadingState from '../src/ui/screen-loading-state';
 import useChromeLoading from '../src/ui/use-chrome-loading';
 import { openInAppBrowser } from '../src/utils/open-in-app-browser';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { isNativeSwapEnabled } from '../src/features/native-swap-access';
 
 type WalletSwitcherItem = {
   id: string;
@@ -86,6 +88,7 @@ function formatCardCurrency(value: number | null | undefined) {
 
 export default function UnlockTimelineScreen() {
   const router = useRouter();
+  const nativeSwapEnabled = isNativeSwapEnabled();
   const notice = useNotice();
   const { t } = useI18n();
   const { setPendingWalletSelectionId } = useWalletSession();
@@ -220,9 +223,13 @@ export default function UnlockTimelineScreen() {
   }, [now, snapshot?.events]);
 
   const canOpenSwap =
-    activeWallet?.kind !== 'watch-only' && (snapshot?.availableBalance ?? 0) > 0;
+    nativeSwapEnabled &&
+    activeWallet?.kind !== 'watch-only' &&
+    (snapshot?.availableBalance ?? 0) > 0;
   const hasUnlockedOnWatchOnly =
-    activeWallet?.kind === 'watch-only' && (snapshot?.availableBalance ?? 0) > 0;
+    nativeSwapEnabled &&
+    activeWallet?.kind === 'watch-only' &&
+    (snapshot?.availableBalance ?? 0) > 0;
 
   const historyStatusText =
     snapshot?.historyStatus === 'rate-limited'
@@ -323,7 +330,7 @@ export default function UnlockTimelineScreen() {
           </View>
         )}
 
-        <View style={styles.heroActions}>
+        {Platform.OS !== 'ios' ? <View style={styles.heroActions}>
           <TouchableOpacity
             activeOpacity={0.88}
             style={styles.primaryAction}
@@ -349,7 +356,7 @@ export default function UnlockTimelineScreen() {
               <Text style={styles.secondaryActionLabel}>{t('SWAP')}</Text>
             </TouchableOpacity>
           ) : null}
-        </View>
+        </View> : null}
 
         <View style={styles.summaryRow}>
           <View style={styles.summaryCard}>
@@ -429,7 +436,7 @@ export default function UnlockTimelineScreen() {
             <Text style={styles.historyEyebrow}>{t('UNLOCK HISTORY')}</Text>
           </View>
 
-          <TouchableOpacity
+          {Platform.OS !== 'ios' ? <TouchableOpacity
             activeOpacity={0.85}
             style={styles.historyAction}
             accessibilityRole="button"
@@ -437,7 +444,7 @@ export default function UnlockTimelineScreen() {
             onPress={() => router.push('/buy')}
           >
             <MaterialCommunityIcons name="cart-outline" size={18} color={colors.accent} />
-          </TouchableOpacity>
+          </TouchableOpacity> : null}
         </View>
 
         {historyRows.length > 0 ? (

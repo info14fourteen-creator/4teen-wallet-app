@@ -1,14 +1,14 @@
 export const APP_VERSION = {
   major: 1,
   minor: 0,
-  patch: 5,
+  patch: 12,
   channel: 'release',
   iteration: 1,
 };
 
 export const APP_BUILD = {
-  buildNumber: '202605312120',
-  generatedAtIso: '2026-05-31T16:20:00.648Z',
+  buildNumber: '202612120144',
+  generatedAtIso: '2026-12-11T20:44:21.516Z',
 };
 
 export function getVersionLabel() {

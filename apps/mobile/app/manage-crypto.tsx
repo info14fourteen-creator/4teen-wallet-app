@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+import AsyncStorage from '../src/privacy/async-storage';
 import {
   ActivityIndicator,
   RefreshControl,
@@ -18,6 +18,7 @@ import { useI18n } from '../src/i18n';
 import { colors, layout, radius } from '../src/theme/tokens';
 import { useNotice } from '../src/notice/notice-provider';
 import { useWalletSession } from '../src/wallet/wallet-session';
+import { loadSharedWalletHistory, useWalletPortfolioSnapshot } from '../src/wallet/wallet-view';
 import { formatDisplayCurrency } from '../src/ui/currency-format';
 import {
   buildWalletHomeVisibleTokensStorageKey,
@@ -27,7 +28,6 @@ import {
   FOURTEEN_CONTRACT,
   getCustomTokenCatalog,
   getTokenDetails,
-  getWalletHistoryPage,
   TRX_TOKEN_ID,
   USDT_CONTRACT,
   type CustomTokenCatalogItem,
@@ -164,6 +164,7 @@ export default function ManageCryptoScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [portfolio, setPortfolio] = useState<WalletPortfolioSnapshot | null>(null);
+  const livePortfolio = useWalletPortfolioSnapshot(portfolio?.address);
   const [homeVisibleTokenIds, setHomeVisibleTokenIds] = useState<string[]>([
     ...DEFAULT_HOME_VISIBLE_TOKEN_IDS,
   ]);
@@ -223,14 +224,11 @@ export default function ManageCryptoScreen() {
       let nextAssets = [...(nextPortfolio.assets ?? [])];
 
       try {
-        const historyPage = await getWalletHistoryPage(activeWallet.address, {
-          force,
-          limit: 20,
-        });
+        const historyPage = await loadSharedWalletHistory(activeWallet.address, { force });
 
         const historyTokenIds = [
           ...new Set(
-            historyPage.items
+            (historyPage?.items ?? [])
               .map((item) => String(item.tokenId || '').trim())
               .filter(Boolean)
           ),
@@ -249,7 +247,7 @@ export default function ManageCryptoScreen() {
           HISTORY_FALLBACK_TOKEN_DETAIL_PARALLELISM,
           async (tokenId) => {
             try {
-              const details = await getTokenDetails(activeWallet.address, tokenId, force);
+              const details = await getTokenDetails(activeWallet.address, tokenId, false, activeWallet.id);
               return {
                 id: details.tokenId,
                 name: details.name || details.symbol || tokenId,
@@ -378,8 +376,14 @@ export default function ManageCryptoScreen() {
   );
 
   const allAssets = useMemo(() => {
-    return sortAssetsByName(portfolio?.assets ?? []);
-  }, [portfolio?.assets]);
+    if (!livePortfolio) return sortAssetsByName(portfolio?.assets ?? []);
+    const current = new Set(livePortfolio.assets.map(normalizeAssetTokenKey));
+    return sortAssetsByName([
+      ...livePortfolio.assets,
+      ...(portfolio?.assets ?? []).filter(asset => !current.has(normalizeAssetTokenKey(asset)))
+        .map(asset => ({ ...asset, amount: 0, amountDisplay: '0', valueInUsd: 0, deltaUsd24h: 0 })),
+    ]);
+  }, [livePortfolio, portfolio?.assets]);
 
   if (loading && !portfolio) {
     return <ScreenLoadingState label={t('Loading manage crypto...')} />;
@@ -403,7 +407,7 @@ export default function ManageCryptoScreen() {
       {errorText ? <Text style={styles.errorText}>{errorText}</Text> : null}
 
       <View style={styles.assetList}>
-        {loading ? (
+        {loading && !portfolio ? (
           <View style={styles.loaderWrap}>
             <ActivityIndicator color={colors.accent} />
           </View>
@@ -603,6 +607,7 @@ const styles = StyleSheet.create({
   },
 
   addCustomTokenText: {
+    textTransform: 'uppercase',
     color: colors.accent,
     fontSize: 12,
     lineHeight: 16,
