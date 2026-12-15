@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { TronWeb, Trx, utils } from 'tronweb';
 import * as relayDrafts from './relay-drafts.ts';
@@ -244,8 +246,11 @@ test('bounds execution expiry by the inline Permit2 deadline even with opt-in ex
 
 test('mobile proof and first-use Permit2 envelope are accepted by the HTTP relay, without chain writes', async () => {
   const require = createRequire(import.meta.url);
-  const dir = '../../../../api/src/';
-  const entry = dir + 'services/swap-relay/runtime.js';
+  // Release-only mobile checkouts intentionally don't include the latest
+  // API. Point this integration test at the exact server revision under QA.
+  const api = process.env.WALLET_RELAY_TEST_API_SRC ||
+    fileURLToPath(new URL('../../../../api/src/', import.meta.url));
+  const entry = resolve(api, 'services/swap-relay/runtime.js');
   const originalPath = require.resolve(entry);
   const mobile = fixture();
   const { input, approval, order, withPermit } = mobile;
@@ -263,7 +268,7 @@ test('mobile proof and first-use Permit2 envelope are accepted by the HTTP relay
   const proof = await input.tron.trx.signMessageV2(proofText, mobile.key);
   const accepted = [];
   const actual = require(entry);
-  require.cache[originalPath].exports = { enabled: () => true, getStore: () => ({
+  require.cache[originalPath].exports = { enabled: () => true, wakeSwapRelayWorker: () => {}, getStore: () => ({
     accept: async (saved, access) => {
       assert.equal(access, secret);
       accepted.push(saved);
@@ -271,7 +276,7 @@ test('mobile proof and first-use Permit2 envelope are accepted by the HTTP relay
         swap_hash: saved.steps.swap.txID };
     },
   }) };
-  const routePath = require.resolve(dir + 'routes/swap-relay.js');
+  const routePath = require.resolve(resolve(api, 'routes/swap-relay.js'));
   delete require.cache[routePath];
   const router = require(routePath);
   const handler = router.stack.find(layer => layer.route?.path === '/jobs').route.stack[0].handle;
