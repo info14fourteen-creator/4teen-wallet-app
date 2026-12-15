@@ -322,6 +322,10 @@ function mapTronixOrderToPackage({ purpose, wallet, quote, order, requiredEnergy
 
 async function quoteClientRental({ wallet, requiredEnergy, requiredBandwidth, bandwidthStages,
   autoRoute, fallbackOnPoolUnavailable, requireLegacySwapTerm = false, requireHour = false }) {
+  if (bandwidthStages !== undefined && (!Array.isArray(bandwidthStages) || bandwidthStages.length < 1 ||
+      bandwidthStages.length > 2 || !bandwidthStages.every(bytes => Number.isSafeInteger(bytes) && bytes > 0 && bytes <= 4096))) {
+    throw Object.assign(new Error('Invalid rental Bandwidth stages'), { status: 400 });
+  }
   const snapshot = await tronWeb.trx.getAccountResources(wallet);
   return quoteRentalWithPaymentBandwidth({
     wallet, payee: getApiRentalPaymentAddress(), time: Date.now(), requiredEnergy, requiredBandwidth,
@@ -353,9 +357,7 @@ async function previewWalletRental({ wallet, requiredEnergy, requiredBandwidth, 
     throw Object.assign(new Error('Managed wallet quote preview is unavailable'), { status: 404 });
   }
   if (!isValidTronAddress(wallet) || ![requiredEnergy, requiredBandwidth].every(n => Number.isSafeInteger(n) && n >= 0) ||
-      (!requiredEnergy && !requiredBandwidth) || (bandwidthStages !== undefined &&
-        (!Array.isArray(bandwidthStages) || bandwidthStages.length < 1 || bandwidthStages.length > 2 ||
-          !bandwidthStages.every(bytes => Number.isSafeInteger(bytes) && bytes > 0 && bytes <= 4096)))) {
+      (!requiredEnergy && !requiredBandwidth)) {
     throw Object.assign(new Error('Valid wallet and resource requirements are required'), { status: 400 });
   }
   const { offer: quote, paymentBandwidth, paymentBurnBytes } = await quoteClientRental({
@@ -398,7 +400,7 @@ async function openRelaySendRental(quote, { wallet, purpose = 'send_transfer', r
     order: { ...order, quoteId: quote.quoteId }, requiredEnergy, requiredBandwidth });
 }
 
-async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requiredBandwidth, previewQuoteId }) {
+async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requiredBandwidth, previewQuoteId, bandwidthStages }) {
   if (!isValidTronAddress(wallet)) {
     const error = new Error('wallet is required for TronixRent rental');
     error.status = 400;
@@ -417,7 +419,7 @@ async function createTronixRentPackage({ purpose, wallet, requiredEnergy, requir
     order = await createTronixEnergyOrder(quote.quoteId);
   } else {
     ({ offer: quote } = await quoteClientRental({
-      wallet, requiredEnergy, requiredBandwidth,
+      wallet, requiredEnergy, requiredBandwidth, bandwidthStages,
       // Older releases still reconcile against the public quote format.
       autoRoute: autoRoute && purpose !== 'swap',
       requireHour: purpose === 'swap',
@@ -555,6 +557,7 @@ async function getEnergyResalePackage(purposeInput, requirements = {}) {
       wallet,
       requiredEnergy,
       requiredBandwidth,
+      bandwidthStages: requirements.bandwidthStages,
       previewQuoteId: requirements.previewQuoteId
     });
   }

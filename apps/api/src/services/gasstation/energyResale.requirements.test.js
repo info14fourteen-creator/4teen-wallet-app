@@ -37,6 +37,7 @@ test('wallet rentals require the restricted provider policy before any order can
   const requests = [];
   let confirmsPolicy = false;
   let staked = 350;
+  let lastOffer;
   const { tronWeb } = require('../tron/client');
   const originalRead = tronWeb.trx.getAccountResources;
   tronWeb.trx.getAccountResources = async () => ({ NetLimit: staked, freeNetLimit: 0 });
@@ -48,13 +49,16 @@ test('wallet rentals require the restricted provider policy before any order can
     requests.push({ path: req.url, input });
     res.setHeader('Content-Type', 'application/json');
     const quote = { ready: true, quoteId: 'quote_fixture', receiverAddress: wallet, amountSun: '4123000',
-      energyAmount: 130097, bandwidthAmount: input.bandwidthAmount ?? 617,
+      energyAmount: 130097, bandwidthAmount: input.bandwidthAmount,
       durationSeconds: input.durationSeconds === 3600 ? 3600 : 900,
       expiresAt: new Date(Date.now() + 30_000).toISOString(),
       ...(confirmsPolicy && { walletSwap: true }) };
-    res.end(JSON.stringify(req.url === '/v1/energy/quote' ? quote : {
-      ...quote, orderId: 'ord_fixture', paymentAddress, paymentAmountSun: '4123000',
-    }));
+    if (req.url === '/v1/energy/quote') {
+      lastOffer = quote;
+      res.end(JSON.stringify(quote));
+    } else {
+      res.end(JSON.stringify({ ...lastOffer, orderId: 'ord_fixture', paymentAddress, paymentAmountSun: '4123000' }));
+    }
   }).listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
@@ -106,4 +110,7 @@ test('wallet rentals require the restricted provider policy before any order can
   assert.equal(staged.paymentBandwidth, 268);
   assert.equal(staged.paymentBurnBytes, 0);
   assert.ok(requests.every(x => x.path === '/v1/energy/quote'));
+  const contract = await getEnergyResalePackage('direct_buy', { ...resources,
+    requiredBandwidth: 0, bandwidthStages: [345] });
+  assert.equal(contract.bandwidthQuantity, 264);
 });

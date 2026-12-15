@@ -135,6 +135,7 @@ router.post('/rental/quote', async (req, res) => {
       wallet,
       requiredEnergy: req.body?.requiredEnergy ?? req.body?.energyShortfall,
       requiredBandwidth: req.body?.requiredBandwidth ?? req.body?.bandwidthShortfall,
+      bandwidthStages: purpose !== 'swap' ? req.body?.bandwidthStages : undefined,
       previewQuoteId: purpose === 'swap' && /^q_[\da-f-]{36}$/i.test(req.body?.previewQuoteId || '')
         ? req.body.previewQuoteId : undefined
     });
