@@ -43,7 +43,7 @@ test('wallet rentals require the restricted provider policy before any order can
     requests.push({ path: req.url, input });
     res.setHeader('Content-Type', 'application/json');
     const quote = { ready: true, quoteId: 'quote_fixture', receiverAddress: wallet, amountSun: '4123000',
-      energyAmount: 130097, bandwidthAmount: 349, durationSeconds: 600,
+      energyAmount: 130097, bandwidthAmount: 349, durationSeconds: 900,
       expiresAt: new Date(Date.now() + 30_000).toISOString(),
       ...(confirmsPolicy && { walletSwap: true }) };
     res.end(JSON.stringify(req.url === '/v1/energy/quote' ? quote : {

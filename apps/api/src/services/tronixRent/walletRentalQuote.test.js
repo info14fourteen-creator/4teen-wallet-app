@@ -95,6 +95,36 @@ test('preview selects the same auto route without reserving or opening an order'
   assert.equal(opens, 0);
 });
 
+test('keeps an auto-routed 15 minute offer and opens only that order', async () => {
+  const offered = quote(900, '2440000');
+  const opened = [];
+  const result = await createWalletRentalOrder(request, {
+    autoRoute: true,
+    quote: async () => offered,
+    createOrder: async (quoteId) => { opened.push(quoteId); return { orderId: 'ord_single' }; }
+  });
+  assert.equal(result.quote.durationSeconds, 900);
+  assert.equal(result.quote.amountSun, '2440000');
+  assert.deepEqual(opened, ['q_900']);
+});
+
+test('auto routing still rejects malformed, too short and out-of-policy durations', async () => {
+  for (const duration of [599, 3601, 900.5, '900']) {
+    await assert.rejects(selectWalletRentalQuote(request, {
+      autoRoute: true,
+      quote: async () => quote(duration, '2440000')
+    }), { status: 503 });
+  }
+});
+
+test('explicit term lookup can use a 15 minute offer only for the 10 minute request', async () => {
+  const result = await selectWalletRentalQuote(request, {
+    quote: async (input) => quote(900, input.durationSeconds === 600 ? '2440000' : '1000000')
+  });
+  assert.equal(result.durationSeconds, 900);
+  assert.equal(result.amountSun, '2440000');
+});
+
 test('falls back to fixed terms on an auto-route pool refusal and opens one fully covered order', async () => {
   const opened = [];
   const result = await createWalletRentalOrder(request, {

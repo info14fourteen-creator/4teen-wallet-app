@@ -1,11 +1,16 @@
-const WALLET_RENTAL_TERMS = [600, 3600];
+const MIN_WALLET_RENTAL_SECONDS = 600;
+const MAX_WALLET_RENTAL_SECONDS = 3600;
+// These are the broker's request terms. Its routed offer can have a different
+// effective term (e.g. 900 seconds) if it covers the requested minimum.
+const WALLET_RENTAL_REQUEST_TERMS = [MIN_WALLET_RENTAL_SECONDS, MAX_WALLET_RENTAL_SECONDS];
 
 function isUsableQuote(quote, request, minimumDuration, now) {
   return quote?.ready === true && typeof quote.quoteId === 'string' && quote.quoteId.length > 0
     && quote.receiverAddress === request.receiverAddress
     && Number.isSafeInteger(quote.energyAmount) && quote.energyAmount >= request.energyAmount
     && Number.isSafeInteger(quote.bandwidthAmount) && quote.bandwidthAmount >= request.bandwidthAmount
-    && WALLET_RENTAL_TERMS.includes(quote.durationSeconds) && quote.durationSeconds >= minimumDuration
+    && Number.isSafeInteger(quote.durationSeconds)
+    && quote.durationSeconds >= minimumDuration && quote.durationSeconds <= MAX_WALLET_RENTAL_SECONDS
     && typeof quote.amountSun === 'string' && /^[1-9]\d*$/.test(quote.amountSun)
     && Date.parse(quote.expiresAt) > now;
 }
@@ -22,12 +27,12 @@ async function selectWalletRentalQuote(request, { quote, autoRoute = false, fall
       }
       return selectWalletRentalQuote(request, { quote });
     }
-    if (!isUsableQuote(selected, request, WALLET_RENTAL_TERMS[0], Date.now())) {
+    if (!isUsableQuote(selected, request, MIN_WALLET_RENTAL_SECONDS, Date.now())) {
       throw Object.assign(new Error('TronixRent has no current quote covering both resource requirements'), { status: 503 });
     }
     return selected;
   }
-  const results = await Promise.allSettled(WALLET_RENTAL_TERMS.map(async (durationSeconds) => ({
+  const results = await Promise.allSettled(WALLET_RENTAL_REQUEST_TERMS.map(async (durationSeconds) => ({
     durationSeconds,
     offer: await quote({ ...request, durationSeconds })
   })));
