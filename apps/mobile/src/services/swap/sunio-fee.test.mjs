@@ -167,14 +167,18 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
       getWalletById: async () => activeWallet,
       getWalletSecret: async () => ({ privateKey: syntheticKey }),
     },
-    '../wallet/resources': { getResourceUnitPricing: async () => ({
+    '../wallet/resources': { estimateSignedTransactionBandwidth: tx => tronFees.signedTransactionBandwidth(tx.raw_data_hex),
+      getResourceUnitPricing: async () => ({
       energySun: 100, bandwidthSun: 1000, maxContractFeeSun: 1_000_000_000,
     }) },
     '../../i18n': { translateNow: text => text },
     './disclosure': { SUNIO_UNIVERSAL_ROUTER_ADDRESS: router },
     './universal-route': routes,
     './swap-rental-pricing': {
-      priceSwapRental: async (_owner, energyQuantity) => ({ amountSun: rentalSun(energyQuantity) }),
+      priceSwapRental: async (_owner, energyQuantity) => ({
+        amountSun: rentalSun(energyQuantity), paymentBandwidth: 268,
+        paymentBurnBytes: (sponsor?.walletBandwidth ?? 5000) < 268 ? 268 : 0,
+      }),
       lockSwapRental: async (owner, energyQuantity, bandwidthQuantity) => {
         const order = { wallet: owner, purpose: 'swap', mode: 'tronix', orderId: 'fixture-order',
           paymentAddress: wallet.address,
@@ -258,7 +262,7 @@ function fixture({ permit = true, energy = 120_000, sellFourteen = false, buyFou
 
 const swapBudgetResponse = (limits = {}) => ({ ok: true, json: async () => ({
   energy: 150_000, bandwidth: 850, approvalEnergy: null, approvalBandwidth: null,
-  feeLimitSun: 15_000_000, approvalFeeLimitSun: null, ...limits,
+  feeLimitSun: 15_000_000, approvalFeeLimitSun: null, paymentBandwidth: 268, ...limits,
 }) });
 
 test('shared swap budgeting sizes an unsigned Permit2 preview and gets fee caps for the one locked rental', async () => {
@@ -282,7 +286,7 @@ test('shared swap budgeting sizes an unsigned Permit2 preview and gets fee caps 
   assert.deepEqual(base, { wallet: h.wallet.address, calldata, sizedCalldata, callValue: 0, usesPermit: true,
     approval: { token: usdt, amountRaw: '25000000' }, route: { hops: 2, includesV4: true }, rental: null });
   assert.deepEqual(locked, { ...base, rental: { energyQuantity: 64_000, amountSun: 500_000 },
-    packageBudgetSun: review.feeApproval.maxFeeSun });
+    packageBudgetSun: review.feeApproval.maxFeeSun, exactPaymentBandwidth: true });
   assert.equal(h.rentals.length, 1);
   assert.equal(review.feeApproval.quote.bandwidthQuantity, 2_000);
   assert.equal(review.resources.swap.estimatedEnergy, 6_200);
@@ -467,8 +471,8 @@ test('25 USDT to 4TEEN reviews a sponsored Permit2 swap with the capacity alread
   assert.equal(review.approvalRequired, false);
   assert.equal(review.resources.swap.estimatedEnergy, 3_470);
   assert.equal(review.feeApproval.quote.energyQuantity, 64_000);
-  assert.equal(review.feeApproval.feeSun, 850_000);
-  assert.equal(review.feeApproval.maxFeeSun, 5_370_050);
+  assert.equal(review.feeApproval.feeSun, 768_000);
+  assert.equal(review.feeApproval.maxFeeSun, 5_288_050);
   // 4,987 caller Energy observed on a real swap of this amount; a more
   // expensive signed simulation still fits without another order or payment.
   assert.equal(review.resources.swap.recommendedFeeLimitSun, 3_736_050);
@@ -482,8 +486,8 @@ test('25 USDT to 4TEEN without rental can use its shown maximum but never spend 
   assert.equal(review.feeApproval.quote, null);
   assert.equal(review.feeApproval.feeSun, 1_131_000);
   assert.equal(review.feeApproval.maxFeeSun, 4_495_050);
-  assert.equal(review.feeApproval.maxExecutionBurnSun, 3_810_000);
-  assert.equal(review.resources.swap.recommendedFeeLimitSun, 3_026_000);
+  assert.equal(review.feeApproval.maxExecutionBurnSun, 3_728_000);
+  assert.equal(review.resources.swap.recommendedFeeLimitSun, 2_944_000);
   assert.deepEqual(h.rentals, []);
 });
 
@@ -503,7 +507,7 @@ test('25 USDT to 4TEEN signs the exact measured fee for the original rental, wit
   assert.equal(job.kind, undefined);
   const o = job.order;
   const message = ['4TEEN Swap Relay v1', job.id, 'd'.repeat(64), job.expiresAt,
-    review.feeApproval.maxFeeSun, 0, 350_000, o.id, o.paymentAddress, o.amountSun, o.expiresAt, o.energy, o.bandwidth,
+    review.feeApproval.maxFeeSun, 0, 268_000, o.id, o.paymentAddress, o.amountSun, o.expiresAt, o.energy, o.bandwidth,
     job.steps.payment.txID, '-', job.steps.swap.txID].join('\n');
   assert.equal(Trx.verifyMessageV2(message, h.proofs[0].proof), h.wallet.address);
   assert.equal(h.rentals.length, 1);
@@ -528,7 +532,7 @@ test('capable Swap signs the reviewed v2 fallback and keeps the old maximum tota
   assert.equal(job.burnBudgetSun, 0);
   const o = job.order;
   const message = ['4TEEN Operation Relay v2', 'swap', job.id, 'd'.repeat(64), job.expiresAt,
-    legacy.feeApproval.maxFeeSun, 0, 350_000, o.id, o.paymentAddress, o.amountSun, o.expiresAt, o.energy, o.bandwidth,
+    legacy.feeApproval.maxFeeSun, 0, 268_000, o.id, o.paymentAddress, o.amountSun, o.expiresAt, o.energy, o.bandwidth,
     job.steps.payment.txID, '-', job.steps.swap.txID, 'rentalFallbackSun:2025000'].join('\n');
   assert.equal(Trx.verifyMessageV2(message, h.proofs[0].proof), h.wallet.address);
 });

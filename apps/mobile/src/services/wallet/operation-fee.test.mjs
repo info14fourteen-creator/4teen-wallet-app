@@ -107,7 +107,7 @@ test('capped rental fees disclose both approved limits separately from the estim
   ]);
 });
 
-test('contract rent accounts for Bandwidth used by the rental payment', () => {
+test('contract rent supplies wire size so the server can account for the actual rental payment', () => {
   const module = { exports: {} };
   vm.runInNewContext(ts.transpileModule(readFileSync(new URL('./transfer-fee.ts', import.meta.url), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -116,7 +116,7 @@ test('contract rent accounts for Bandwidth used by the rental payment', () => {
   const available = { bandwidthFreeAvailable: 400, bandwidthStakedAvailable: 100 };
   assert.deepEqual(JSON.parse(JSON.stringify(contractRentalDeficit({
     energyShortfall: 1, bandwidthShortfall: 0, estimatedBandwidth: 300, available,
-  }))), { requiredEnergy: 1, requiredBandwidth: 200 });
+  }))), { requiredEnergy: 1, requiredBandwidth: 0, bandwidthStages: [300] });
   assert.deepEqual(JSON.parse(JSON.stringify(contractRentalDeficit({
     energyShortfall: 0, bandwidthShortfall: 0, estimatedBandwidth: 300, available,
   }))), { requiredEnergy: 0, requiredBandwidth: 0 });
@@ -124,5 +124,5 @@ test('contract rent accounts for Bandwidth used by the rental payment', () => {
     energyShortfall: 0, bandwidthShortfall: 200, estimatedBandwidth: 300, available: {
       bandwidthFreeAvailable: 100, bandwidthStakedAvailable: 100,
     },
-  }))), { requiredEnergy: 0, requiredBandwidth: 200 });
+  }))), { requiredEnergy: 0, requiredBandwidth: 200, bandwidthStages: [300] });
 });

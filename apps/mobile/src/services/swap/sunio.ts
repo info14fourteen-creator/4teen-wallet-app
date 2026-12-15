@@ -22,6 +22,7 @@ import {
   type WalletMeta,
 } from '../wallet/storage';
 import {
+  estimateSignedTransactionBandwidth,
   getResourceUnitPricing,
   type ContractCallResourceEstimate,
 } from '../wallet/resources';
@@ -50,7 +51,6 @@ const ROUTER_MIRROR = 'https://rot.endjgfsv.link/swap/routerUniversal';
 const DEFAULT_SLIPPAGE_BPS = 300;
 const DEFAULT_DEADLINE_SECONDS = 60 * 5;
 const TRON_DERIVATION_PATH = "m/44'/195'/0'/0/0";
-const RENTAL_PAYMENT_BYTES = 350;
 const REVIEW_TTL_MS = 60_000;
 const MIN_FOURTEEN_SWAP_REMAINDER_RAW = 1n;
 
@@ -681,6 +681,7 @@ type SwapBudgetRequest = {
   route: { hops: number; includesV4: boolean };
   rental: { energyQuantity: number; amountSun: number } | null;
   packageBudgetSun?: number;
+  exactPaymentBandwidth?: boolean;
 };
 
 const swapReviewUnavailable = () => new Error(translateNow('Unable to build swap review.'));
@@ -716,7 +717,9 @@ async function requestSwapBudget(request: SwapBudgetRequest, maxFeeLimitSun: num
     const approval = request.approval ? readStage(data.approvalEnergy, data.approvalBandwidth, data.approvalFeeLimitSun) : null;
     if (!approval && (data.approvalEnergy !== null || data.approvalBandwidth !== null || data.approvalFeeLimitSun !== null))
       throw swapReviewUnavailable();
-    return { swap, approval };
+    const paymentBandwidth = positive(data.paymentBandwidth, MAX_SWAP_BANDWIDTH) ? data.paymentBandwidth : null;
+    if (request.rental && request.exactPaymentBandwidth && paymentBandwidth === null) throw swapReviewUnavailable();
+    return { swap, approval, paymentBandwidth };
   } catch {
     throw swapReviewUnavailable();
   } finally {
@@ -930,14 +933,15 @@ export async function buildSwapReview(input: {
           burnSun > rentalFallbackLimit(Number(paidRental.approval.quote?.amountSun ?? 0)))) {
         throw new Error(translateNow('The previous rental no longer covers this swap. No new payment was sent.'));
       }
-      const required = paidRental ? bare : swapRentalDeficits(stages, available, RENTAL_PAYMENT_BYTES);
-      const key = `${required.energy}:${required.bandwidth}`;
+      const required = bare;
+      const bandwidthStages = stages.map(stage => stage.estimatedBandwidth);
+      const key = `${required.energy}:${bandwidthStages.join(':')}`;
       let rentalPrice = null;
       if (!paidRental && (required.energy || required.bandwidth)) {
-        if (!rentalPrices.has(key)) rentalPrices.set(key, priceSwapRental(owner, required.energy, required.bandwidth));
+        if (!rentalPrices.has(key)) rentalPrices.set(key, priceSwapRental(owner, required.energy, required.bandwidth, bandwidthStages));
         rentalPrice = await rentalPrices.get(key)!;
       }
-      const estimatedPaymentSun = required.paymentBurnBytes * pricing.bandwidthSun;
+      const estimatedPaymentSun = (rentalPrice?.paymentBurnBytes ?? 0) * pricing.bandwidthSun;
       if (approval && (required.energy || required.bandwidth) && !rentalPrice) {
         missingFirstUseRental = true;
         throw new Error('Resources do not cover both swap steps. Approval was not sent.');
@@ -986,6 +990,7 @@ export async function buildSwapReview(input: {
     maxExecutionBurnSun: quote ? undefined : best.burnSun,
     rentalFallbackSun: legacyFallbackSun || undefined,
     paymentSun: paidRental?.approval.paymentSun ?? (quote ? best.paymentSun : 0), quote,
+    paymentBandwidth: quote && !paidRental ? best.rentalPrice?.paymentBandwidth : undefined,
     reuseRentalFromOperationId: paidRental?.approval.operationId,
     reuseApprovalFromOperationId: confirmedApproval?.approval.operationId };
   if (quote && typeof process !== 'undefined' && usesDurableSwapRelay(approvalPlan)) {
@@ -1002,8 +1007,11 @@ export async function buildSwapReview(input: {
     const rental = quote ? { energyQuantity: quote.energyQuantity, amountSun: Number(quote.amountSun) } : null;
     if (!Number.isSafeInteger(packageBudgetSun) || packageBudgetSun <= 0) throw swapReviewUnavailable();
     // Reuse the original stage sizes and lock; the second call only sets signed fee limits.
-    const selected = await requestSwapBudget({ ...best.budgetRequest, rental, packageBudgetSun }, sizingFeeLimit);
-    const bandwidth = selected.swap.bandwidth + (selected.approval?.bandwidth ?? 0) + (quote ? RENTAL_PAYMENT_BYTES : 0);
+    const selected = await requestSwapBudget({ ...best.budgetRequest, rental, packageBudgetSun,
+      ...(rental ? { exactPaymentBandwidth: true } : {}) }, sizingFeeLimit);
+    if (rental && selected.paymentBandwidth !== null && selected.paymentBandwidth > (approvalPlan.paymentBandwidth ?? 0))
+      throw swapReviewUnavailable();
+    const bandwidth = selected.swap.bandwidth + (selected.approval?.bandwidth ?? 0) + (approvalPlan.paymentBandwidth ?? 0);
     const contractFeeLimitSun = selected.swap.feeLimitSun + (selected.approval?.feeLimitSun ?? 0);
     const packageSun = (rental?.amountSun ?? 0) + contractFeeLimitSun + bandwidth * pricing.bandwidthSun;
     // A changed preview must not silently increase the requirements of the locked rental.
@@ -1024,7 +1032,7 @@ export async function buildSwapReview(input: {
     // Approve first, then use only capacity already covered by the current
     // package and the reviewed ceiling; never buy extra quota for the cap.
     const afterApproval = available.energy + (quote?.energyQuantity ?? 0) - approval.estimatedEnergy;
-    const bandwidthBytes = approval.estimatedBandwidth + swap.estimatedBandwidth + (quote ? RENTAL_PAYMENT_BYTES : 0);
+    const bandwidthBytes = approval.estimatedBandwidth + swap.estimatedBandwidth + (approvalPlan.paymentBandwidth ?? 0);
     const remainderSun = approvalPlan.maxFeeSun - Number(quote?.amountSun ?? 0)
       - approval.recommendedFeeLimitSun - bandwidthBytes * pricing.bandwidthSun;
     const coveredLimit = Math.min(afterApproval * pricing.energySun, sizingFeeLimit, remainderSun);
@@ -1232,7 +1240,13 @@ export async function executeSwap(input: {
           if (!live || !Object.values(available).every(Number.isSafeInteger) || !bandwidth || !Number.isSafeInteger(exactFee))
             throw new Error('Unable to verify available resources.');
           const stages = [{ estimatedEnergy: callerEnergy, estimatedBandwidth: bandwidth }];
-          const gaps = quote ? swapRentalDeficits(stages, available, RENTAL_PAYMENT_BYTES) : resourceDeficits(stages, available);
+          // The locked offer includes the exact payment amount (and suffix).
+          // Draft it unsigned before validating quota/fee; never submit here.
+          const paymentBytes = quote ? estimateSignedTransactionBandwidth(
+            await tronWeb.transactionBuilder.sendTrx(quote.paymentAddress, Number(quote.amountSun), owner)
+          ) : 0;
+          if (quote && (!plan.paymentBandwidth || paymentBytes > plan.paymentBandwidth)) throw swapReviewUnavailable();
+          const gaps = quote ? swapRentalDeficits(stages, available, paymentBytes) : resourceDeficits(stages, available);
           const liveCostAllowed = quote
             ? gaps.energy <= quote.energyQuantity && gaps.bandwidth <= (quote.bandwidthQuantity ?? 0) &&
               gaps.paymentBurnBytes * pricing.bandwidthSun <= plan.paymentSun
@@ -1246,7 +1260,7 @@ export async function executeSwap(input: {
             // the current simulation is a lower bound, not the signed cap.
             const required = [{ estimatedEnergy: Math.ceil(input.feeLimitSun / pricing.energySun),
               estimatedBandwidth: bandwidth }];
-            const headroom = quote ? swapRentalDeficits(required, available, RENTAL_PAYMENT_BYTES)
+            const headroom = quote ? swapRentalDeficits(required, available, paymentBytes)
               : resourceDeficits(required, available);
             const headroomCovered = quote
               ? headroom.energy <= quote.energyQuantity && headroom.bandwidth <= (quote.bandwidthQuantity ?? 0)
@@ -1267,6 +1281,7 @@ export async function executeSwap(input: {
         });
         const envelope = await prepareRelayEnvelope({ id: plan.operationId, tron: tronWeb, owner,
           feeBudgetSun: plan.maxFeeSun, bandwidthPriceSun: pricing.bandwidthSun,
+          paymentMaxBandwidth: quote ? plan.paymentBandwidth : undefined,
           expiresAt: deadlineSeconds * 1000, extendExecutionExpiry: true,
           order: quote ? { id: quote.orderId ?? '', paymentAddress: quote.paymentAddress, amountSun: Number(quote.amountSun),
             expiresAt: Date.parse(quote.expiresAt ?? ''), energy: quote.energyQuantity, bandwidth: quote.bandwidthQuantity ?? 0 } : null,

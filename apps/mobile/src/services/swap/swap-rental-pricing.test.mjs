@@ -47,6 +47,14 @@ test('an incomplete preview cannot proceed to payment', async () => {
   assert.equal(client.requested.length, 0);
 });
 
+test('uses server-calculated payment Bandwidth and permits a real 15-minute locked route', async () => {
+  const client = load({ ...preview, paymentBandwidth: 268, paymentBurnBytes: 0 }, { rentalPeriodSeconds: 900 });
+  const price = await client.priceSwapRental(wallet, 130000, 340, [345, 500]);
+  assert.equal(price.paymentBandwidth, 268);
+  assert.equal(price.paymentBurnBytes, 0);
+  assert.equal((await client.lockSwapRental(wallet, 130000, 340, price)).rentalPeriodSeconds, 900);
+});
+
 test('a different or unexpectedly more expensive order cannot proceed to payment', async () => {
   for (const order of [{ quoteId: 'q_other' }, { amountSun: '3000000', amountTrx: '3' }]) {
     const client = load(preview, order);

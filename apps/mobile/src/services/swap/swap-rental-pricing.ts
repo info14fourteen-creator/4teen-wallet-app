@@ -6,10 +6,11 @@ const MIN_ENERGY = 64_000;
 // TronixRent appends a bounded matching suffix when it creates the order.
 const MAX_MATCHING_SUFFIX_SUN = 99_999;
 
-type SwapRentalPrice = { amountSun: number; previewQuoteId?: string };
+type SwapRentalPrice = { amountSun: number; previewQuoteId?: string; paymentBandwidth?: number; paymentBurnBytes?: number };
 
-export async function priceSwapRental(wallet: string, energy: number, bandwidth: number): Promise<SwapRentalPrice | null> {
-  const managed = await getManagedSwapRentalPreview(wallet, energy, bandwidth);
+export async function priceSwapRental(wallet: string, energy: number, bandwidth: number,
+  bandwidthStages?: number[]): Promise<SwapRentalPrice | null> {
+  const managed = await getManagedSwapRentalPreview(wallet, energy, bandwidth, bandwidthStages);
   if (managed !== undefined) {
     if (!managed) return null;
     if (!/^q_[\da-f-]{36}$/i.test(managed.quoteId) || managed.receiverAddress !== wallet ||
@@ -19,8 +20,13 @@ export async function priceSwapRental(wallet: string, energy: number, bandwidth:
     }
     const amountSun = calculateTransferFeeSun(0, managed, 0);
     if (amountSun <= 0) throw new Error('Invalid rental price.');
-    return { amountSun, previewQuoteId: managed.quoteId };
+    const { paymentBandwidth, paymentBurnBytes } = managed;
+    if (bandwidthStages && (typeof paymentBandwidth !== 'number' || !Number.isSafeInteger(paymentBandwidth) ||
+        paymentBandwidth <= 0 || paymentBandwidth > 4096 || typeof paymentBurnBytes !== 'number' ||
+        !Number.isSafeInteger(paymentBurnBytes) || paymentBurnBytes < 0 || paymentBurnBytes > paymentBandwidth)) return null;
+    return { amountSun, previewQuoteId: managed.quoteId, paymentBandwidth, paymentBurnBytes };
   }
+  if (bandwidthStages) return null; // Public quotes cannot verify the payment's impact on the wallet's quota.
   const response = await fetch('https://tronix.rent/v1/energy/quote', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -49,7 +55,8 @@ export async function lockSwapRental(wallet: string, energy: number, bandwidth: 
     metadata: price.previewQuoteId ? { previewQuoteId: price.previewQuoteId } : undefined });
   if (!quote || quote.mode !== 'tronix' || quote.wallet !== wallet || quote.purpose !== 'swap' ||
       !quote.orderId || !quote.expiresAt || !(Date.parse(quote.expiresAt) > Date.now()) ||
-      (price.previewQuoteId ? quote.quoteId !== price.previewQuoteId || ![600, 3600].includes(quote.rentalPeriodSeconds ?? 0)
+      (price.previewQuoteId ? quote.quoteId !== price.previewQuoteId || !Number.isSafeInteger(quote.rentalPeriodSeconds) ||
+        (quote.rentalPeriodSeconds ?? 0) < 600 || (quote.rentalPeriodSeconds ?? 0) > 3600
         : quote.rentalPeriodSeconds !== RENTAL_DURATION_SECONDS) ||
       !(quote.energyQuantity >= energy) || !(Number(quote.bandwidthQuantity ?? 0) >= bandwidth)) {
     throw new Error('Rental price changed. Refresh before approval.');

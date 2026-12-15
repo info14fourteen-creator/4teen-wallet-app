@@ -480,16 +480,17 @@ async function fetchJsonAcrossApiOrigins<T>(
   throw lastError instanceof Error ? lastError : new Error(translateNow('4TEEN API is unavailable'));
 }
 
-export async function getManagedSwapRentalPreview(wallet: string, requiredEnergy: number, requiredBandwidth: number) {
+export async function getManagedSwapRentalPreview(wallet: string, requiredEnergy: number, requiredBandwidth: number,
+  bandwidthStages?: number[]) {
   const path = '/resources/rental/preview';
   try {
     const payload = await fetchJsonAcrossApiOrigins<{ result?: {
       quoteId: string; receiverAddress: string; energyAmount: number; bandwidthAmount: number;
-      amountSun: string; expiresAt: string;
+      amountSun: string; expiresAt: string; paymentBandwidth?: number; paymentBurnBytes?: number;
     } }>(path, baseUrl => ({
       url: buildApiUrl(path).replace(API_BASE_URL, baseUrl.replace(/\/+$/, '')),
       options: { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ wallet, requiredEnergy, requiredBandwidth }) },
+        body: JSON.stringify({ wallet, requiredEnergy, requiredBandwidth, bandwidthStages }) },
     }));
     return payload.result ?? null;
   } catch (error) {
@@ -505,6 +506,7 @@ export async function getEnergyResaleQuote(input: {
   wallet: string;
   requiredEnergy?: number;
   requiredBandwidth?: number;
+  bandwidthStages?: number[];
   metadata?: Record<string, unknown>;
 }): Promise<EnergyResaleQuote | null> {
   try {
@@ -521,6 +523,7 @@ export async function getEnergyResaleQuote(input: {
             wallet: input.wallet,
             requiredEnergy: input.requiredEnergy,
             requiredBandwidth: input.requiredBandwidth,
+            bandwidthStages: input.bandwidthStages,
           }),
         },
       })

@@ -55,6 +55,7 @@ export type PrepareRelayEnvelopeInput = {
   /** Cumulative approved cap, including rental principal and excluding swap principal. */
   feeBudgetSun: number;
   bandwidthPriceSun: number;
+  paymentMaxBandwidth?: number;
   /** Allow local expiry extension for approval and swap only, never for payment. */
   extendExecutionExpiry?: boolean;
   approval?: RelayContractCall;
@@ -305,7 +306,7 @@ async function buildRelayEnvelope(input: PrepareRelayEnvelopeInput,
   if (paymentRequired && order) {
     const payment = await tron.transactionBuilder.sendTrx(order.paymentAddress, order.amountSun, owner);
     checkDraft(payment, ownerHex, order);
-    pending.push({ step: 'payment', transaction: payment, maxBandwidth: MAX_SWAP_BANDWIDTH });
+    pending.push({ step: 'payment', transaction: payment, maxBandwidth: input.paymentMaxBandwidth ?? MAX_SWAP_BANDWIDTH });
   }
   const buildContract = async (step: 'approval' | 'swap', call: RelayContractCall, expected: CheckedCall) => {
     const drafted = await tron.transactionBuilder.triggerSmartContract(call.contractAddress, call.functionSelector,
