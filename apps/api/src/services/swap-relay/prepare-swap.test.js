@@ -41,6 +41,13 @@ test('prices one fresh staged swap on the server without simulating a placeholde
   assert.equal(plan.approvalEnergy, 33764);
   assert.ok(plan.bandwidth > plan.approvalBandwidth);
   assert.ok(plan.feeLimitSun >= plan.energy * 100);
+  const rental = { energyQuantity: 20_000, amountSun: 2_440_000 };
+  const packageBudgetSun = rental.amountSun + plan.feeLimitSun + plan.approvalFeeLimitSun +
+    (plan.bandwidth + plan.approvalBandwidth + 268) * 1000;
+  await assert.rejects(run({ ...input, rental, packageBudgetSun }), /Insufficient swap fee ceiling/);
+  const funded = await run({ ...input, rental, packageBudgetSun, exactPaymentBandwidth: true });
+  assert.equal(funded.paymentBandwidth, 268);
+  assert.equal(funded.feeLimitSun, plan.feeLimitSun);
   revert = '08c379a0';
   await assert.rejects(run(input), /simulation/i);
   await assert.rejects(run({ ...input, sizedCalldata: call('0x0a10', ['0x1234', '0x34']) }), /sizing/i);

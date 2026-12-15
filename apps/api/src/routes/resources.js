@@ -104,6 +104,7 @@ router.post('/rental/preview', async (req, res) => {
       wallet: normalizeWallet(req.body?.wallet),
       requiredEnergy: req.body?.requiredEnergy,
       requiredBandwidth: req.body?.requiredBandwidth,
+      bandwidthStages: req.body?.bandwidthStages,
     });
     return res.json({ ok: true, result });
   } catch (error) {

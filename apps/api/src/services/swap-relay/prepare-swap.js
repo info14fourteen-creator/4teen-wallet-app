@@ -1,6 +1,8 @@
 const { TronWeb, utils } = require('tronweb');
 const { callerEnergy, signedBytes } = require('./chain');
 const { normalizeTransferIntent } = require('./validate');
+const { LEGACY_PAYMENT_BYTES, paymentBandwidthSizes } = require('./rental-bandwidth');
+const env = require('../../config/env');
 
 const router = 'TQqgNg13s2DjvXhW1ky4v6TsR8wZGvb7Y4';
 const permit2 = 'TTJxU3P8rHycAyFY4kVtGNfmnMH4ezcuM9';
@@ -92,6 +94,7 @@ async function prepareSwapBudget(input, { tron, reservations = async () => [], n
   const bandwidth = signedBytes(sizedTx), approvalBandwidth = approvalTx ? signedBytes(approvalTx) : null;
   let feeLimitSun = energy * energyPriceSun;
   const approvalFeeLimitSun = approvalTx ? approvalEnergy * energyPriceSun : null;
+  let paymentBandwidth = 0;
   if (!integer(energy, 1) || !integer(feeLimitSun, 1) || feeLimitSun > networkLimit || bandwidth > maxBandwidth ||
       (approvalTx && (!integer(approvalEnergy, 1) || !integer(approvalFeeLimitSun, 1) || approvalFeeLimitSun > networkLimit ||
         approvalBandwidth > maxBandwidth))) throw error('Swap exceeds TRON resource limits');
@@ -100,8 +103,15 @@ async function prepareSwapBudget(input, { tron, reservations = async () => [], n
     const rental = input.rental;
     if (!integer(input.packageBudgetSun, 1) || (rental &&
       (!integer(rental.energyQuantity) || !integer(rental.amountSun, 1)))) throw error('Invalid swap ceiling');
+    if (rental) paymentBandwidth = Math.max(...paymentBandwidthSizes({
+      owner, payee: env.OPERATOR_WALLET, time, minimumSun: rental.amountSun, maximumSun: rental.amountSun,
+    }));
+    // Installed releases still verify the budget response with their old
+    // ceiling. Keep that ceiling for their response, not for rental sizing.
+    const paymentCeiling = rental && input.exactPaymentBandwidth !== true
+      ? Math.max(LEGACY_PAYMENT_BYTES, paymentBandwidth) : paymentBandwidth;
     const remaining = input.packageBudgetSun - (rental?.amountSun ?? 0) - (approvalFeeLimitSun ?? 0) -
-      (bandwidth + (approvalBandwidth ?? 0) + (rental ? 350 : 0)) * bandwidthPriceSun;
+      (bandwidth + (approvalBandwidth ?? 0) + paymentCeiling) * bandwidthPriceSun;
     if (!integer(remaining, feeLimitSun)) throw error('Insufficient swap fee ceiling');
     if (rental || approvalTx) {
       const [live, siblings] = await Promise.all([tron.trx.getAccountResources(owner), reservations(owner)]);
@@ -117,7 +127,7 @@ async function prepareSwapBudget(input, { tron, reservations = async () => [], n
     }
   }
   return { energy, bandwidth, approvalEnergy, approvalBandwidth, feeLimitSun, approvalFeeLimitSun,
-    energyPriceSun, bandwidthPriceSun, networkLimit };
+    energyPriceSun, bandwidthPriceSun, networkLimit, paymentBandwidth };
 }
 
 module.exports = { prepareSwapBudget };

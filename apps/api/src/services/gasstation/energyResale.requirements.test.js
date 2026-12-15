@@ -36,6 +36,11 @@ test('wallet rentals require the restricted provider policy before any order can
   const paymentAddress = 'TN95o1fsA7mNwJGYGedvf3y7DJZKLH6TCT';
   const requests = [];
   let confirmsPolicy = false;
+  let staked = 350;
+  const { tronWeb } = require('../tron/client');
+  const originalRead = tronWeb.trx.getAccountResources;
+  tronWeb.trx.getAccountResources = async () => ({ NetLimit: staked, freeNetLimit: 0 });
+  t.after(() => { tronWeb.trx.getAccountResources = originalRead; });
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -43,7 +48,8 @@ test('wallet rentals require the restricted provider policy before any order can
     requests.push({ path: req.url, input });
     res.setHeader('Content-Type', 'application/json');
     const quote = { ready: true, quoteId: 'quote_fixture', receiverAddress: wallet, amountSun: '4123000',
-      energyAmount: 130097, bandwidthAmount: 349, durationSeconds: 900,
+      energyAmount: 130097, bandwidthAmount: input.bandwidthAmount ?? 617,
+      durationSeconds: input.durationSeconds === 3600 ? 3600 : 900,
       expiresAt: new Date(Date.now() + 30_000).toISOString(),
       ...(confirmsPolicy && { walletSwap: true }) };
     res.end(JSON.stringify(req.url === '/v1/energy/quote' ? quote : {
@@ -87,4 +93,17 @@ test('wallet rentals require the restricted provider policy before any order can
         opensOrder ? [{ quoteId: 'quote_fixture' }] : []);
     });
   }
+  confirmsPolicy = true;
+  staked = 349;
+  requests.length = 0;
+  const legacy = await previewWalletRental(resources);
+  assert.equal(legacy.bandwidthAmount, 617);
+  assert.deepEqual(requests.map(x => x.input.bandwidthAmount), [349, 349, 617, 617]);
+  assert.deepEqual(requests.filter(x => x.input.durationSeconds).map(x => x.input.durationSeconds), [600, 3600, 600, 3600]);
+  requests.length = 0;
+  const staged = await previewWalletRental({ ...resources, bandwidthStages: [345, 500] });
+  assert.equal(staged.bandwidthAmount, 764);
+  assert.equal(staged.paymentBandwidth, 268);
+  assert.equal(staged.paymentBurnBytes, 0);
+  assert.ok(requests.every(x => x.path === '/v1/energy/quote'));
 });
