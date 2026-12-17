@@ -14,7 +14,7 @@ const SITE_SNAPSHOT_AMBASSADOR = 'ambassador_summary_v1';
 const SITE_SNAPSHOT_AIRDROP = 'airdrop_summary_v1';
 const SITE_SNAPSHOT_BUY_LATEST = 'buy_latest_v1';
 const SITE_SNAPSHOT_LIQUIDITY = 'liquidity_summary_v1';
-const SITE_SNAPSHOT_MARKET_PRICE = 'market_price_v1';
+const SITE_SNAPSHOT_MARKET_PRICE = 'market_price_v2';
 const SITE_SNAPSHOT_SWAP = 'swap_summary_v1';
 const SITE_SNAPSHOT_UNLOCK = 'unlock_summary_v1';
 const SITE_SNAPSHOT_VERIFICATION = 'verification_summary_v1';
@@ -97,7 +97,9 @@ const PUBLIC_ICONS = {
 const TRX_ADDRESS = 'T9yD14Nj9j7xAB4dbGeiX9h8unkKHxuWwb';
 const USDT_ADDRESS = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t';
 const ROUTER_UNIVERSAL_URL = 'https://rot.endjgfsv.link/swap/routerUniversal';
-const ONE_4TEEN_RAW = '1000000';
+const JUSTMONEY_PAIR = 'TNjuQDx9UjVBbNQnPvXFdbztak7vjyLLcz';
+const WTRX_ADDRESS = 'TNUC9Qb1rRpS5CbWLmNMxXBjyFoydXjWFR';
+const ONE_TRX_RAW = '1000000';
 const SWAP_SAMPLE_AMOUNT = '25';
 const SWAP_SAMPLE_AMOUNT_RAW = '25000000';
 const SWAP_SAMPLE_ROUTE_COUNT = 3;
@@ -480,9 +482,9 @@ async function getCachedOrRefresh({
 
 function buildRouterQuoteUrl(toTokenAddress) {
   return (
-    `${ROUTER_UNIVERSAL_URL}?fromToken=${encodeURIComponent(FOURTEEN_TOKEN_CONTRACT)}` +
+    `${ROUTER_UNIVERSAL_URL}?fromToken=${encodeURIComponent(TRX_ADDRESS)}` +
     `&toToken=${encodeURIComponent(toTokenAddress)}` +
-    `&amountIn=${encodeURIComponent(ONE_4TEEN_RAW)}` +
+    `&amountIn=${encodeURIComponent(ONE_TRX_RAW)}` +
     '&typeList=&includeUnverifiedV4Hook=true'
   );
 }
@@ -698,18 +700,46 @@ function buildRouteLabel(symbols) {
   return hops > 0 ? `Optimized · ${hops} hop${hops > 1 ? 's' : ''}` : 'Direct · best route';
 }
 
+async function fetchJustMoneySpotPrice() {
+  const [reservesHex, token0Hex, token1Hex] = await Promise.all([
+    triggerConstant('getReserves()', JUSTMONEY_PAIR),
+    triggerConstant('token0()', JUSTMONEY_PAIR),
+    triggerConstant('token1()', JUSTMONEY_PAIR)
+  ]);
+  const token0 = tronHexToBase58(token0Hex);
+  const token1 = tronHexToBase58(token1Hex);
+  const tokenFirst = token0 === FOURTEEN_TOKEN_CONTRACT && token1 === WTRX_ADDRESS;
+  const trxFirst = token0 === WTRX_ADDRESS && token1 === FOURTEEN_TOKEN_CONTRACT;
+  const reserves = normalizeHex(reservesHex);
+  if ((!tokenFirst && !trxFirst) || !/^[a-f0-9]{192}$/i.test(reserves)) {
+    throw new Error('Unexpected JustMoney pair or reserves');
+  }
+  const reserve0 = hexToBigInt(reserves.slice(0, 64));
+  const reserve1 = hexToBigInt(reserves.slice(64, 128));
+  if (reserve0 <= 0n || reserve1 <= 0n) {
+    throw new Error('JustMoney pair has empty reserves');
+  }
+  // Both tokens have six decimals.
+  return tokenFirst ? Number(reserve1) / Number(reserve0) : Number(reserve0) / Number(reserve1);
+}
+
 async function buildMarketPriceSnapshot() {
-  const [trxRaw, usdtRaw, directPriceRaw] = await Promise.all([
-    fetchRouterQuote(TRX_ADDRESS),
+  const [dexTrxNumber, usdtRaw, directPriceRaw] = await Promise.all([
+    fetchJustMoneySpotPrice(),
     fetchRouterQuote(USDT_ADDRESS),
     triggerConstant('getCurrentPrice()', FOURTEEN_TOKEN_CONTRACT).catch(() =>
       triggerConstant('tokenPrice()', FOURTEEN_TOKEN_CONTRACT)
     )
   ]);
 
-  const dexTrxNumber = quoteToNumber(trxRaw, 6);
-  const dexUsdtNumber = quoteToNumber(usdtRaw, 6);
+  const trxUsdtNumber = quoteToNumber(usdtRaw, 6);
+  const dexUsdtNumber = dexTrxNumber * trxUsdtNumber;
+  if (!Number.isFinite(dexUsdtNumber) || dexUsdtNumber <= 0) {
+    throw new Error('Invalid TRX/USDT conversion');
+  }
   const directTrxNumber = Number(formatTokenAmount(hexToBigInt(directPriceRaw), 6).replace(/,/g, ''));
+  const trx = formatPrice(dexTrxNumber, 6);
+  const usdt = formatPrice(dexUsdtNumber, 6);
 
   return {
     base: {
@@ -718,23 +748,16 @@ async function buildMarketPriceSnapshot() {
       icon: PUBLIC_ICONS.FOURTEEN
     },
     quotes: [
-      {
-        symbol: 'TRX',
-        value: formatPrice(dexTrxNumber, 2),
-        icon: PUBLIC_ICONS.TRX
-      },
-      {
-        symbol: 'USDT',
-        value: formatPrice(dexUsdtNumber, 2),
-        icon: PUBLIC_ICONS.USDT
-      }
+      { symbol: 'TRX', value: trx, icon: PUBLIC_ICONS.TRX },
+      { symbol: 'USDT', value: usdt, icon: PUBLIC_ICONS.USDT }
     ],
     direct: {
       trx: formatPrice(directTrxNumber, 6)
     },
     dex: {
-      trx: formatPrice(dexTrxNumber, 2),
-      usdt: formatPrice(dexUsdtNumber, 2)
+      trx,
+      usdt,
+      pair: JUSTMONEY_PAIR
     },
     updatedAt: new Date().toISOString()
   };
